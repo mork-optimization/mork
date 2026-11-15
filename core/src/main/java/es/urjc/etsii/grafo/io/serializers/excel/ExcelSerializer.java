@@ -2,6 +2,7 @@ package es.urjc.etsii.grafo.io.serializers.excel;
 
 import es.urjc.etsii.grafo.algorithms.FMode;
 import es.urjc.etsii.grafo.executors.WorkUnitResult;
+import es.urjc.etsii.grafo.experiment.reference.ReferenceResult;
 import es.urjc.etsii.grafo.experiment.reference.ReferenceResultProvider;
 import es.urjc.etsii.grafo.io.Instance;
 import es.urjc.etsii.grafo.io.InstanceManager;
@@ -11,11 +12,14 @@ import es.urjc.etsii.grafo.util.ArrayUtil;
 import es.urjc.etsii.grafo.benchmark.BenchmarkReport;
 import es.urjc.etsii.grafo.benchmark.BenchmarkService;
 import es.urjc.etsii.grafo.util.Context;
+import es.urjc.etsii.grafo.util.DoubleComparator;
 import es.urjc.etsii.grafo.util.ExceptionUtil;
 import org.apache.poi.ss.SpreadsheetVersion;
 import org.apache.poi.ss.usermodel.DataConsolidateFunction;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.FillPatternType;
+import org.apache.poi.ss.usermodel.IndexedColors;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Table;
@@ -36,10 +40,12 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
 
-import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.BEST_KNOWN_FOR_INSTANCE;
+import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.BEST_IN_REPORT;
 import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.DEV_TO_BEST;
 import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.INSTANCE_NAME;
-import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.IS_BEST_KNOWN;
+import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.IS_BEST_IN_REPORT;
+import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.REFERENCE_SCORE;
+import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.GAP_TO_REFERENCE;
 import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.SCORE;
 import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.TOTAL_TIME;
 import static es.urjc.etsii.grafo.io.serializers.excel.RawSheetCol.TTB;
@@ -96,7 +102,6 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
     static final String RAW_TABLE_INSTRUCTIONS = "To add results, paste rows with the same columns into the first row " +
             "directly below this table, then refresh the Pivot Table using Data > Refresh All.";
 
-    private final boolean maximizing;
     private final Optional<ExcelCustomizer> excelCustomizer;
     private final ExcelConfig config;
 
@@ -127,7 +132,6 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
             BenchmarkService benchmark) {
         super(serializerConfig, referenceResultProviders);
         this.config = serializerConfig;
-        this.maximizing = Context.getMainObjective().getFMode() == FMode.MAXIMIZE;
         this.excelCustomizer = excelCustomizer;
         this.instanceManager = instanceManager;
         this.benchmark = benchmark;
@@ -168,6 +172,8 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
 
     private void writeWorkbookData(List<WorkUnitResult<S, I>> results, List<String> inputs, Path output,
                                    BenchmarkReport metadata) throws IOException {
+        var objective = Context.getMainObjective();
+        var comparison = new Comparison(objective.getName(), objective.getFMode(), DoubleComparator.getPrecision());
         var successful = new ArrayList<WorkUnitResult<S, I>>();
         var failed = new ArrayList<WorkUnitResult<S, I>>();
         for (var result : results) {
@@ -176,10 +182,12 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
         }
         validateDataRowCount(FAILURES_SHEET, failed.size());
         String[] customProperties = getCustomPropertyHeaders(successful);
-        String[] headers = getRawHeaders(customProperties);
-        var instanceNames = validateSuccessfulResults(successful);
+        var instanceNames = validateSuccessfulResults(successful, comparison.objective());
         long rawRows = successful.size() + (long) referenceResultProviders.size() * instanceNames.size();
         validateDataRowCount(RAW_SHEET, rawRows);
+        var references = loadReferences(instanceNames, comparison);
+        String[] secondaryObjectives = getSecondaryObjectives(successful, references, comparison.objective());
+        String[] headers = getRawHeaders(secondaryObjectives, customProperties);
 
         try (var excelBook = new XSSFWorkbook()) {
             var rawXssfSheet = excelBook.createSheet(RAW_SHEET);
@@ -195,17 +203,25 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
                             : "No successful executions to summarize. See the Failures sheet for failed executions.";
                     writeCell(pivotSheet.createRow(0).createCell(0), message, CType.VALUE);
                 } else {
-                    fillPivotSheet(pivotSheet, rawTable);
+                    fillPivotSheet(pivotSheet, rawTable, comparison.mode());
                 }
+                pivotSheet.setDefaultColumnWidth(20);
+                pivotSheet.setColumnWidth(0, 32 * 256);
+                pivotSheet.createFreezePane(1, 2);
+                excelBook.setActiveSheet(excelBook.getSheetIndex(pivotSheet));
+                rawXssfSheet.setSelected(false);
+                pivotSheet.setSelected(true);
 
                 // The XSSF header initializes the table and pivot cache; stream it with the data afterwards.
                 rawXssfSheet.removeRow(rawXssfSheet.getRow(0));
                 addRawTableInstructions(rawXssfSheet);
                 var rawSheet = streamExcelBook.getSheet(RAW_SHEET);
                 writeHeader(rawSheet, headers);
+                rawSheet.setColumnWidth(1, 32 * 256);
+                rawSheet.createFreezePane(2, 1);
                 fillInstanceSheet(streamExcelBook, inputs);
-                fillOtherDataSheet(otherDataSheet, metadata, successful.size(), failed.size());
-                writeRawSheetData(rawSheet, successful, instanceNames, customProperties);
+                fillOtherDataSheet(otherDataSheet, metadata, successful.size(), failed.size(), comparison);
+                writeRawSheetData(rawSheet, successful, references, secondaryObjectives, customProperties, comparison);
                 writeFailuresSheet(streamExcelBook, failed);
                 writeExecutionSummary(streamExcelBook, results);
 
@@ -243,8 +259,12 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
         sheet.setAutoFilter(new CellRangeAddress(0, counts.size(), 0, 4));
     }
 
-    private void fillOtherDataSheet(XSSFSheet sheet, BenchmarkReport metadata, int successful, int failed) {
-        writeCell(sheet.createRow(0).createCell(0), "System properties", CType.VALUE);
+    private void fillOtherDataSheet(XSSFSheet sheet, BenchmarkReport metadata, int successful, int failed,
+                                    Comparison comparison) {
+        writeHeader(sheet, new String[]{"Report metadata", "Value"});
+        sheet.setColumnWidth(0, 36 * 256);
+        sheet.setColumnWidth(1, 90 * 256);
+        sheet.createFreezePane(1, 1);
         int row = 1;
         for (var entry : new TreeMap<>(metadata.environment()).entrySet()) {
             otherDataRow(sheet, row++, entry.getKey(), entry.getValue());
@@ -253,6 +273,13 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
         otherDataRow(sheet, row++, "Successful executions", successful);
         otherDataRow(sheet, row++, "Failed executions", failed);
         otherDataRow(sheet, row++, "Performance summaries", "Successful executions only");
+        otherDataRow(sheet, row++, "Main objective", comparison.objective());
+        otherDataRow(sheet, row++, "Objective direction", comparison.mode().name());
+        otherDataRow(sheet, row++, "Comparison tolerance", comparison.tolerance());
+        otherDataRow(sheet, row++, "Tie rule", "Absolute difference <= tolerance OR difference / mean absolute score < tolerance");
+        otherDataRow(sheet, row++, "Best in report", "Best score across successful executions and references for each instance");
+        otherDataRow(sheet, row++, "Reference score", "Best finite reference-provider score for each instance at export time");
+        otherDataRow(sheet, row++, "Gap to reference", "Negative = improvement; positive = worse; ties = zero; missing/undefined = blank");
         otherDataRow(sheet, row++, "Benchmark status", metadata.status().name());
         otherDataRow(sheet, row++, "Benchmark details", metadata.detail());
         var measurement = metadata.result();
@@ -282,10 +309,9 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
 
         var sheet = workbook.createSheet(FAILURES_SHEET);
         String[] headers = {"Result ID", "Instance Name", "Instance Path", "Algorithm Name", "Iteration", "Status", "Total Time (s)"};
-        var header = sheet.createRow(0);
-        for (int i = 0; i < headers.length; i++) {
-            writeCell(header.createCell(i), headers[i], CType.VALUE);
-        }
+        writeHeader(sheet, headers);
+        sheet.setColumnWidth(0, 38 * 256);
+        sheet.setColumnWidth(2, 48 * 256);
         var timeStyle = workbook.createCellStyle();
         timeStyle.setDataFormat(workbook.createDataFormat().getFormat(TIME_NUMBER_FORMAT));
         int index = 1;
@@ -344,6 +370,8 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
         }
         validateDataRowCount(INSTANCE_SHEET, inputs.size());
         writeHeader(sheet, ArrayUtil.merge(new String[]{"Instance name"}, keys));
+        sheet.createFreezePane(1, 1);
+        sheet.setAutoFilter(new CellRangeAddress(0, inputs.size(), 0, keys.length));
         int index = 1;
         for (String path : inputs) {
             var instance = instanceManager.getInstance(path);
@@ -372,7 +400,7 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
         ));
     }
 
-    void fillPivotSheet(XSSFSheet pivotSheet, Table sourceTable) {
+    private void fillPivotSheet(XSSFSheet pivotSheet, Table sourceTable, FMode mode) {
         // Generate tables like
         /*                  ____________________________________________________________________________________
          *  ______________ |                Algorithm 1              |                Algorithm 2              |
@@ -397,7 +425,7 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
         }
 
         if (config.isBestScoreEnabled()) {
-            if (maximizing) {
+            if (mode == FMode.MAXIMIZE) {
                 pivotTable.addColumnLabel(DataConsolidateFunction.MAX, RawSheetCol.SCORE.getIndex(), "Max. score");
             } else {
                 pivotTable.addColumnLabel(DataConsolidateFunction.MIN, RawSheetCol.SCORE.getIndex(), "Min. score");
@@ -433,39 +461,56 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
         }
 
         if(config.isSumBestKnownEnabled()){
-            pivotTable.addColumnLabel(DataConsolidateFunction.SUM, RawSheetCol.IS_BEST_KNOWN.getIndex(), "#Best");
+            pivotTable.addColumnLabel(DataConsolidateFunction.SUM, IS_BEST_IN_REPORT.getIndex(), "#Best");
         }
 
         if(config.isHasBestKnownEnabled()){
-            pivotTable.addColumnLabel(DataConsolidateFunction.MAX, RawSheetCol.IS_BEST_KNOWN.getIndex(), "hasBest");
+            pivotTable.addColumnLabel(DataConsolidateFunction.MAX, IS_BEST_IN_REPORT.getIndex(), "hasBest?");
         }
 
         if(config.isMinDevToBestKnownEnabled()){
-            pivotTable.addColumnLabel(DataConsolidateFunction.MIN, RawSheetCol.DEV_TO_BEST.getIndex(), "Min. %Dev2Best", PERCENT_NUMBER_FORMAT);
+            pivotTable.addColumnLabel(DataConsolidateFunction.MIN, RawSheetCol.DEV_TO_BEST.getIndex(), "Min. %Gap", PERCENT_NUMBER_FORMAT);
         }
 
         if(config.isAvgDevToBestKnownEnabled()){
-            pivotTable.addColumnLabel(DataConsolidateFunction.AVERAGE, RawSheetCol.DEV_TO_BEST.getIndex(), "Avg. %Dev2Best", PERCENT_NUMBER_FORMAT);
+            pivotTable.addColumnLabel(DataConsolidateFunction.AVERAGE, RawSheetCol.DEV_TO_BEST.getIndex(), "Avg. %Gap", PERCENT_NUMBER_FORMAT);
         }
     }
 
 
     protected String[] getCommonHeaders(){
-        return new String[]{
-                RawSheetCol.INSTANCE_NAME.getName(),
-                RawSheetCol.ALG_NAME.getName(),
-                RawSheetCol.ITERATION.getName(),
-                RawSheetCol.SCORE.getName(),
-                RawSheetCol.TOTAL_TIME.getName(),
-                RawSheetCol.TTB.getName(),
-                RawSheetCol.IS_BEST_KNOWN.getName(),
-                RawSheetCol.DEV_TO_BEST.getName(),
-                RawSheetCol.BEST_KNOWN_FOR_INSTANCE.getName()
-        };
+        var columns = RawSheetCol.values();
+        var headers = new String[columns.length];
+        for (var column : columns) headers[column.getIndex()] = column.getName();
+        return headers;
     }
 
-    protected String[] getRawHeaders(String[] customProperties) {
-        return ArrayUtil.merge(getCommonHeaders(), customProperties);
+    private String[] getSecondaryObjectives(List<WorkUnitResult<S, I>> results,
+                                            Map<String, References> references, String mainObjective) {
+        var names = new TreeSet<String>();
+        for (var result : results) names.addAll(result.objectives().keySet());
+        for (var reference : references.values()) {
+            for (var value : reference.values()) names.addAll(value.getScores().keySet());
+        }
+        names.remove(mainObjective);
+        return names.toArray(new String[0]);
+    }
+
+    protected String[] getRawHeaders(String[] secondaryObjectives, String[] customProperties) {
+        var objectiveHeaders = new String[secondaryObjectives.length];
+        for (int i = 0; i < secondaryObjectives.length; i++) objectiveHeaders[i] = "Objective: " + secondaryObjectives[i];
+        String[] headers = ArrayUtil.merge(getCommonHeaders(), objectiveHeaders, customProperties);
+        if (headers.length > SpreadsheetVersion.EXCEL2007.getMaxColumns()) {
+            throw new IllegalArgumentException("Too many columns for Excel sheet '" + RAW_SHEET + "': " + headers.length);
+        }
+        var unique = new TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+        for (String header : headers) {
+            if (header == null || header.isBlank() || !unique.add(header)) {
+                throw new IllegalArgumentException("Blank or duplicate Excel raw sheet header: '" + header
+                        + "'. Objective columns and solution properties must have distinct names.");
+            }
+        }
+        return headers;
     }
 
     protected String[] getCustomPropertyHeaders(List<? extends WorkUnitResult<?, ?>> results) {
@@ -545,76 +590,131 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
         ARRAY_FORMULA
     }
 
-    private Set<String> validateSuccessfulResults(List<WorkUnitResult<S, I>> results) {
-        var mainObjName = Context.getMainObjective().getName();
+    private Set<String> validateSuccessfulResults(List<WorkUnitResult<S, I>> results, String mainObjName) {
         var instanceNames = new LinkedHashSet<String>();
         for (var result : results) {
             var value = result.objectives().get(mainObjName);
             if (value == null || !Double.isFinite(value)) {
-                throw new IllegalArgumentException(String.format(
-                        "Successful result for instance '%s', algorithm '%s', iteration '%s' must contain a finite value for objective '%s', but found %s",
-                        result.instanceId(), result.algorithm().getName(), result.iteration(), mainObjName, value));
+                throw invalidObjectiveValue(result, mainObjName, value);
+            }
+            for (var entry : result.objectives().entrySet()) {
+                if (!Double.isFinite(entry.getValue())) {
+                    throw invalidObjectiveValue(result, entry.getKey(), entry.getValue());
+                }
             }
             instanceNames.add(result.instanceId());
         }
         return instanceNames;
     }
 
+    private static IllegalArgumentException invalidObjectiveValue(WorkUnitResult<?, ?> result, String objective, Double value) {
+        return new IllegalArgumentException(String.format(
+                "Successful result for instance '%s', algorithm '%s', iteration '%s' must contain a finite value for objective '%s', but found %s",
+                result.instanceId(), result.algorithm().getName(), result.iteration(), objective, value));
+    }
+
+    private record Comparison(String objective, FMode mode, double tolerance) {
+        String ties(String a, String b) {
+            // Match DoubleComparator.equals, including its inclusive absolute and strict relative limits.
+            String difference = "ABS(" + a + "-" + b + ")";
+            return "OR(AND(" + a + "=0," + b + "=0)," + difference + "<=" + tolerance
+                    + ",IFERROR(" + difference + "/((ABS(" + a + ")+ABS(" + b + "))/2)<" + tolerance + ",FALSE))";
+        }
+    }
+
+    private record References(List<ReferenceResult> values, Double bestScore) {}
+
+    private Map<String, References> loadReferences(Set<String> instances, Comparison comparison) {
+        var references = new LinkedHashMap<String, References>();
+        for (String instance : instances) {
+            var values = new ArrayList<ReferenceResult>();
+            Double best = null;
+            for (var provider : referenceResultProviders) {
+                var reference = provider.getValueFor(instance);
+                values.add(reference);
+                Double score = finiteOrBlank(reference.getScores().get(comparison.objective()));
+                if (score != null) best = best == null ? score : comparison.mode().best(best, score);
+            }
+            references.put(instance, new References(values, best));
+        }
+        return references;
+    }
+
     private void writeRawSheetData(SXSSFSheet sheet, List<WorkUnitResult<S, I>> results,
-                                   Set<String> instanceNames, String[] customProperties) {
+                                   Map<String, References> references, String[] secondaryObjectives,
+                                   String[] customProperties, Comparison comparison) {
         var workbook = sheet.getWorkbook();
         var timeStyle = workbook.createCellStyle();
         timeStyle.setDataFormat(workbook.createDataFormat().getFormat(TIME_NUMBER_FORMAT));
         var percentStyle = workbook.createCellStyle();
         percentStyle.setDataFormat(workbook.createDataFormat().getFormat(PERCENT_NUMBER_FORMAT));
-        String objective = Context.getMainObjective().getName();
+        String objective = comparison.objective();
+        int customPropertyOffset = RawSheetCol.values().length + secondaryObjectives.length;
         int index = 1;
         for (var result : results) {
             var row = sheet.createRow(index++);
             writeValues(row, result.instanceId(), result.algorithm().getName(), result.iteration(),
                     result.objectives().get(objective), secondsOrBlank(result.executionTime()), secondsOrBlank(result.timeToTarget()));
-            writeComparisonColumns(row, timeStyle, percentStyle);
+            writeComparisonColumns(row, references.get(result.instanceId()).bestScore(), comparison, timeStyle, percentStyle);
+            writeSecondaryObjectives(row, secondaryObjectives, result.objectives());
             for (int j = 0; j < customProperties.length; j++) {
-                writeCell(row.createCell(RawSheetCol.values().length + j), result.solutionProperties().get(customProperties[j]), CType.VALUE);
+                writeCell(row.createCell(customPropertyOffset + j), result.solutionProperties().get(customProperties[j]), CType.VALUE);
             }
         }
-        for (String instance : instanceNames) {
-            for (var provider : referenceResultProviders) {
-                var reference = provider.getValueFor(instance);
+        for (var entry : references.entrySet()) {
+            for (int i = 0; i < referenceResultProviders.size(); i++) {
+                var provider = referenceResultProviders.get(i);
+                var reference = entry.getValue().values().get(i);
                 var row = sheet.createRow(index++);
-                writeValues(row, instance, provider.getProviderName(), 0,
+                writeValues(row, entry.getKey(), provider.getProviderName(), 0,
                         finiteOrBlank(reference.getScores().get(objective)),
                         finiteOrBlank(reference.getTimeInSeconds()), finiteOrBlank(reference.getTimeToBestInSeconds()));
-                writeComparisonColumns(row, timeStyle, percentStyle);
+                writeComparisonColumns(row, entry.getValue().bestScore(), comparison, timeStyle, percentStyle);
+                writeSecondaryObjectives(row, secondaryObjectives, reference.getScores());
                 for (int j = 0; j < customProperties.length; j++) {
-                    row.createCell(RawSheetCol.values().length + j).setBlank();
+                    row.createCell(customPropertyOffset + j).setBlank();
                 }
             }
         }
         if (results.isEmpty()) {
             var row = sheet.createRow(1);
-            for (int j = 0; j < RawSheetCol.values().length + customProperties.length; j++) row.createCell(j).setBlank();
+            for (int j = 0; j < customPropertyOffset + customProperties.length; j++) row.createCell(j).setBlank();
         }
     }
 
-    private void writeComparisonColumns(Row row, CellStyle timeStyle, CellStyle percentStyle) {
+    private static void writeSecondaryObjectives(Row row, String[] objectives, Map<String, Double> scores) {
+        for (int i = 0; i < objectives.length; i++) {
+            writeCell(row.createCell(RawSheetCol.values().length + i), finiteOrBlank(scores.get(objectives[i])), CType.VALUE);
+        }
+    }
+
+    private void writeComparisonColumns(Row row, Double referenceScore, Comparison comparison,
+                                        CellStyle timeStyle, CellStyle percentStyle) {
         int index = row.getRowNum() + 1;
         String score = SCORE.getExcelColIdx() + index;
-        String best = BEST_KNOWN_FOR_INSTANCE.getExcelColIdx() + index;
+        String best = BEST_IN_REPORT.getExcelColIdx() + index;
+        String reference = REFERENCE_SCORE.getExcelColIdx() + index;
         String scores = RAW_TABLE + "[" + SCORE.getName() + "]";
         String instances = RAW_TABLE + "[" + INSTANCE_NAME.getName() + "]";
-        String function = "_xlfn." + (maximizing ? "MAXIFS" : "MINIFS");
+        String function = "_xlfn." + (comparison.mode() == FMode.MAXIMIZE ? "MAXIFS" : "MINIFS");
         // Exclude blank reference scores, which must never compete as zero-valued solutions.
-        writeCell(row.createCell(BEST_KNOWN_FOR_INSTANCE.getIndex()),
+        writeCell(row.createCell(BEST_IN_REPORT.getIndex()),
                 String.format("%s(%s,%s,%s,%s,\"<>\")", function, scores, instances, INSTANCE_NAME.getExcelColIdx() + index, scores), CType.FORMULA);
-        writeCell(row.createCell(IS_BEST_KNOWN.getIndex()),
-                String.format("IF(ISNUMBER(%s),IF(%s=%s,1,0),\"\")", score, best, score), CType.FORMULA);
-        // Relative deviation against zero is undefined unless the score is also zero.
+        writeCell(row.createCell(IS_BEST_IN_REPORT.getIndex()),
+                String.format("IF(ISNUMBER(%s),IF(%s,1,0),\"\")", score, comparison.ties(score, best)), CType.FORMULA);
+        // Ties have zero gap; relative deviation against a zero baseline is otherwise undefined.
         writeCell(row.createCell(DEV_TO_BEST.getIndex()),
-                String.format("IF(ISNUMBER(%s),IF(%s=0,IF(%s=0,0,\"\"),ABS(%s-%s)/ABS(%s)),\"\")", score, best, score, score, best, best), CType.FORMULA);
+                String.format("IF(ISNUMBER(%s),IF(%s,0,IF(%s=0,\"\",ABS(%s-%s)/ABS(%s))),\"\")",
+                        score, comparison.ties(score, best), best, score, best, best), CType.FORMULA);
+        writeCell(row.createCell(REFERENCE_SCORE.getIndex()), referenceScore, CType.VALUE);
+        String difference = comparison.mode() == FMode.MAXIMIZE ? reference + "-" + score : score + "-" + reference;
+        writeCell(row.createCell(GAP_TO_REFERENCE.getIndex()),
+                String.format("IF(AND(ISNUMBER(%s),ISNUMBER(%s)),IF(%s,0,IF(%s=0,\"\",(%s)/ABS(%s))),\"\")",
+                        score, reference, comparison.ties(score, reference), reference, difference, reference), CType.FORMULA);
         row.getCell(TOTAL_TIME.getIndex()).setCellStyle(timeStyle);
         row.getCell(TTB.getIndex()).setCellStyle(timeStyle);
         row.getCell(DEV_TO_BEST.getIndex()).setCellStyle(percentStyle);
+        row.getCell(GAP_TO_REFERENCE.getIndex()).setCellStyle(percentStyle);
     }
 
     private static Double finiteOrBlank(Double value) {
@@ -639,6 +739,21 @@ public class ExcelSerializer<S extends Solution<S,I>, I extends Instance>  exten
 
     private static void writeHeader(Sheet sheet, String[] headers) {
         writeValues(sheet.createRow(0), (Object[]) headers);
+        var workbook = sheet.getWorkbook();
+        var font = workbook.createFont();
+        font.setBold(true);
+        var style = workbook.createCellStyle();
+        style.setFont(font);
+        style.setFillForegroundColor(IndexedColors.LIGHT_CORNFLOWER_BLUE.getIndex());
+        style.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+        style.setWrapText(true);
+        var row = sheet.getRow(0);
+        row.setHeightInPoints(30);
+        for (int i = 0; i < headers.length; i++) {
+            row.getCell(i).setCellStyle(style);
+            sheet.setColumnWidth(i, Math.clamp(headers[i].length() + 2, 16, 32) * 256);
+        }
+        sheet.setColumnWidth(0, 32 * 256);
     }
 
     private static void writeValues(Row row, Object... values) {

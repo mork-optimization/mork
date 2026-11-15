@@ -7,10 +7,10 @@ import java.util.regex.Pattern;
 /** Diagnostic classification describes the failing tool; it never assigns component blame. */
 public final class BuildDiagnostics {
     public record Diagnostic(String kind, String summary, String location, String excerpt, String attribution, String confidence) {}
-    // Maven and javac error locations have a diagnostic after the line number;
-    // a Java stack frame ends its location with ')' instead.
+    // Maven, javac and AspectJ (file:line:column::column) error locations have a diagnostic after
+    // the line number; a Java stack frame ends its location with ')' instead.
     static final Pattern COMPILER_ERROR = Pattern.compile(
-            "(?m)^\\h*(?:\\[ERROR]\\h*)?([^\\s\\[\\r\\n][^\\r\\n]*?\\.java):(?:\\[\\d+(?:,\\d+)?]\\h+|\\d+(?::\\d+)?:\\h+error:\\h+)[^\\r\\n]+");
+            "(?m)^\\h*(?:\\[ERROR]\\h*)?([^\\s\\[\\r\\n][^\\r\\n]*?\\.java):(?:\\[\\d+(?:,\\d+)?]\\h+|\\d+(?::\\d+)?:\\h+error:\\h+|\\d+:\\d+::\\d+\\h+)[^\\r\\n]+");
     private BuildDiagnostics() {}
     public static Diagnostic classify(String text, String location) {
         String kind = "UNKNOWN", summary = "Unrecognized build failure", confidence = "UNKNOWN";

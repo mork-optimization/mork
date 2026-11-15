@@ -146,7 +146,7 @@ public final class ClaudeCodeBackend implements GenerationBackend {
             for (String line; (line = reader.readLine()) != null;) {
                 var event = AutoLlmFileUtil.JSON.readTree(line);
                 if (!event.hasNonNull("sessionId")) continue;
-                if (!id.equals(event.path("sessionId").asString()) || (event.hasNonNull("cwd") && !Path.of(cwd).toRealPath().equals(Path.of(event.path("cwd").asString()).toRealPath()))) throw new IOException("Claude transcript ownership mismatch");
+                if (!id.equals(event.path("sessionId").asString()) || (event.hasNonNull("cwd") && !Path.of(event.path("cwd").asString()).toRealPath().startsWith(Path.of(cwd).toRealPath()))) throw new IOException("Claude transcript ownership mismatch");
                 found |= event.hasNonNull("cwd");
             }
         }

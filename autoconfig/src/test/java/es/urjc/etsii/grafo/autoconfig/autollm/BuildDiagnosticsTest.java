@@ -17,7 +17,8 @@ class BuildDiagnosticsTest {
     @ValueSource(strings = {
             "[ERROR] /src/ConstructiveNew.java:[8,4] cannot find symbol",
             "/src/ConstructiveNew.java:8: error: cannot find symbol",
-            "[ERROR] C:\\work space\\ConstructiveNew.java:[8,4] cannot find symbol"
+            "[ERROR] C:\\work space\\ConstructiveNew.java:[8,4] cannot find symbol",
+            "[ERROR] /src/test/java/model/NewComponentsTest.java:194:0::0 The method randomNeighbor(int[], int[], int, RandomGenerator) from the type AnnealingNew is not visible"
     })
     void recognizesCompilerDiagnostics(String text) {
         var diagnostic = BuildDiagnostics.classify(text, "stderr.log");

@@ -17,6 +17,7 @@ import es.urjc.etsii.grafo.testutil.TestInstance;
 import es.urjc.etsii.grafo.testutil.TestMove;
 import es.urjc.etsii.grafo.testutil.TestSolution;
 import es.urjc.etsii.grafo.util.Context;
+import es.urjc.etsii.grafo.util.DoubleComparator;
 import org.apache.poi.ss.SpreadsheetVersion;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.CellType;
@@ -27,6 +28,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -63,6 +65,12 @@ public class ExcelSerializerTest {
     void cleanInstance() {
         Instance.resetProperties();
         Context.Configurator.setObjectives(OBJ_MAX);
+        DoubleComparator.setPrecision(DoubleComparator.DEFAULT_EPSILON);
+    }
+
+    @AfterEach
+    void restorePrecision() {
+        DoubleComparator.setPrecision(DoubleComparator.DEFAULT_EPSILON);
     }
 
     ExcelSerializer<TestSolution, TestInstance> initExcel(Optional<ExcelCustomizer> customizer, Path p, List<ReferenceResultProvider> references, InstanceManager<TestInstance> instanceManager) {
@@ -152,7 +160,7 @@ public class ExcelSerializerTest {
         try (var workbook = new XSSFWorkbook(new FileInputStream(temp.resolve("test.xlsx").toFile()))) {
             var table = workbook.getTable(ExcelSerializer.RAW_TABLE);
             Assertions.assertNotNull(table);
-            Assertions.assertEquals("A1:I2", table.getArea().formatAsString());
+            Assertions.assertEquals("A1:K2", table.getArea().formatAsString());
             Assertions.assertEquals(2, workbook.getSheet(ExcelSerializer.RAW_SHEET).getPhysicalNumberOfRows());
             Assertions.assertNull(workbook.getSheet(ExcelSerializer.FAILURES_SHEET));
             var pivot = workbook.getSheet(ExcelSerializer.PIVOT_SHEET);
@@ -277,7 +285,7 @@ public class ExcelSerializerTest {
             added.createCell(0).setCellValue("instance");
             double improved = mode == FMode.MINIMIZE ? best - 1 : best + 1;
             added.createCell(3).setCellValue(improved);
-            workbook.getTable(ExcelSerializer.RAW_TABLE).setArea(new AreaReference("A1:I8", SpreadsheetVersion.EXCEL2007));
+            workbook.getTable(ExcelSerializer.RAW_TABLE).setArea(new AreaReference("A1:K8", SpreadsheetVersion.EXCEL2007));
             var tokens = org.apache.poi.ss.formula.FormulaParser.parse(bestFormula,
                     org.apache.poi.xssf.usermodel.XSSFEvaluationWorkbook.create(workbook),
                     org.apache.poi.ss.formula.FormulaType.CELL, workbook.getSheetIndex(raw));
@@ -317,7 +325,13 @@ public class ExcelSerializerTest {
             Assertions.assertEquals(501, raw.getPhysicalNumberOfRows());
             Assertions.assertEquals(0, raw.getRow(1).getCell(3).getNumericCellValue());
             Assertions.assertEquals(499, raw.getRow(500).getCell(3).getNumericCellValue());
-            Assertions.assertEquals("A1:I501", workbook.getTable(ExcelSerializer.RAW_TABLE).getArea().formatAsString());
+            Assertions.assertEquals("A1:K501", workbook.getTable(ExcelSerializer.RAW_TABLE).getArea().formatAsString());
+            Assertions.assertEquals(workbook.getSheetIndex(ExcelSerializer.PIVOT_SHEET), workbook.getActiveSheetIndex());
+            Assertions.assertTrue(raw.getPaneInformation().isFreezePane());
+            Assertions.assertEquals(2, raw.getPaneInformation().getVerticalSplitPosition());
+            Assertions.assertEquals(1, raw.getPaneInformation().getHorizontalSplitPosition());
+            Assertions.assertEquals(32 * 256, raw.getColumnWidth(1));
+            Assertions.assertTrue(workbook.getFontAt(raw.getRow(0).getCell(0).getCellStyle().getFontIndex()).getBold());
             var custom = workbook.getSheet("Custom report");
             Assertions.assertEquals(499, custom.getRow(0).getCell(0).getNumericCellValue());
             Assertions.assertFalse(custom.getRow(1).getCell(0).getBooleanCellValue());
@@ -354,9 +368,9 @@ public class ExcelSerializerTest {
 
             var rawTable = workbook.getTable(ExcelSerializer.RAW_TABLE);
             Assertions.assertNotNull(rawTable);
-            Assertions.assertEquals("A1:I7", rawTable.getArea().formatAsString());
+            Assertions.assertEquals("A1:K7", rawTable.getArea().formatAsString());
             Assertions.assertEquals("TableStyleLight1", rawTable.getStyleName());
-            Assertions.assertEquals("A1:I7", rawTable.getCTTable().getAutoFilter().getRef());
+            Assertions.assertEquals("A1:K7", rawTable.getCTTable().getAutoFilter().getRef());
 
             var rawHeaderComment = rawResults.getRow(0).getCell(0).getCellComment();
             Assertions.assertNotNull(rawHeaderComment);
@@ -373,7 +387,7 @@ public class ExcelSerializerTest {
             while (rowIterator.hasNext()) {
                 Row row = rowIterator.next();
 
-                Assertions.assertEquals(row.getLastCellNum(), 9);
+                Assertions.assertEquals(11, row.getLastCellNum());
                 if (row.getCell(1).getStringCellValue().equals("TestProvider")) {
                     Assertions.assertEquals(row.getCell(3).getNumericCellValue(), 10.10);
                     Assertions.assertEquals(row.getCell(4).getNumericCellValue(), 10.10); // Seconds to nanoseconds
@@ -381,12 +395,12 @@ public class ExcelSerializerTest {
             }
 
             var appendedRow = rawResults.createRow(7);
-            for (int i = 0; i < 9; i++) {
+            for (int i = 0; i < RawSheetCol.values().length; i++) {
                 appendedRow.createCell(i).setBlank();
             }
             rawTable.setArea(new AreaReference(
                     new CellReference(0, 0),
-                    new CellReference(7, 8),
+                    new CellReference(7, RawSheetCol.values().length - 1),
                     SpreadsheetVersion.EXCEL2007
             ));
             Assertions.assertEquals(ExcelSerializer.RAW_TABLE, source.getName());
@@ -431,6 +445,10 @@ public class ExcelSerializerTest {
             Iterator<Row> rowIterator = instanceSheet.iterator();
 
             Assertions.assertTrue(rowIterator.hasNext(), "Missing headers in instance sheet");
+            Assertions.assertTrue(instanceSheet.getPaneInformation().isFreezePane());
+            Assertions.assertEquals(1, instanceSheet.getPaneInformation().getVerticalSplitPosition());
+            Assertions.assertEquals(1, instanceSheet.getPaneInformation().getHorizontalSplitPosition());
+            Assertions.assertEquals("A1:B2", instanceSheet.getCTWorksheet().getAutoFilter().getRef());
             var header = rowIterator.next();
             Assertions.assertEquals(2, header.getLastCellNum(), "Two columns, instance name and property name");
             var propertyName = header.getCell(1);
@@ -483,11 +501,11 @@ public class ExcelSerializerTest {
             XSSFSheet rawSheet = wb.getSheet(ExcelSerializer.RAW_SHEET);
             Iterator<Row> rowIterator = rawSheet.iterator();
 
-            Assertions.assertEquals("A1:K4", wb.getTable(ExcelSerializer.RAW_TABLE).getArea().formatAsString());
+            Assertions.assertEquals("A1:M4", wb.getTable(ExcelSerializer.RAW_TABLE).getArea().formatAsString());
 
             Assertions.assertTrue(rowIterator.hasNext(), "Missing headers in raw result sheet");
             var header = rowIterator.next();
-            Assertions.assertEquals(11, header.getLastCellNum(), "Should have 9 common headers + 2 custom property headers");
+            Assertions.assertEquals(13, header.getLastCellNum(), "Should have 11 common headers + 2 custom property headers");
             
             // Find the index of "prop1"
             var prop1Index = -1;
@@ -579,9 +597,9 @@ public class ExcelSerializerTest {
         org.mockito.Mockito.verify(provider, org.mockito.Mockito.never()).getValueFor("failed-only");
         try (var workbook = new XSSFWorkbook(Files.newInputStream(output))) {
             var raw = workbook.getSheet(ExcelSerializer.RAW_SHEET);
-            Assertions.assertEquals("A1:I4", workbook.getTable(ExcelSerializer.RAW_TABLE).getArea().formatAsString());
+            Assertions.assertEquals("A1:K4", workbook.getTable(ExcelSerializer.RAW_TABLE).getArea().formatAsString());
             Assertions.assertEquals(4, raw.getPhysicalNumberOfRows());
-            Assertions.assertEquals(9, raw.getRow(0).getLastCellNum());
+            Assertions.assertEquals(11, raw.getRow(0).getLastCellNum());
             Assertions.assertEquals(sign * 5, raw.getRow(1).getCell(3).getNumericCellValue());
             Assertions.assertEquals(sign * 2, raw.getRow(2).getCell(3).getNumericCellValue());
             Assertions.assertEquals(sign, raw.getRow(3).getCell(3).getNumericCellValue());
@@ -638,7 +656,7 @@ public class ExcelSerializerTest {
         export(excel, failed, output, cached);
         Assertions.assertTrue(customizer.called);
         try (var workbook = new XSSFWorkbook(Files.newInputStream(output))) {
-            Assertions.assertEquals("A1:I2", workbook.getTable(ExcelSerializer.RAW_TABLE).getArea().formatAsString());
+            Assertions.assertEquals("A1:K2", workbook.getTable(ExcelSerializer.RAW_TABLE).getArea().formatAsString());
             var raw = workbook.getSheet(ExcelSerializer.RAW_SHEET);
             Assertions.assertEquals(2, raw.getPhysicalNumberOfRows());
             for (var cell : raw.getRow(1)) Assertions.assertEquals(CellType.BLANK, cell.getCellType());
@@ -685,6 +703,142 @@ public class ExcelSerializerTest {
             Assertions.assertTrue(message.contains("objective 'Test'"));
             Assertions.assertTrue(message.contains("finite"));
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"MINIMIZE,90,100,-0.1", "MINIMIZE,110,100,0.1", "MAXIMIZE,110,100,-0.1",
+            "MAXIMIZE,90,100,0.1", "MINIMIZE,-110,-100,-0.1", "MAXIMIZE,-90,-100,-0.1",
+            "MINIMIZE,2,0,", "MAXIMIZE,-2,0,", "MINIMIZE,0,0,0"})
+    void referenceGapDistinguishesImprovementsFromReportBest(FMode mode, double score, double referenceScore,
+                                                          Double expectedGap, @TempDir Path temp) throws IOException {
+        // Construct before selecting the objective: name and direction must be captured together at export.
+        var providers = new ArrayList<ReferenceResultProvider>();
+        providers.addAll(referencesGenerator(referenceScore + (mode == FMode.MINIMIZE ? 10 : -10), 1));
+        providers.addAll(referencesGenerator(referenceScore, 1));
+        providers.addAll(referencesGenerator(Double.NaN, Double.NaN));
+        var excel = initExcel(Optional.empty(), temp, providers);
+        Context.Configurator.setObjectives(Objective.of("Test", mode, TestSolution::getScore, TestMove::getScoreChange));
+        var data = List.of(TestHelperFactory.solutionGenerated("instance", "experiment", "algorithm", 0, score, 10, 8));
+        Path output = temp.resolve("reference.xlsx");
+        export(excel, data, output, true);
+        try (var workbook = new XSSFWorkbook(Files.newInputStream(output))) {
+            var raw = workbook.getSheet(ExcelSerializer.RAW_SHEET);
+            Assertions.assertEquals("Best in report", raw.getRow(0).getCell(8).getStringCellValue());
+            Assertions.assertEquals("Reference score", raw.getRow(0).getCell(9).getStringCellValue());
+            var row = raw.getRow(1);
+            Assertions.assertEquals(referenceScore, row.getCell(9).getNumericCellValue());
+            var evaluator = workbook.getCreationHelper().createFormulaEvaluator();
+            var gap = evaluator.evaluate(row.getCell(10));
+            if (expectedGap == null) Assertions.assertEquals("", gap.getStringValue());
+            else Assertions.assertEquals(expectedGap, gap.getNumberValue(), 1e-12);
+            Assertions.assertEquals("", evaluator.evaluate(raw.getRow(4).getCell(10)).getStringValue());
+            Assertions.assertEquals(ExcelSerializer.PERCENT_NUMBER_FORMAT, row.getCell(10).getCellStyle().getDataFormatString());
+            Assertions.assertTrue(row.getCell(8).getCellFormula().startsWith("_xlfn." + (mode == FMode.MAXIMIZE ? "MAXIFS" : "MINIFS")));
+        }
+        Assertions.assertEquals(mode.name(), otherData(output).get("Objective direction"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0,0,0", "0,0.000001,0.000001", "0,0.0000011,0.000001",
+            "0,-0.0000005,0.000001", "1000000,1000000.5,0.000001",
+            "1000000,1000002,0.000001", "-1000000,-1000000.5,0.000001",
+            "1,1.01,0.02", "1,1.01,0.001", "1,1.25,0.25"})
+    void comparisonFormulasUseConfiguredMorkTolerance(double best, double score, double tolerance,
+                                                     @TempDir Path temp) throws IOException {
+        DoubleComparator.setPrecision(tolerance);
+        boolean tied = DoubleComparator.equals(score, best);
+        var data = List.of(TestHelperFactory.solutionGenerated("instance", "experiment", "algorithm", 0, score, 10, 8));
+        Path output = temp.resolve("ties.xlsx");
+        export(initExcel(Optional.empty(), temp, referencesGenerator(best, 1)), data, output, false);
+        try (var workbook = new XSSFWorkbook(Files.newInputStream(output))) {
+            var row = workbook.getSheet(ExcelSerializer.RAW_SHEET).getRow(1);
+            // POI cannot evaluate the existing MINIFS/MAXIFS nonblank criterion. Supply the baseline
+            // to exercise the exported tie and gap formulas, rather than a Java reimplementation.
+            row.getCell(8).removeFormula();
+            row.getCell(8).setCellValue(best);
+            var evaluator = workbook.getCreationHelper().createFormulaEvaluator();
+            Assertions.assertEquals(tied ? 1 : 0, evaluator.evaluate(row.getCell(6)).getNumberValue());
+            for (int column : new int[]{7, 10}) {
+                var gap = evaluator.evaluate(row.getCell(column));
+                if (tied) Assertions.assertEquals(0, gap.getNumberValue());
+                else if (best == 0) Assertions.assertEquals("", gap.getStringValue());
+                else Assertions.assertNotEquals(0, gap.getNumberValue());
+            }
+        }
+        Assertions.assertEquals(tolerance, otherData(output).get("Comparison tolerance"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void secondaryObjectivesUseCachedValuesAndKeepMainObjectiveComparisons(boolean cached, @TempDir Path temp) throws IOException {
+        var first = objectiveResult(Map.of("Test", 10.0, "Zeta", 200.0, "Alpha", 1.5), Map.of("custom", 7));
+        var second = objectiveResult(Map.of("Test", 20.0, "Alpha", 2.0), Map.of());
+        var reference = new ReferenceResultProvider() {
+            @Override public String getProviderName() { return "Reference"; }
+            @Override public ReferenceResult getValueFor(String instance) {
+                return new ReferenceResult().addScores(Map.of("Test", 5.0, "Alpha", 4.0, "Beta", 33.0, "Zeta", Double.NaN));
+            }
+        };
+        var excel = initExcel(Optional.empty(), temp, List.of(reference));
+        Path output = temp.resolve("objectives.xlsx");
+        export(excel, List.of(cached ? first.withoutSolution() : first, cached ? second.withoutSolution() : second), output, cached);
+        try (var workbook = new XSSFWorkbook(Files.newInputStream(output))) {
+            var raw = workbook.getSheet(ExcelSerializer.RAW_SHEET);
+            Assertions.assertEquals("A1:O4", workbook.getTable(ExcelSerializer.RAW_TABLE).getArea().formatAsString());
+            var headers = raw.getRow(0);
+            Assertions.assertEquals("Score", headers.getCell(3).getStringCellValue());
+            Assertions.assertEquals("Objective: Alpha", headers.getCell(11).getStringCellValue());
+            Assertions.assertEquals("Objective: Beta", headers.getCell(12).getStringCellValue());
+            Assertions.assertEquals("Objective: Zeta", headers.getCell(13).getStringCellValue());
+            Assertions.assertEquals("custom", headers.getCell(14).getStringCellValue());
+            Assertions.assertEquals(10, raw.getRow(1).getCell(3).getNumericCellValue());
+            Assertions.assertEquals(1.5, raw.getRow(1).getCell(11).getNumericCellValue());
+            Assertions.assertEquals(CellType.BLANK, raw.getRow(1).getCell(12).getCellType());
+            Assertions.assertEquals(200, raw.getRow(1).getCell(13).getNumericCellValue());
+            Assertions.assertEquals(7, raw.getRow(1).getCell(14).getNumericCellValue());
+            Assertions.assertEquals(20, raw.getRow(2).getCell(3).getNumericCellValue());
+            Assertions.assertEquals(2, raw.getRow(2).getCell(11).getNumericCellValue());
+            Assertions.assertEquals(CellType.BLANK, raw.getRow(2).getCell(13).getCellType());
+            Assertions.assertEquals(CellType.BLANK, raw.getRow(2).getCell(14).getCellType());
+            Assertions.assertEquals(4, raw.getRow(3).getCell(11).getNumericCellValue());
+            Assertions.assertEquals(33, raw.getRow(3).getCell(12).getNumericCellValue());
+            Assertions.assertEquals(CellType.BLANK, raw.getRow(3).getCell(13).getCellType());
+            Assertions.assertEquals(CellType.BLANK, raw.getRow(3).getCell(14).getCellType());
+            Assertions.assertEquals(5, raw.getRow(1).getCell(9).getNumericCellValue());
+            Assertions.assertTrue(raw.getRow(1).getCell(8).getCellFormula().contains("RawResultsTable[Score]"));
+            var fields = workbook.getSheet(ExcelSerializer.PIVOT_SHEET).getPivotTables().getFirst()
+                    .getCTPivotTableDefinition().getDataFields();
+            Assertions.assertEquals(3, fields.getDataFieldArray(0).getFld());
+            Assertions.assertEquals("max", fields.getDataFieldArray(0).getSubtotal().toString());
+        }
+    }
+
+    @Test
+    void nonFiniteSecondaryExecutionObjectivesFailWithContext(@TempDir Path temp) {
+        var excel = initExcel(Optional.empty(), temp);
+        for (double value : new double[]{Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+            var result = objectiveResult(Map.of("Test", 1.0, "Secondary", value), Map.of());
+            var error = Assertions.assertThrows(RuntimeException.class,
+                    () -> export(excel, List.of(result), temp.resolve("invalid.xlsx"), true));
+            Assertions.assertTrue(error.getCause().getMessage().contains("objective 'Secondary'"));
+            Assertions.assertTrue(error.getCause().getMessage().contains("instance 'instance'"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Objective: Alpha", "objective: alpha", "score"})
+    void propertyNamesCannotCollideWithObjectiveOrBuiltInColumns(String property, @TempDir Path temp) {
+        var result = objectiveResult(Map.of("Test", 1.0, "Alpha", 2.0), Map.of(property, 3));
+        var error = Assertions.assertThrows(RuntimeException.class, () -> export(initExcel(Optional.empty(), temp),
+                List.of(result), temp.resolve("collision.xlsx"), true));
+        Assertions.assertTrue(error.getCause().getMessage().contains(property));
+        Assertions.assertTrue(error.getCause().getMessage().contains("duplicate"));
+    }
+
+    private WorkUnitResult<TestSolution, TestInstance> objectiveResult(Map<String, Double> objectives, Map<String, Object> properties) {
+        return new WorkUnitResult<>(UUID.randomUUID(), true, "experiment", "instance.txt", "instance",
+                new TestAlgorithm("algorithm"), "0", new TestSolution(new TestInstance("instance"), 999),
+                objectives, properties, 1_000_000_000L, 500_000_000L, null);
     }
 
     private WorkUnitResult<TestSolution, TestInstance> failedResult(String instance, long time, int iteration) {

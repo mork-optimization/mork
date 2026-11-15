@@ -124,6 +124,7 @@ public class AutoLlmCampaignService {
     private volatile String active;
     private volatile boolean cancelled;
     private volatile boolean closing;
+    private boolean leftoversReconciled;
     private AutoLlmCampaign current;
     private AutoLlmCampaignStore.OperationLease ownership;
     private Semaphore sessions;
@@ -174,7 +175,7 @@ public class AutoLlmCampaignService {
     }
     private void acquire(AutoLlmCampaign c) {
         if (active != null) throw new IllegalStateException("A campaign is already active");
-        ownership = store.acquire(c.id, store.directory(c.id)); current = c; active = c.id; cancelled = false;
+        ownership = store.acquire(c.id, store.directory(c.id)); current = c; active = c.id; cancelled = false; leftoversReconciled = false;
         sessions = new Semaphore(c.config.generation().maxConcurrentSessions(), true);
         localBuilds = new Semaphore(c.config.preparation().localBuilds(), true); reportedAttempts.clear();
     }
@@ -790,10 +791,17 @@ public class AutoLlmCampaignService {
         if (!jobs.isEmpty()) { current.status = CampaignStatus.RUNNING; save(); return; }
         boolean pending = false, blocked = false, failed = false;
         for (var t : current.trials) { pending |= t.status == TrialStatus.PENDING || t.status == TrialStatus.WAITING_FOR_TARGET; blocked |= t.status.recoverable(); failed |= t.status == TrialStatus.FAILED; }
+        boolean leftovers = !pending && !blocked && AutoLlmCampaignStore.hasUncollectedJobs(store.directory(current.id));
+        if (leftovers && !leftoversReconciled) {
+            // Released assignments may still own jobs, e.g. a tuning run that finished after its host disconnected.
+            leftoversReconciled = true;
+            if (reconcileTrials(this::settle)) { current.status = CampaignStatus.RUNNING; save(); return; }
+        }
         if (pending && !blocked) {
             boolean attention = false; for (var t : current.targets.values()) attention |= t.status == TargetStatus.NEEDS_ATTENTION;
             current.status = attention ? CampaignStatus.NEEDS_ATTENTION : CampaignStatus.WAITING_FOR_TARGETS;
-        } else current.status = blocked || pending ? CampaignStatus.NEEDS_ATTENTION : failed ? CampaignStatus.COMPLETED_WITH_FAILURES : CampaignStatus.SUCCEEDED;
+        } else current.status = blocked || pending || leftovers ? CampaignStatus.NEEDS_ATTENTION
+                : failed ? CampaignStatus.COMPLETED_WITH_FAILURES : CampaignStatus.SUCCEEDED;
         if (current.status != CampaignStatus.WAITING_FOR_TARGETS) current.stoppedAt = Instant.now().toString();
         save();
         if (current.status != CampaignStatus.WAITING_FOR_TARGETS) reportAsync(true);
@@ -1101,12 +1109,22 @@ public class AutoLlmCampaignService {
             });
             jobs.put(id, new Running(token, taskRunner, future)); workers.execute(future);
         }
-        for (var trial : current.trials) for (var assignment : trial.assignments) {
-            if (!AutoLlmCampaignStore.hasUncollectedJobs(store.directory(current.id).resolve(assignment.directory))) continue;
-            String key = "$cancel-" + trial.number + "-" + assignment.id, token = UUID.randomUUID().toString();
-            Path root = store.directory(current.id).resolve(assignment.directory);
-            var model = new AutoLlmExecutionContext(current.id, assignment.directory, store.directory(current.id), current.prompt);
-            model.config = assignment.config; model.trial = trial.copy();
+        queued |= reconcileTrials(this::finishCancellation);
+        if (!queued) finishCancellation();
+    }
+    /**
+     * Cancel running and collect finished jobs below every trial directory, run whenDone once all controller jobs end.
+     * Scans directories rather than assignment records: each saved job carries its own owner and configuration,
+     * so released or unrecorded assignments are reconciled too.
+     */
+    private boolean reconcileTrials(Runnable whenDone) {
+        boolean queued = false;
+        for (var trial : current.trials) {
+            if (trial.directory == null || !AutoLlmCampaignStore.hasUncollectedJobs(store.directory(current.id).resolve(trial.directory))) continue;
+            String key = "$collect-" + trial.number, token = UUID.randomUUID().toString();
+            Path root = store.directory(current.id).resolve(trial.directory);
+            var model = new AutoLlmExecutionContext(current.id, trial.directory, store.directory(current.id), current.prompt);
+            model.config = current.config; model.trial = trial.copy();
             var runner = runner(model, root, new AutoLlmTrialRunner.Listener() {
                 public void state(AutoLlmExecutionContext.Snapshot snapshot) {}
                 public void event(String kind, Object detail) {}
@@ -1114,11 +1132,11 @@ public class AutoLlmCampaignService {
             var future = new FutureTask<Void>(() -> {
                 Throwable failure = null; try { runner.cancelOutstanding(); } catch (Throwable e) { failure = e; }
                 var error = failure;
-                enqueue(() -> { if (!owns(key, token)) return; jobs.remove(key); if (error != null) current.problem = AutoLlmFailureUtil.describe(error, root); if (jobs.isEmpty()) finishCancellation(); }); return null;
+                enqueue(() -> { if (!owns(key, token)) return; jobs.remove(key); if (error != null) current.problem = AutoLlmFailureUtil.describe(error, root); if (jobs.isEmpty()) whenDone.run(); }); return null;
             });
             queued = true; jobs.put(key, new Running(token, runner, future)); workers.execute(future);
         }
-        if (!queued) finishCancellation();
+        return queued;
     }
     private void finishCancellation() {
         current.status = AutoLlmCampaignStore.hasUncollectedJobs(store.directory(current.id)) ? CampaignStatus.NEEDS_ATTENTION : current.problem == null ? CampaignStatus.CANCELLED : CampaignStatus.NEEDS_ATTENTION;

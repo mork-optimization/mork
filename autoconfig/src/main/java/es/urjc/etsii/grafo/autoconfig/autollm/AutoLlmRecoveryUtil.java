@@ -19,7 +19,9 @@ public final class AutoLlmRecoveryUtil {
         boolean running = campaign.id.equals(active);
         String common = blocked;
         if (common == null && active != null && !running) common = "Another campaign is active";
-        if (common == null && !campaign.status.resumable()) common = "Campaign state " + campaign.status + " does not allow recovery";
+        // A completed campaign with uncollected jobs resumes only to collect them; its terminal trials stay unchanged.
+        if (common == null && !campaign.status.resumable() && !(campaign.status.completed() && !uncollected.isEmpty()))
+            common = "Campaign state " + campaign.status + " does not allow recovery";
         String resumeReason = common;
         if (resumeReason == null && running) resumeReason = "This campaign is already active; recover an individual trial or server";
         String activeReason = common;

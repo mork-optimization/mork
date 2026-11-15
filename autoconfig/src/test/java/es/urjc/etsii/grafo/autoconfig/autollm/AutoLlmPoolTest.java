@@ -20,6 +20,7 @@ class AutoLlmPoolTest {
     private final Map<String, Execution> executions = new ConcurrentHashMap<>();
     private final Map<String, String> endpoints = new ConcurrentHashMap<>();
     private Execution reconciliation = (model, stop) -> {};
+    private Execution collection = (model, stop) -> {};
     private Execution preparation = (model, stop) -> {
         model.trial.nextStage = AutoLlmCampaign.Stage.PREPARATION;
         model.trial.status = AutoLlmCampaign.TrialStatus.WAITING_FOR_TARGET;
@@ -76,6 +77,7 @@ class AutoLlmPoolTest {
                 }).when(runner).execute();
                 doAnswer(_ -> { localPreparations.incrementAndGet(); preparation.run(model, stop); return null; }).when(runner).prepareTrialLocally();
                 doAnswer(_ -> { reconciliation.run(model, stop); return null; }).when(runner).reconcilePreparation();
+                doAnswer(_ -> { collection.run(model, stop); return null; }).when(runner).cancelOutstanding();
                 return runner;
             }
         };
@@ -573,6 +575,52 @@ class AutoLlmPoolTest {
             service.start(campaign.id, true, java.util.Set.of()); await(() -> store.load(campaign.id).status == AutoLlmCampaign.CampaignStatus.WAITING_FOR_TARGETS);
             assertNotNull(service.active()); assertNull(store.load(campaign.id).targets.get("a").assignedTrial); service.resumeTarget(campaign.id, "a"); await(() -> service.active() == null);
             var result = store.load(campaign.id).trials.getFirst(); assertEquals("a", result.targetId); assertEquals(101, result.tuningSeed); assertEquals("SUCCEEDED", result.status.name());
+        } finally { service.close(); }
+    }
+    private Path leftoverJob() {
+        var assignment = savedAssignment(1, "a"); assignment.released = true;
+        var trial = campaign.trials.getFirst(); trial.activeAssignmentId = null; trial.targetId = null;
+        trial.status = AutoLlmCampaign.TrialStatus.WAITING_FOR_TARGET;
+        Path job = store.directory(campaign.id).resolve(assignment.directory).resolve("attempts/004-tuning");
+        AutoLlmFileUtil.write(job.resolve("remote-job.json"), Map.of("id", "finished-after-disconnect"));
+        return job;
+    }
+    @Test void completionCollectsJobsOfReleasedAssignmentsBeforeReleasingTheWorkspace() throws Exception {
+        setup(1, "a"); Path job = leftoverJob(); store.save(campaign);
+        collection = (model, stop) -> AutoLlmFileUtil.write(job.resolve("collection-completed.json"), Map.of());
+        executions.put("a", (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
+        try {
+            service.start(campaign.id, false, Set.of()); await(() -> service.active() == null);
+            assertEquals(AutoLlmCampaign.CampaignStatus.SUCCEEDED, store.load(campaign.id).status);
+            assertFalse(Files.exists(temp.resolve("operation-reservation.json")));
+        } finally { service.close(); }
+    }
+    @Test void completedCampaignResumesOnlyToCollectLeftoverJobsEvenWithoutAnAssignmentRecord() throws Exception {
+        setup(1, "a"); Path job = leftoverJob();
+        campaign.trials.getFirst().assignments.clear();
+        campaign.trials.getFirst().status = AutoLlmCampaign.TrialStatus.FAILED;
+        campaign.status = AutoLlmCampaign.CampaignStatus.COMPLETED_WITH_FAILURES; store.save(campaign);
+        collection = (model, stop) -> AutoLlmFileUtil.write(job.resolve("collection-completed.json"), Map.of());
+        executions.put("a", (model, stop) -> fail("Terminal trials must not run again"));
+        try {
+            service.start(campaign.id, true, Set.of()); await(() -> service.active() == null);
+            var saved = store.load(campaign.id);
+            assertEquals(AutoLlmCampaign.CampaignStatus.COMPLETED_WITH_FAILURES, saved.status);
+            assertEquals(AutoLlmCampaign.TrialStatus.FAILED, saved.trials.getFirst().status);
+            assertFalse(Files.exists(temp.resolve("operation-reservation.json")));
+            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, true, Set.of()));
+        } finally { service.close(); }
+    }
+    @Test void uncollectableLeftoverJobsNeedAttentionInsteadOfCompletion() throws Exception {
+        setup(1, "a"); leftoverJob(); store.save(campaign);
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        collection = (model, stop) -> { attempts.incrementAndGet(); throw new ExecutionTargetException("Offline"); };
+        executions.put("a", (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
+        try {
+            service.start(campaign.id, false, Set.of()); await(() -> service.active() == null);
+            assertEquals(AutoLlmCampaign.CampaignStatus.NEEDS_ATTENTION, store.load(campaign.id).status);
+            assertEquals(1, attempts.get());
+            assertTrue(Files.exists(temp.resolve("operation-reservation.json")));
         } finally { service.close(); }
     }
 }

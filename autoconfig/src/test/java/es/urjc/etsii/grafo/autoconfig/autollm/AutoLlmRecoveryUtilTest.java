@@ -19,6 +19,14 @@ class AutoLlmRecoveryUtilTest {
         assertFalse(recovery.targets().get("a").requalify().allowed());
         assertTrue(recovery.trials().get(1).fail().reason().contains("collect"));
     }
+    @Test void completedCampaignResumesOnlyToCollectLeftoverJobs() {
+        var c = campaign(); c.status = AutoLlmCampaign.CampaignStatus.COMPLETED_WITH_FAILURES; c.trials.getFirst().status = AutoLlmCampaign.TrialStatus.SUCCEEDED;
+        assertFalse(AutoLlmRecoveryUtil.describe(c, null, Set.of(), Set.of(), Set.of(), null).resumeCampaign().allowed());
+        var recovery = AutoLlmRecoveryUtil.describe(c, null, Set.of(), Set.of("$trial-1"), Set.of(), null);
+        assertTrue(recovery.resumeCampaign().allowed());
+        assertFalse(recovery.trials().get(1).resume().allowed());
+        assertFalse(recovery.trials().get(1).fail().allowed());
+    }
     @Test void activeWorkBlocksEveryConflictingRecovery() {
         var recovery = AutoLlmRecoveryUtil.describe(campaign(), "saved", Set.of("a"), Set.of(), Set.of(), null);
         assertFalse(recovery.trials().get(1).resume().allowed()); assertFalse(recovery.trials().get(1).fail().allowed());
