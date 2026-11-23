@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "paths": {
+      "@mork/extension-api": ["./src/extension-api/public-api.ts"],
+      "tslib": ["./node_modules/tslib"],
+      "@angular/core/testing": ["./node_modules/@angular/core/types/testing.d.ts"],
+      "@angular/core": ["./node_modules/@angular/core"]
+    }
+  },
+  "include": ["src/**/*.ts", "../../example-tsp/frontend/src/**/*.ts"],
+  "exclude": ["src/**/*.spec.ts", "../../example-tsp/frontend/src/**/*.spec.ts"]
+}

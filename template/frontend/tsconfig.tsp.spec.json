@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.tsp.json",
+  "compilerOptions": {
+    "types": ["vitest/globals"]
+  },
+  "include": ["src/**/*.d.ts", "../../example-tsp/frontend/src/**/*.ts"],
+  "exclude": []
+}
