@@ -83,7 +83,7 @@ class TSPTWSolutionTest {
     void validatorChecksDepotDeadline() {
         var instance = new TSPTWInstance("depot", 4,
                 new double[][]{{0, 1, 1, 1}, {1, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}},
-                new int[4], new int[]{3, 100, 100, 100});
+                new double[4], new double[]{3, 100, 100, 100});
         var solution = tour(instance, 1, 2, 3);
         assertEquals(1, solution.constraint_violations());
         assertFalse(validator.validate(solution).isValid());

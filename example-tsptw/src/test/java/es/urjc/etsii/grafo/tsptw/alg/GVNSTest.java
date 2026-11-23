@@ -46,7 +46,7 @@ class GVNSTest {
     void infeasibleFinalRestartCannotReplaceMoreExpensiveFeasibleIncumbent() {
         var instance = new TSPTWInstance("feasibility-first", 4,
                 new double[][]{{0, 10, 1, 1}, {10, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}},
-                new int[]{0, 0, 20, 0}, new int[]{1000, 15, 1000, 1000});
+                new double[]{0, 0, 20, 0}, new double[]{1000, 15, 1000, 1000});
         var feasible = tour(instance, 1, 2, 3);
         var infeasible = tour(instance, 2, 1, 3);
         assertTrue(infeasible.cost() < feasible.cost());
@@ -62,7 +62,7 @@ class GVNSTest {
     @Test
     void rejectsTinyInstancesAndRequiresFrameworkTimeBudget() throws Exception {
         for (int n = 1; n <= 3; n++) {
-            var instance = new TSPTWInstance("tiny", n, new double[n][n], new int[n], new int[n]);
+            var instance = new TSPTWInstance("tiny", n, new double[n][n], new double[n], new double[n]);
             assertThrows(IllegalArgumentException.class, () -> new GVNS().algorithm(instance));
         }
         var instance = instance("best");
@@ -82,7 +82,7 @@ class GVNSTest {
     void impossibleInstanceStopsAndFailsFinalValidation() {
         var instance = new TSPTWInstance("impossible", 4,
                 new double[][]{{0, 1, 1, 1}, {1, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}},
-                new int[4], new int[4]);
+                new double[4], new double[4]);
         TimeControl.setMaxExecutionTime(20, TimeUnit.MILLISECONDS);
         TimeControl.start();
         var result = new GVNS().algorithm(instance);
@@ -163,7 +163,7 @@ class GVNSTest {
         Metrics.resetMetrics();
         var impossible = new TSPTWInstance("impossible", 4,
                 new double[][]{{0, 1, 1, 1}, {1, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}},
-                new int[4], new int[4]);
+                new double[4], new double[4]);
         new GVNS().algorithm(impossible);
         assertTrue(Metrics.get("Cost").getValues().isEmpty());
     }

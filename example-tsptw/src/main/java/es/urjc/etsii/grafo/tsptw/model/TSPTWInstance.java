@@ -7,12 +7,12 @@ public class TSPTWInstance extends Instance {
 
     private final int n;
     private final double[][] distance;
-    private final int[] windowStart;
-    private final int[] windowEnd;
+    private final double[] windowStart;
+    private final double[] windowEnd;
     private final boolean isSymmetric;
     private final boolean[][] timeWindowInfeasible;
 
-    public TSPTWInstance(String suggestedName, int n, double[][] distance, int[] windowStart, int[] windowEnd) {
+    public TSPTWInstance(String suggestedName, int n, double[][] distance, double[] windowStart, double[] windowEnd) {
         super(suggestedName);
 
         this.n = n;
@@ -36,7 +36,7 @@ public class TSPTWInstance extends Instance {
         setProperty("n", n);
         setProperty("isSymmetric", isSymmetric);
 
-        int[] windowSizes = new int[windowStart.length];
+        double[] windowSizes = new double[windowStart.length];
         for (int i = 0; i < windowSizes.length; i++) {
             windowSizes[i] = windowEnd[i] - windowStart[i];
         }
@@ -87,11 +87,11 @@ public class TSPTWInstance extends Instance {
         return distance[a][b];
     }
 
-    public int getWindowStart(int a) {
+    public double getWindowStart(int a) {
         return windowStart[a];
     }
 
-    public int getWindowEnd(int a) {
+    public double getWindowEnd(int a) {
         return windowEnd[a];
     }
 
@@ -107,11 +107,11 @@ public class TSPTWInstance extends Instance {
         return distance;
     }
 
-    public int[] getWindowStart() {
+    public double[] getWindowStart() {
         return windowStart;
     }
 
-    public int[] getWindowEnd() {
+    public double[] getWindowEnd() {
         return windowEnd;
     }
 }

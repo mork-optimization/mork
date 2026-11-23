@@ -39,7 +39,7 @@ class TSPTWComponentsTest {
     void compiledRepairClassificationDoesNotChangeCustomerIndexedValidation() {
         var instance = new TSPTWInstance("positions", 4,
                 new double[][]{{0, 1, 1, 1}, {1, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}},
-                new int[4], new int[]{100, 1, 100, 100});
+                new double[4], new double[]{100, 1, 100, 100});
         var solution = tour(instance, 2, 1, 3);
         assertFalse(solution.isLateAt(1));
         assertTrue(solution.isLateAt(2));
@@ -61,7 +61,7 @@ class TSPTWComponentsTest {
     void repairCanIncreaseCostAndDoesNotPublishInfeasibleObjectiveValues() {
         var instance = new TSPTWInstance("cost-vs-feasibility", 4,
                 new double[][]{{0, 10, 1, 1}, {10, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}},
-                new int[]{0, 0, 20, 0}, new int[]{1000, 15, 1000, 1000});
+                new double[]{0, 0, 20, 0}, new double[]{1000, 15, 1000, 1000});
         var solution = tour(instance, 2, 1, 3);
         enableMetrics();
         assertEquals(4, solution.cost());
@@ -79,14 +79,14 @@ class TSPTWComponentsTest {
     void emptyCustomerSetsAndDepotOnlyViolationAreSafe() {
         var depotOnly = new TSPTWInstance("depot-only", 4,
                 new double[][]{{0, 1, 1, 1}, {1, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}},
-                new int[4], new int[]{3, 100, 100, 100});
+                new double[4], new double[]{3, 100, 100, 100});
         var solution = tour(depotOnly, 1, 2, 3);
         assertTrue(TSPTWUtil.shuffledPositions(solution, true).isEmpty());
         new TSPTWFeasibilityRepair().repair(solution);
         assertEquals(1, solution.constraint_violations());
         assertConsistent(solution);
 
-        var allLate = new TSPTWInstance("all-late", 4, depotOnly.getDistance(), new int[4], new int[4]);
+        var allLate = new TSPTWInstance("all-late", 4, depotOnly.getDistance(), new double[4], new double[4]);
         solution = tour(allLate, 1, 2, 3);
         assertTrue(TSPTWUtil.shuffledPositions(solution, false).isEmpty());
         new TSPTWFeasibilityRepair().repair(solution);
@@ -140,7 +140,7 @@ class TSPTWComponentsTest {
         startTimeLimit();
         var instance = new TSPTWInstance("repair-interrupt", 4,
                 new double[][]{{0, 1, 1, 1}, {1, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}},
-                new int[4], new int[]{100, 100, 1, 100});
+                new double[4], new double[]{100, 100, 1, 100});
         solution = new InterruptingSolution(tour(instance, 1, 2, 3));
         new TSPTWBackwardViolated().repair(solution);
         assertEquals(1, solution.swaps.get());
@@ -199,7 +199,8 @@ class TSPTWComponentsTest {
         var random = new Random(81251);
         for (int test = 0; test < 100; test++) {
             int n = 4 + random.nextInt(6);
-            int[] x = new int[n], y = new int[n], starts = new int[n], ends = new int[n];
+            int[] x = new int[n], y = new int[n];
+            double[] starts = new double[n], ends = new double[n];
             for (int i = 0; i < n; i++) {
                 x[i] = random.nextInt(50);
                 y[i] = random.nextInt(50);

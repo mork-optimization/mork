@@ -23,8 +23,8 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
     // TODO remove n and instance properties, keeping them for translation of c++
     final int n;
     final double[][] distance;
-    final int[] window_start;
-    final int[] window_end;
+    final double[] window_start;
+    final double[] window_end;
     // END instance properties
 
     final boolean[] node_assigned;

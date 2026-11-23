@@ -110,7 +110,7 @@ class TSPTWReferenceResultsTest {
         var instance = new TSPTWInstance(TARGET, 4,
                 new double[][]{{0, 120, 125, 130}, {120, 0, 130, crossEdge},
                         {125, 130, 0, 120}, {130, crossEdge, 120, 0}},
-                new int[4], new int[]{10000, 10000, 10000, 10000});
+                new double[4], new double[]{10000, 10000, 10000, 10000});
         var solution = tour(instance, 1, 2, 3);
         assertEquals(500, solution.cost());
         assertTrue(Context.validate(solution));
@@ -132,7 +132,7 @@ class TSPTWReferenceResultsTest {
         assertFalse(reference.isOptimalValue());
         var instance = new TSPTWInstance(id, 3,
                 new double[][]{{0, 180, 180}, {180, 0, 204}, {180, 204, 0}},
-                new int[3], new int[]{10000, 10000, 10000});
+                new double[3], new double[]{10000, 10000, 10000});
         var solution = tour(instance, 1, 2);
         assertEquals(564, solution.cost());
         assertTrue(Context.validate(solution));

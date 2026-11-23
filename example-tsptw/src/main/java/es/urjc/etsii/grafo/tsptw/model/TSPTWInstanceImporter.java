@@ -45,17 +45,17 @@ public class TSPTWInstanceImporter extends InstanceImporter<TSPTWInstance> {
             }
 
             // Time windows: for each i in [0, n) read rtime and ddate
-            int[] windowStart = new int[n];
-            int[] windowEnd = new int[n];
+            double[] windowStart = new double[n];
+            double[] windowEnd = new double[n];
             for (int i = 0; i < n; i++) {
-                if (!sc.hasNextInt()) {
+                if (!sc.hasNextDouble()) {
                     throw new IOException("invalid time windows (missing release time)");
                 }
-                int rtime = sc.nextInt();
-                if (!sc.hasNextInt()) {
+                double rtime = sc.nextDouble();
+                if (!sc.hasNextDouble()) {
                     throw new IOException("invalid time windows (missing due date)");
                 }
-                int ddate = sc.nextInt();
+                double ddate = sc.nextDouble();
                 windowStart[i] = rtime;
                 windowEnd[i] = ddate;
             }
