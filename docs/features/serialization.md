@@ -28,10 +28,25 @@ Experiment data can be exported to XLSX with these sheets:
 - **Execution Summary** lists total, successful and failed execution counts and the success rate for each algorithm. Reference measurements are excluded.
 - **Other** contains execution counts and benchmark metadata; the optional **Instances** sheet contains instance properties.
 
-Missing reference scores and times are blank and do not contribute numeric measurements to summaries.
-Best-score calculations exclude missing scores. Relative deviation is `ABS(score - best) / ABS(best)`,
-displayed as a percentage. When the best score is zero, deviation is zero for a zero score and blank for
-any other score because relative deviation is undefined. Missing scores also have blank deviation and best-match indicators.
+The **Score** column and default pivot comparisons use the main objective. Every secondary objective
+found in successful executions or reference results is also exported as a numeric `Objective: <name>`
+column, sorted by name, after the built-in columns and before custom solution properties. These values
+come from cached objectives, so they are available even when the solution object has been released.
+Missing secondary values are blank. Non-finite execution objectives fail the export with the objective
+and execution identified; non-finite reference measurements remain blank. Solution property names
+must not collide with built-in or objective column names (case-insensitive).
+
+**Best in report** is the best main-objective score across successful executions and reference rows for
+the same instance. **Reference score** is a separate snapshot of the best finite score supplied by the
+reference providers for that instance, or blank when none is available.
+
+**Gap to best in report** is `ABS(score - best) / ABS(best)`. **Gap to reference** is
+`(score - reference) / ABS(reference)` for minimization and `(reference - score) / ABS(reference)`
+for maximization: negative means an improvement over the reference, positive means a worse result.
+Both gaps are displayed as percentages. Ties have zero gap; a non-tied score against a zero baseline
+has a blank gap because relative deviation is undefined. Missing scores and times remain blank.
+ Reference columns are also available
+in the pivot field list for users who want to summarize them.
 
 The pivot table and comparison formulas reference `RawResultsTable`. To add results manually, paste rows with
 the same columns into the first row directly below the raw results table, then refresh the pivot table using
@@ -70,16 +85,16 @@ inside the application.yml file.
     # Show total time to the best solution in seconds in pivot table.
     totalTTBEnabled: false
 
-    # Show number of times a given algorithm reaches the best known solution.
+    # Show number of times a given algorithm matches the best score in this report.
     sumBestKnownEnabled: false
 
-    # Show 1 if a given algorithm reaches the best solution for an instance, 0 otherwise.
+    # Show 1 if a given algorithm matches the best score in this report for an instance, 0 otherwise.
     hasBestKnownEnabled: true
 
-    # Show average percentage deviation to best known solution in pivot table.
+    # Show the average percentage gap to the best score in this report.
     avgDevToBestKnownEnabled: false
 
-    # Show minimum percentage deviation to best known solution in pivot table.
+    # Show the minimum percentage gap to the best score in this report.
     minDevToBestKnownEnabled: true
 
     # Show generated grand total in pivot table
@@ -166,7 +181,7 @@ sheets increase the memory required to export the report.
 
 To add columns to **Raw Results**, define them through your solution's `customProperties()` method
 before execution. Mork captures these values and exports them automatically. Values must be finite
-numbers, strings or booleans; property names must not duplicate the built-in column names.
+numbers, strings or booleans; property names must not duplicate built-in or objective column names (case-insensitive).
 
 If you need arbitrary edits to the streamed sheets, open the **completed** `.xlsx` file with
 `XSSFWorkbook` after export and save an edited copy, or edit it in Excel. This is a separate step after

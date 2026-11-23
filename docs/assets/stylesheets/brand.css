@@ -1,0 +1,53 @@
+/* Mork identity: see web/BRAND.md. Preserve Material's layout and semantic status colors. */
+:root {
+  --md-text-font: Arial, Helvetica, sans-serif;
+  --md-code-font: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+[data-md-color-primary="brown"] {
+  --md-primary-fg-color: #392c24;
+  --md-primary-fg-color--light: #675548;
+  --md-primary-fg-color--dark: #291f19;
+  --md-primary-bg-color: #fff8ed;
+  --md-primary-bg-color--light: #f4eddf;
+}
+
+[data-md-color-scheme="default"] {
+  --md-default-bg-color: #ffffff;
+  --md-default-fg-color: #392c24;
+  --md-default-fg-color--light: #675548;
+  --md-typeset-color: #392c24;
+  --md-typeset-a-color: #9c3e28;
+  --md-accent-fg-color: #9c3e28;
+  --md-accent-fg-color--transparent: #9c3e281a;
+}
+
+[data-md-color-scheme="slate"][data-md-color-primary="brown"] {
+  --md-default-bg-color: #241f1c;
+  --md-default-fg-color: #f4eddf;
+  --md-default-fg-color--light: #cfc0aa;
+  --md-typeset-color: #f4eddf;
+  --md-typeset-a-color: #f0aa8d;
+  --md-accent-fg-color: #f0aa8d;
+  --md-accent-fg-color--transparent: #f0aa8d1a;
+}
+
+.md-typeset h1 {
+  font-family: Georgia, "Times New Roman", serif;
+  color: var(--md-typeset-color);
+}
+
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 {
+  text-wrap: balance;
+}
+
+.md-typeset p {
+  text-wrap: pretty;
+}
+
+.md-typeset a:focus-visible {
+  outline: 2px solid var(--md-typeset-a-color);
+  outline-offset: 3px;
+}

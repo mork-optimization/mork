@@ -1,10 +1,11 @@
 # yaml-language-server: $schema=https://squidfunk.github.io/mkdocs-material/schema.json
-site_name: "Mork Developers Guide"
+site_name: "Mork documentation"
 site_url: "https://docs.mork-optimization.com/"
 repo_url: https://github.com/mork-optimization/mork
 edit_uri: edit/master/docs/
 theme:
   name: material
+  font: false
   logo: assets/logo_white.svg
   favicon: assets/logo.svg
   icon:
@@ -23,6 +24,8 @@ theme:
   palette:
     # Palette toggle for automatic mode
     - media: "(prefers-color-scheme)"
+      primary: brown
+      accent: deep orange
       toggle:
         icon: material/brightness-auto
         name: Switch to light mode
@@ -75,6 +78,9 @@ markdown_extensions:
           class: mermaid
           format: !!python/name:pymdownx.superfences.fence_code_format
 
+
+extra_css:
+  - assets/stylesheets/brand.css
 
 extra_javascript:
   #  - https://polyfill.io/v3/polyfill.min.js?features=es6

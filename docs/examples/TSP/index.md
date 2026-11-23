@@ -87,13 +87,13 @@ the TSP, this folder will contain the TSP instances. Therefore, you should put t
     - 📁 **algorithms**: algorithmic components, i.e, constructive, local search, metaheuristics, etc.
     - 📁 **experiments**: defines experiments to execute to test the proposed algorithms and strategies.
     - 📁 **model**: contains the basic elements of the studied problem: solution, instance, etc.
-    - 📁 **drawing**: helper class to draw solutions in the web frontend.
+    - 📁 **visualization**: captures city coordinates and route order for the solution inspector.
 - 📁 **src/main/resources**
     - 📁 **irace**: irace is a software package that implements a number of automatic configuration procedures.
-    - 📁 **static**: contains files to generate a localhost web page which allow the researcher to see the
-      solution-quality convergence and the best solution found.
+    - 📁 **static**: generated dashboard assets. Rebuild these from frontend source; do not edit compiled JavaScript.
     - 📝 application.yml: this file contains the global configuration of the project, such as which experiment should be
       executed, which instances should be used, among others. For a detailed configuration description, see [MorK configuration](../../features/config.md).
+- 📁 **frontend/src/custom**: project-owned solution visualizers and registration. In this repository, the shared build toolchain is in `template/frontend`.
 - 📁 **src/test**: similar to src/main but contains tests for the project, and related resources.
 - 📝 .gitignore: this file tells Git which files to ignore when pushing your project to [GitHub](https://github.com/) or any other remote server.
 - 📝 pom.xml: Maven configuration file, contains the project description and its dependencies. 
@@ -517,9 +517,9 @@ A more detailed explanation of how configuration works can be found at [this lin
 
 Now we are ready to execute. Use your IDE to run the provided main method, IntelliJ should autodetect and create two configurations (Validation and Performance). You will see a lot of text and numbers in the console, don't worry, you can analyze them
 carefully when the program finishes, it is not difficult to understand. While the algorithm is running, go
-to: *[http://localhost:8080/](http://localhost:8080/)*. In that website, you will be able to visualize the convergence
-chart and the actual value chart for each of the instance executed. In addition, you will be able to visualize the best
-solution found (as soon as we learn how to do it in the next sections).
+to *[http://localhost:8080/](http://localhost:8080/)* after building the frontend described in section 5.
+The **Overview** tab shows execution progress, instance selection, algorithm statistics, scores, score distributions,
+and score versus runtime.
 
 > 💡 _Tip_: when all experiments finish, the web server stops. If you wish to keep the webserver running, set: `event.webserver.stopOnExecutionEnd: false` in the application.yml file.
 
@@ -750,66 +750,93 @@ Remember to look to the interactive dashboard run in [localhost](http://localhos
 
 ## 5. Visualizing solutions
 
-!!! danger
-    This section is outdated, and will be rewritten soon using the new frontend and API. We recommend to skip this section for now.
+The TSP example uses Mork's supported extension API. Java captures a small JSON snapshot of a retained best
+solution; a standalone Angular component draws that snapshot as SVG inside the standard result inspector.
+The drawing uses the instance's city coordinates and closes the route back to its first city. 
 
-In many cases seeing the solutions you are generating with your algorithms allows us
-to detect possible problems, such as errors in the calculation of the objective function, or to detect weaknesses of the
-proposed methods.
+### 5.1 Capture the solution in Java
 
-Different kind of visualizations can be integrated with Mork. First, you have to decide how to "paint" the solution you are
-generating. In the case of the TSP, a solution of the problem represents a circular route that cover a
-set of locations, and two possible visualizations are overlaying the selected edges over a graph, or painting the route over a real world map.
+Add a Spring component implementing `SolutionViewProvider<TSPSolution, TSPInstance>` under the problem's
+Java package. The example implementation is:
 
-
-A simple, easy and open source software to visualize graph is [Graphviz](https://graphviz.org/). Graph visualization is
-a way of representing structural information as diagrams of abstract graphs and networks. There are many other cool
-libraries you could use to visualize graphs such as [Highcharts](https://www.highcharts.com/)
-,[Chart.js](https://www.chartjs.org/) or [D3.js](https://d3js.org/), among others. For the
-moment, [Graphviz](https://graphviz.org/) is enough.
-
-All methods needed to draw a solution are located in `/drawing/DotGenerator.java`. We are not going to focus on how the
-graph is generated. We recommend the interested reader to have a look to [Graphviz documentation](https://graphviz.org/). An example Graphviz diagram of a solution for the
-instance [berlin52](https://raw.githubusercontent.com/pdrozdowski/TSPLib.Net/refs/heads/master/TSPLIB95/tsp/berlin52.tsp) is illustrated in the following
-figure. Additionally, the source code that generates that figure can be found [here](berlin52.dot.txt).
-
-![Possible route for Berlin52 instance](img/route.png)
-
-Next task is to generate that figure each time a new best solution is found. Obviously, we want to show that figure in
-the dashboard launched in *[http://localhost:8080/](http://localhost:8080/)*. To do so, you will need to have just a bit
-of knowledge of javascript. Therefore, go to `resources/static/app.js` and complete two
-methods: `function onSolutionGenerated(event)` and  `function onInstanceProcessingStart(event)`.
-
-```
-function onInstanceProcessingStart(event) {
-    [...]
-    // Draw best solution found
-    $('.best-solutions').prepend("<div id='best-solution-" + instanceName + "' class='text-center box-rendered-solution'></div>");
-    bestValue = NaN;
-    current_best_sol = $('#best-solution-' + instanceName);
-     [...]
-}   
-    
-function onSolutionGenerated(event) {
-    [...]    
-    // Change to > if maximizing
-    if (isNaN(bestValue) || event.score < bestValue) {
-        const chart_to_update = current_best_sol;
-        bestValue = event.score;
-        $.get("/api/generategraph/" + event.eventId, (response) => {
-            chart_to_update.html(` <p class="text-center"> best solution is ${event.score}</p>` +
-                `<img class="rendered-solution" src="data:image/png;base64,${response}" />`
-            );
-        });
-    }
-    [...]
-}
+```java
+--8<-- "example-tsp/src/main/java/es/urjc/etsii/grafo/tsp/visualization/TSPSolutionViewProvider.java"
 ```
 
-Now it is time to execute again or Local Search experiment and analyse how the solution and the solution quality
-evolves over the time. The result should be similar than the following image:
+`rendererId()` returns `tsp`, which must match the frontend registration. `describe()` returns a `cities` array of `{x, y}` objects, and a `tour` array of
+zero-based city indices. The tour includes each city once; the frontend draws the closing edge.
+The snapshot copies coordinates and route entries, so it does not depend on the solution still existing
+when someone opens the dashboard.
 
-![Dashboard example](img/dashboard.png)
+### 5.2 Draw the route in a custom component
+
+The component lives in `example-tsp/frontend/src/custom/solution-views/`:
+
+```typescript
+--8<-- "example-tsp/frontend/src/custom/solution-views/tsp-solution-view.ts"
+```
+
+The accompanying `tsp-route.ts` validates the finite coordinates, and route permutation.
+It fits coordinates into an 800 × 500 SVG viewport with padding and equal scaling on both axes, including
+negative, coincident, and collinear points. Invalid data produces an availability message rather than a
+broken SVG. The component template connects the projected cities in tour order, marks the first city,
+and provides a text visit order for accessibility. Displayed city numbers start at 1; JSON indices start
+at 0. A TSP cycle has no special depot: the outlined city is simply the first entry in the stored route.
+
+See the complete [TSP frontend source](https://github.com/mork-optimization/mork/tree/master/example-tsp/frontend/src/custom)
+for the template, component-scoped styles, projection helper, and tests.
+
+### 5.3 Register and build the example
+
+Registration belongs in the project's `custom/configuration.ts`:
+
+```typescript
+--8<-- "example-tsp/frontend/src/custom/configuration.ts"
+```
+To regenerate the tsp frontend files you may run from the repository root:
+
+```sh
+cd template/frontend
+npm ci
+npm run typecheck:tsp
+npm run test:tsp
+npm run build:tsp
+npm run verify:tsp
+cd ../..
+./mvnw -pl example-tsp -am package
+```
+
+For a standalone generated project, copy the TSP visualizer files into its existing `frontend/src/custom/`,
+use relative public-API imports, register `tsp`, and run that project's `npm run build:static`. The
+repository-only `build:tsp` target is not needed there. Adapt the Java package names to your project.
+
+### 5.4 Run and inspect Berlin52
+
+From `example-tsp`, run a small experiment (replace the JAR version with the one you built):
+
+```sh
+java -jar target/tsp-0.23-SNAPSHOT.jar \
+  --instances.path.default=instances/small/berlin52.tsp \
+  --solver.experiments=LocalSearchExperiment \
+  --solver.repetitions=10 \
+  --solver.seed=1234 \
+  --solver.nWorkers=2 \
+  --solver.benchmark=false \
+  --solver.warmup.enabled=false \
+  --event.webserver.stopOnExecutionEnd=false
+```
+
+Open [localhost:8080](http://localhost:8080/), select `berlin52.tsp` in **Overview**, and compare the algorithms.
+This demonstration disables benchmarking and warmup for a quick preview; its timings are not a performance
+benchmark. The screenshots below come from this experiment with five algorithms and ten repetitions each.
+
+![Current Mork dashboard: score samples, best across repetitions, score distribution, and score versus runtime for Berlin52](img/dashboard.png)
+
+Click **Best result** in the `RandomBIInsert` row to open the route. The result inspector also shows the
+algorithm, seed, objective values, runtime, and time to best. The route itself is rendered from the captured
+snapshot; it remains available while retained even after the Java solution is released.
+
+![Current TSP solution visualizer showing the Berlin52 closed tour and selected result metadata](img/route.png)
 
 ## 6. _Irace_
 !!! danger
