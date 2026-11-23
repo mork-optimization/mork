@@ -43,8 +43,8 @@ java -jar target/TSPTW.jar --instances.path.default=newinstances --solver.experi
 ## LMask TSPTW-500 instances
 
 `instances/LMask500.zip` contains 128 published hard instances with 500 nodes
-(499 customers and depot 0). Each ZIP member uses the existing text layout:
-node count, a full distance matrix, then one release/deadline pair per node.
+(499 customers and depot 0). 
+
 
 Source: [LMask dataset](https://github.com/optsuite/LMask/blob/bfacb039d7b1443d77060efca595ed7721f12f80/data/random/tsptw/test/tsptw500_test_hard_seed2025.npz),
 from [Li et al., LMask: Learn to Solve Constrained Routing Problems with Lazy Masking](https://arxiv.org/abs/2505.17938).
