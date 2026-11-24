@@ -115,6 +115,7 @@ public class AutoLlmCampaign {
         public long revision;
         public boolean draining;
         public boolean baselineReady;
+        public boolean replayRequested;
         public Integer assignedTrial;
         public AutoLlmConfig resolvedConfig;
         public WorkloadProtocol.Host host;
@@ -134,7 +135,7 @@ public class AutoLlmCampaign {
             return ("RUNNING".equals(remote.get("status")) || "WAITING_FOR_WORKSPACE".equals(remote.get("status"))) ? "BUSY" : "UNKNOWN";
         }
         public void resume(boolean requalify, long revision) {
-            if (requalify) baselineReady = false;
+            if (requalify) { baselineReady = false; replayRequested = true; }
             draining = false; problem = null; this.revision = revision;
             status = baselineReady ? TargetStatus.READY : TargetStatus.REGISTERED;
         }
@@ -147,6 +148,7 @@ public class AutoLlmCampaign {
             result.revision = this.revision;
             result.draining = this.draining;
             result.baselineReady = this.baselineReady;
+            result.replayRequested = replayRequested;
             result.assignedTrial = this.assignedTrial;
             result.resolvedConfig = this.resolvedConfig;
             result.host = this.host;

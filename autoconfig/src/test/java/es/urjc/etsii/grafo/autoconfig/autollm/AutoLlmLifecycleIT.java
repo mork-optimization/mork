@@ -69,18 +69,19 @@ class AutoLlmLifecycleIT {
         if (mode.equals("baseline")) buildCommand.add("--fail-replay");
         if (mode.equals("framework")) buildCommand.add("--fail-once-trial");
         var settings = new AutoLlmConfig(new AutoLlmConfig.Project(repo.toString(), "HEAD", buildCommand, "target/project.jar", null), temp.resolve("campaigns").toString(), 2, 1234L, 299,
-                "sota.json", null, "train.index", "comparison.index", new AutoLlmConfig.Generation(null, cli.toString(), null, null, (mode.startsWith("quota-") || mode.startsWith("capacity-")) ? mode + "-fixture" : archiveFailure ? "missing-archive-fixture" : mode.equals("framework") ? "fixture-model" : "repair-fixture", null, null), new AutoLlmConfig.Preparation(5000L, 5000L, 1, null, null, null, null),
+                "sota.json", null, "train.index", "comparison.index", new AutoLlmConfig.Generation(null, cli.toString(), null, null, (mode.startsWith("quota-") || mode.startsWith("capacity-")) ? mode + "-fixture" : archiveFailure ? "missing-archive-fixture" : mode.equals("framework") ? "fixture-model" : "repair-fixture", null, null), new AutoLlmConfig.Preparation(5000L, 5000L, 1, null, null, null, null, null),
                 new AutoLlmConfig.Tuning(100, 2L, 20L, false), new AutoLlmConfig.Comparison(2, 20L), new AutoLlmConfig.Execution(2, 50L, 5000L, 5000L, 5000L, 5000L, 5000L, 10000L, "128m", null, null));
         var failures = new java.util.concurrent.atomic.AtomicInteger(mode.equals("transient") ? 2 : mode.equals("persistent") ? 3 : 0);
         var generations = new java.util.concurrent.atomic.AtomicInteger();
         var prerequisiteChecks = new java.util.concurrent.atomic.AtomicInteger();
         var runner = new AutoLlmProcessRunner() {
-            @Override public Result run(List<String> command, Path cwd, Path output, long timeout, long planned, long grace, BooleanSupplier cancel, boolean watch, long startup) {
+            @Override public Result run(List<String> command, Path cwd, Path output, long timeout, long planned, long grace, BooleanSupplier cancel, boolean watch, long startup,
+                                        Map<String,String> environment, Set<String> removed, Runnable observe) {
                 if (command.contains("exec")) {
                     generations.incrementAndGet();
                     if (cwd.toString().contains("trials/001/") && failures.getAndDecrement() > 0) throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.TRANSIENT_INFRASTRUCTURE, "TEMPORARY_LAUNCH", "Temporary launch failure", output);
                 }
-                if (!command.getFirst().equals("Rscript")) return super.run(command, cwd, output, timeout, planned, grace, cancel, watch, startup);
+                if (!command.getFirst().equals("Rscript")) return super.run(command, cwd, output, timeout, planned, grace, cancel, watch, startup, environment, removed, observe);
                 prerequisiteChecks.incrementAndGet();
                 try { Files.createDirectories(output); Files.writeString(output.resolve("stdout.log"), "fake-r-version"); Files.writeString(output.resolve("stderr.log"), ""); } catch (Exception e) { throw new IllegalStateException(e); }
                 return new Result(0, false, 0);
@@ -122,7 +123,7 @@ class AutoLlmLifecycleIT {
             }
         };
         try {
-            var created = service.create(settings); service.baselineCheck(created.id); if (mode.equals("baseline")) { assertNotNull(store.load(created.id).targets.get("local").problem); return; } assertNull(store.load(created.id).targets.get("local").problem, () -> AutoLlmFileUtil.JSON.writeValueAsString(store.load(created.id))); service.approve(created.id, service.proposal(created.id).digest()); service.start(created.id, false, Set.of());
+            var created = service.create(settings); service.baselineCheck(created.id, Set.of()); if (mode.equals("baseline")) { assertNotNull(store.load(created.id).targets.get("local").problem); return; } assertNull(store.load(created.id).targets.get("local").problem, () -> AutoLlmFileUtil.JSON.writeValueAsString(store.load(created.id))); service.approve(created.id, service.proposal(created.id).digest()); service.start(created.id, false, Set.of());
             long deadline = System.currentTimeMillis() + 120000;
             while (service.active() != null && System.currentTimeMillis() < deadline) Thread.sleep(50);
             assertNull(service.active(), () -> "Campaign did not terminate: " + AutoLlmFileUtil.JSON.writeValueAsString(store.load(created.id)));
@@ -157,7 +158,7 @@ class AutoLlmLifecycleIT {
                 }
                 assertEquals(mode.endsWith("-repeat") ? 4 : 1, limited);
                 String events = Files.readString(store.directory(campaign.id).resolve("campaign-events.jsonl"));
-                String prefix = mode.startsWith("capacity-") ? "codex-capacity-" : "codex-quota-";
+                String prefix = mode.startsWith("capacity-") ? "generation-capacity-" : "generation-quota-";
                 assertTrue(events.contains(prefix + "wait")); assertTrue(events.contains(prefix + "resumed"));
                 return;
             }
@@ -231,15 +232,13 @@ class AutoLlmLifecycleIT {
             }
             Path root = store.directory(campaign.id);
             assertTrue(AutoLlmLifecycleIT.class.desiredAssertionStatus(), "Maven tests must enable assertions");
-            assertChildAssertions(root.resolve("targets/local/baseline-preflight/check"), false);
-            assertChildAssertions(root.resolve("targets/local/baseline-preflight/probe"), true);
+            assertChildAssertions(root.resolve("targets/local/baseline-preflight/check"), true);
             for (var trial : campaign.trials) for (var stage : trial.attempts) {
                 Path directory = root.resolve(stage.directory);
                 switch (stage.stage) {
                     case PREPARATION -> {
                         if ((stage.status == AutoLlmCampaign.AttemptStatus.SUCCEEDED)) {
-                            assertChildAssertions(directory.resolve("check"), false);
-                            assertChildAssertions(directory.resolve("probe"), true);
+                            assertChildAssertions(directory.resolve("check"), true);
                             assertChildAssertions(directory.resolve("pilot"), true);
                         }
                     }

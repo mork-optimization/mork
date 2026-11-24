@@ -46,7 +46,7 @@ final class AutoLlmReportFixture {
         for (var event : List.of(Map.of("timestamp", "2026-11-01T00:02:00Z", "stage", "BUILD"), Map.of("timestamp", "2026-11-01T00:02:10Z", "stage", "METADATA")))
             AutoLlmFileUtil.append(root.resolve("campaign-events.jsonl"), Map.of("kind", "preparation-stage", "timestamp", event.get("timestamp"), "detail", Map.of("targetId", "worker", "detail", Map.of("attempt", preparation.directory, "stage", event.get("stage")))));
         AutoLlmFileUtil.write(root.resolve("campaign.json"), c);
-        GenerationEvidence.report(c, root);
+        GenerationEvidence.summarize(c, root, true);
         return c;
     }
     /** Varied evidence and more than one dashboard page, for actual browser and print checks. */
@@ -78,7 +78,7 @@ final class AutoLlmReportFixture {
             var rows = List.of(new GenerationEvidence.Entry("response-" + n, "thread-" + n, "fixture", counts));
             AutoLlmFileUtil.write(root.resolve(a.directory + "/usage.json"), new GenerationEvidence.Usage(GenerationEvidence.aggregate(rows, n % 2, n % 2 == 0 ? 1 : 0, 0), rows, List.of(), List.of(), List.of()));
         }
-        GenerationEvidence.report(c, root); AutoLlmFileUtil.write(root.resolve("campaign.json"), c); return c;
+        GenerationEvidence.summarize(c, root, true); AutoLlmFileUtil.write(root.resolve("campaign.json"), c); return c;
     }
     private static AutoLlmCampaign.Attempt chartAttempt(AutoLlmCampaign.Trial trial, int number, AutoLlmCampaign.AttemptStage stage, String start, String end) {
         var a = new AutoLlmCampaign.Attempt(); a.number = number; a.stage = stage; a.status = AutoLlmCampaign.AttemptStatus.SUCCEEDED;

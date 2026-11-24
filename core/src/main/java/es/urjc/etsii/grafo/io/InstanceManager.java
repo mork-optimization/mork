@@ -73,11 +73,9 @@ public class InstanceManager<I extends Instance> {
             String configuredPath = this.instanceConfiguration.getPath(expName);
             checkExists(configuredPath);
             List<String> instancePaths = InstancePathUtil.list(configuredPath);
-
-            List<String> sortedInstances = preload?
-                    validateAndSort(expName, instancePaths):
-                    lexicSort(instancePaths);
-            return sortedInstances;
+            if (preload) return validateAndSort(expName, instancePaths);
+            if (instanceConfiguration.isPreserveIndexOrder() && configuredPath.endsWith(INDEX_SUFFIX)) return instancePaths;
+            return lexicSort(instancePaths);
         });
     }
 

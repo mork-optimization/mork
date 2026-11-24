@@ -27,7 +27,7 @@ export class AutoLlmStore {
   private readonly client = inject(AutoLlmClient);
   private readonly destroy = inject(DestroyRef);
   readonly config = signal<AutoLlmConfig | null>(null);
-  readonly campaigns = signal<AutoLlmCampaign[]>([]);
+  readonly campaigns = signal<(AutoLlmCampaign | Pick<AutoLlmCampaign, 'id' | 'createdAt' | 'status'>)[]>([]);
   readonly active = signal('');
   readonly selectedId = signal('');
   readonly selectedTrial = signal(1);
@@ -37,7 +37,7 @@ export class AutoLlmStore {
   readonly proposal = signal<Awaited<ReturnType<AutoLlmClient['proposal']>> | null>(null);
   readonly startTargets = signal<string[]>([]);
   readonly campaign = computed(
-    () => this.campaigns().find((c) => c.id === this.selectedId()) ?? null,
+    () => this.campaigns().find((c): c is AutoLlmCampaign => c.id === this.selectedId() && 'trials' in c) ?? null,
   );
   readonly detail = signal<AutoLlmCampaign | null>(null);
   readonly detailError = signal<string | null>(null);
@@ -199,7 +199,7 @@ export class AutoLlmStore {
       const probe = this.targetStatus();
       const [campaignResult, screeningResult, probeResult, objectivesResult] =
         await Promise.allSettled([
-          this.client.list(),
+          this.client.picker(this.selectedId()),
           this.client.screenings(),
           probe?.['status'] === 'RUNNING' && typeof probe['id'] === 'string'
             ? this.client.targetProbe(probe['id'])
@@ -229,7 +229,10 @@ export class AutoLlmStore {
         }));
       if (campaignResult.status === 'fulfilled') {
         const data = campaignResult.value;
-        this.campaigns.set(data.campaigns);
+        const selected = data.selected;
+        const loaded = this.campaign();
+        this.campaigns.set(data.campaigns.map(entry => entry.id === selected?.id ? selected : entry));
+        if (!loaded && this.campaign()) this.select(this.selectedId());
         this.active.set(data.active);
         if (!this.selectedId() && !this.creating()) {
           const id = data.active || data.campaigns[0]?.id;
@@ -248,23 +251,22 @@ export class AutoLlmStore {
       const campaignId = this.selectedId(),
         selected = this.selection,
         activeTrials = this.activeTrials();
-      const [updates] = await Promise.all([
-        Promise.allSettled(
-          activeTrials.map((trial) => this.client.progress(campaignId, trial.number)),
-        ),
-        this.refreshRecovery(),
-        this.refreshReport(),
-      ]);
-      if (selected === this.selection && this.selectedId() === campaignId && !this.destroyed) {
-        const next: Record<number, { progress?: AutoLlmProgress; stale: boolean }> = {};
-        updates.forEach((update, index) => {
-          const number = activeTrials[index].number;
-          next[number] =
-            update.status === 'fulfilled'
-              ? { progress: update.value, stale: false }
-              : { progress: this.activeProgress()[number]?.progress, stale: true };
-        });
-        this.activeProgress.set(next);
+      if (campaignId) {
+        const [observed] = await Promise.allSettled([this.client.observation(campaignId), this.refreshReport()]);
+        if (selected === this.selection && !this.destroyed) {
+          const next: Record<number, { progress?: AutoLlmProgress; stale: boolean }> = {};
+          const data = observed.status === 'fulfilled' ? observed.value : null;
+          const rows = new Map(data?.trials.map(row => [row.number, row.progress]));
+          for (const trial of activeTrials) {
+            const progress = rows.get(trial.number);
+            next[trial.number] = progress && !data?.errors[trial.number]
+              ? { progress, stale: false }
+              : { progress: this.activeProgress()[trial.number]?.progress, stale: true };
+          }
+          this.activeProgress.set(next);
+          this.recovery.set(data?.recovery ?? null);
+          this.recoveryError.set(observed.status === 'rejected' ? this.message(observed.reason) : null);
+        }
       }
       if (this.trial()) {
         const id = this.selectedId(),
@@ -689,29 +691,37 @@ export class AutoLlmStore {
       if (selection === this.selection) this.artifactsLoading.set(false);
     }
   }
-  async prepareCampaign(): Promise<void> {
+  async prepareCampaign(targets: string[] = []): Promise<void> {
     const config = this.config();
     if (!config) return;
     await this.operate(async () => {
-      const validation = await this.client.validate(config);
-      if (!validation.valid) throw new Error(validation.errors.join('; '));
       const campaign = await this.client.create(config);
       this.campaigns.update((values) => [campaign, ...values]);
       this.select(campaign.id);
-      const check = await this.client.baselineCheck(campaign.id);
-      this.summary.set(await this.client.summary(campaign.id));
-      if (!check.withinLimit)
-        throw new Error(
-          `Baseline emits ${check.parameters} parameters; limit is ${check.maxParameters}. Prune the search space while preserving every seed before starting this draft.`,
-        );
-      if (!check.ready)
-        throw new Error(
-          `Baseline is not ready. Failed targets: ${check.failedTargets.join(', ')}. Inspect qualification results before selecting servers to start.`,
-        );
-      const proposal = await this.client.proposal(campaign.id);
-      this.config.set(structuredClone(proposal.configuration));
-      this.proposal.set(proposal);
+      await this.qualifyDraft(campaign.id, targets);
     });
+  }
+  async retryQualification(targets: string[]): Promise<void> {
+    await this.operate(() => this.qualifyDraft(this.selectedId(), targets));
+  }
+  private async qualifyDraft(id: string, targets: string[] = []): Promise<void> {
+    const check = await this.client.baselineCheck(id, targets);
+    this.summary.set(await this.client.summary(id));
+    if (check.preparationProblem) throw new Error(check.preparationProblem.message);
+    if (!check.ready) {
+      const failures = check.failedTargets.map(target => {
+        const problem = check.targets?.[target]?.problem;
+        return problem ? target + ' — ' + problem.message : target;
+      });
+      if (!check.qualifiedTargets.length && check.parameters > check.maxParameters)
+        throw new Error(`Baseline emits ${check.parameters} parameters; limit is ${check.maxParameters}. Preserve every seed when pruning.`);
+      const message = 'Failed targets: ' + failures.join(', ');
+      if (!check.qualifiedTargets.length || check.failedTargets.includes('$preparation')) throw new Error(message);
+      this.error.set(message);
+    }
+    const proposal = check.ready ? await this.client.proposal(id) : await this.client.proposal(id, check.qualifiedTargets);
+    this.config.set(structuredClone(proposal.configuration));
+    this.proposal.set(proposal);
   }
   async reviseDataset(selection: DatasetSelection): Promise<void> {
     await this.operate(async () => {
@@ -721,10 +731,7 @@ export class AutoLlmStore {
         ...values.filter((value) => value.id !== campaign.id),
       ]);
       this.select(campaign.id);
-      await this.client.baselineCheck(campaign.id);
-      const proposal = await this.client.proposal(campaign.id);
-      this.config.set(structuredClone(proposal.configuration));
-      this.proposal.set(proposal);
+      await this.qualifyDraft(campaign.id);
     });
   }
   async saveDraftChanges(): Promise<void> {
@@ -737,10 +744,7 @@ export class AutoLlmStore {
         ...values.filter((value) => value.id !== campaign.id),
       ]);
       this.select(campaign.id);
-      await this.client.baselineCheck(campaign.id);
-      const proposal = await this.client.proposal(campaign.id);
-      this.config.set(structuredClone(proposal.configuration));
-      this.proposal.set(proposal);
+      await this.qualifyDraft(campaign.id);
     });
   }
   async reviewProposal(targets: string[] = []): Promise<void> {
@@ -792,7 +796,7 @@ export class AutoLlmStore {
       if (!proposal.generation.ready) throw new Error(proposal.generation.approvalLine);
       const id = this.selectedId();
       await this.client.approve(id, proposal.digest);
-      if (this.active() !== id) {
+      if (this.active() !== id && this.campaign()?.status === 'DRAFT') {
         await this.acceptReceipt(await this.client.action(id, 'start'));
         this.active.set(id);
       }

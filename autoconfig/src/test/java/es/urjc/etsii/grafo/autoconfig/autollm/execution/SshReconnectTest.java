@@ -32,6 +32,35 @@ class SshReconnectTest {
     private AutoLlmWorkloadExecutor.Workload work() {
         return new AutoLlmWorkloadExecutor.Workload(List.of("unused"), root, root.resolve("output"), Map.of(), List.of(), List.of(), 1000, 0, 100, false, 1000);
     }
+    @Test void cancelledNewWorkDoesNotStageOrSubmit() {
+        var transport = mock(SshTransport.class);
+        var executor = new SshWorkloadExecutor(config(), root, transport, ignored -> {});
+        assertThrows(java.util.concurrent.CancellationException.class, () -> executor.run(work(), () -> true));
+        verifyNoInteractions(transport);
+        assertFalse(Files.exists(root.resolve("output/remote-job.json")));
+    }
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void stopDuringStagingKeepsTheReceiptAndSkipsSubmission(boolean stopDuringLookup) throws Exception {
+        var transport = mock(SshTransport.class);
+        var stopped = new AtomicBoolean();
+        when(transport.call(eq("status"), anyString(), anyString(), any())).thenAnswer(call ->
+                AutoLlmFileUtil.JSON.writeValueAsBytes(new WorkloadProtocol.State(call.getArgument(2), WorkloadProtocol.JobStatus.NOT_FOUND, null, null, null)));
+        when(transport.call(eq("has"), anyString(), anyString(), any())).thenAnswer(call -> {
+            stopped.set(stopDuringLookup);
+            return AutoLlmFileUtil.JSON.writeValueAsBytes(Map.of());
+        });
+        doAnswer(call -> { stopped.set(true); return null; }).when(transport).upload(anyString(), anyString(), any());
+        Path input = Files.writeString(root.resolve("input.txt"), "staged input");
+        var workload = new AutoLlmWorkloadExecutor.Workload(List.of("unused"), root, root.resolve("output"),
+                Map.of("data/inputs/input.txt", input), List.of(), List.of(), 1000, 0, 100, false, 1000);
+        var executor = new SshWorkloadExecutor(config(), root, transport, ignored -> {});
+        assertThrows(CancellationException.class, () -> executor.run(workload, stopped::get));
+        var job = AutoLlmFileUtil.read(workload.output().resolve("remote-job.json"), WorkloadProtocol.Job.class);
+        var receipt = AutoLlmFileUtil.read(workload.output().resolve("collection-discarded.json"), Map.class);
+        assertEquals(job.id(), receipt.get("jobId"));
+        verify(transport, times(stopDuringLookup ? 0 : 1)).upload(anyString(), anyString(), any());
+        verify(transport, never()).call(eq("submit"), anyString(), anyString(), any());
+    }
     @Test void stagesShareFrozenExecutableLayerInsteadOfRepeatingItInPayloads() throws Exception {
         Path jar = root.resolve("frozen/project.jar"); Files.createDirectories(jar.getParent());
         Files.writeString(jar, "immutable executable");

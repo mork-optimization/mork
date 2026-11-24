@@ -90,6 +90,15 @@ class InstanceManagerTest {
     }
 
     @Test
+    void campaignIndexesKeepTheirExplicitOrderWithoutPreloading() {
+        var manager = buildManager(false, indexFile.getAbsolutePath());
+        manager.instanceConfiguration.setPreserveIndexOrder(true);
+        assertEquals(List.of(instance3File.getAbsolutePath(), instance1File.getAbsolutePath()),
+                manager.getInstanceSolveOrder(TEST_EXPERIMENT));
+        verifyNoInteractions(instanceImporter);
+    }
+
+    @Test
     void testCustomOrder(){
         var manager = buildManager(true, instancePath);
         var instances = manager.getInstanceSolveOrder(TEST_EXPERIMENT);

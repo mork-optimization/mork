@@ -13,6 +13,7 @@ public final class AutoLlmExecutionContext {
     public AutoLlmConfig config;
     public String screeningPath;
     public String baselineCommit;
+    public boolean replayRequested;
     public Path baselineSource;
     public WorkloadProtocol.Host executionHost;
     public Map<String,String> versions = Map.of();

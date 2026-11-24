@@ -48,7 +48,7 @@ class AutoLlmCampaignIT {
             var client = HttpClient.newHttpClient();
             // The 32-worker fixture can oversubscribe a development host; allow its first objective before scoring.
             var settings = new AutoLlmConfig(new AutoLlmConfig.Project(repo.toString(), "HEAD", List.of(java, "-cp", cp, AutoLlmFixture.class.getName(), "build"), "target/project.jar", List.of("--whitelist=ACITestWhitelist", "--solver.benchmark=false")), workspace.toString(), remote ? 2 : 1, 1234L, 299,
-                    "sota.json", null, "training.index", "training.index", new AutoLlmConfig.Generation(null, codex.toString(), null, null, "fixture-model", null, null), new AutoLlmConfig.Preparation(30_000L, 30_000L, 0, null, null, null, null), new AutoLlmConfig.Tuning(300, remote ? 1000L : 50L, remote ? 100L : 50L, false), new AutoLlmConfig.Comparison(2, 50L), new AutoLlmConfig.Execution(remote ? 32 : 1, 5000L, remote ? 600_000L : 30_000L, 30_000L, 30_000L, 30_000L, remote ? 300_000L : 30_000L, 180_000L, "256m", remote ? AutoLlmConfig.Target.SSH : AutoLlmConfig.Target.LOCAL, ssh == null ? null : ssh.ssh));
+                    "sota.json", null, "training.index", "training.index", new AutoLlmConfig.Generation(null, codex.toString(), null, null, "fixture-model", null, null), new AutoLlmConfig.Preparation(30_000L, 30_000L, 0, null, null, null, null, null), new AutoLlmConfig.Tuning(300, remote ? 1000L : 50L, remote ? 100L : 50L, false), new AutoLlmConfig.Comparison(2, 50L), new AutoLlmConfig.Execution(remote ? 32 : 1, 5000L, remote ? 600_000L : 30_000L, 30_000L, 30_000L, 30_000L, remote ? 300_000L : 30_000L, 180_000L, "256m", remote ? AutoLlmConfig.Target.SSH : AutoLlmConfig.Target.LOCAL, ssh == null ? null : ssh.ssh));
             if (remote) {
                 var firstServer = ssh.ssh.screeningServer(); var next = second.ssh.screeningServer();
                 var pool = new AutoLlmConfig.Ssh("server", ssh.ssh.runnerArtifact(), List.of(firstServer,
@@ -57,7 +57,7 @@ class AutoLlmCampaignIT {
                         new AutoLlmConfig.Execution(32, 5000L, 600_000L, 30_000L, 30_000L, 30_000L, 300_000L, 180_000L, "256m", AutoLlmConfig.Target.SSH, pool));
             }
             var capabilities = get(client, base + "/capabilities");
-            assertEquals(8, capabilities.path("apiVersion").asInt()); assertEquals(8, capabilities.path("checkpointVersion").asInt());
+            assertEquals(8, capabilities.path("apiVersion").asInt()); assertEquals(AutoLlmCampaign.SCHEMA_VERSION, capabilities.path("checkpointVersion").asInt());
             assertTrue(Files.exists(workspace.resolve("session.json")));
             var probe = request(client, base + "/targets/probe", AutoLlmFileUtil.JSON.writeValueAsString(settings));
             assertEquals("RUNNING", probe.path("status").asString()); String probeId = probe.path("id").asString();
@@ -113,10 +113,12 @@ class AutoLlmCampaignIT {
             String targetId = remote ? "server" : "local";
             var created = request(client, base + "/campaigns", AutoLlmFileUtil.JSON.writeValueAsString(settings));
             String id = created.path("id").stringValue();
-            var metadata = request(client, base + "/campaigns/" + id + "/baseline-check", "{}"); assertTrue(metadata.path("withinLimit").asBoolean());
+            var metadata = request(client, base + "/campaigns/" + id + "/baseline-check", "{}"); assertTrue(metadata.path("ready").asBoolean(), metadata.toString());
             var draft = AutoLlmFileUtil.read(workspace.resolve(id).resolve("campaign.json"), AutoLlmCampaign.class); assertEquals("DRAFT", draft.status.name());
             assertNotEquals("HEAD", draft.config.project().ref());
-            assertTrue(Files.exists(workspace.resolve(id).resolve("targets/" + targetId + "/baseline-preflight/reproducibility/verified.json")));
+            Path replay = Path.of("baseline-preflight/reproducibility/verified.json");
+            assertTrue(Files.exists(workspace.resolve(id).resolve(remote ? "preparation" : "targets/local").resolve(replay)));
+            if (remote) for (var target : draft.targets.values()) assertFalse(Files.exists(workspace.resolve(id).resolve(target.directory).resolve(replay)));
             var summary = get(client, base + "/campaigns/" + id + "/summary").path("targets").path(targetId); assertTrue(summary.path("comparisonLimitsResolved").asBoolean());
             assertEquals(50, summary.path("comparisonLimitMillis").get(0).asInt());
             var proposal = get(client, base + "/campaigns/" + id + "/proposal");
@@ -161,7 +163,7 @@ class AutoLlmCampaignIT {
             }
             assertFalse(Files.exists(root.resolve(trial.artifact())));
             Path targetRoot = root.resolve(campaign.targets.get(trial.targetId).directory);
-            String probeReference = AutoLlmFileUtil.JSON.readTree(read(root.resolve(trial.outputDirectory(AutoLlmCampaign.Stage.PREPARATION)).resolve("probe/execution/probe-instance.json"))).path("instance").asString();
+            String probeReference = AutoLlmFileUtil.JSON.readTree(read(root.resolve(trial.outputDirectory(AutoLlmCampaign.Stage.PREPARATION)).resolve("check/execution/probe-instance.json"))).path("instance").asString();
             assertEquals(reference, AutoLlmPoolUtil.localInstances(campaign, root, trial).apply(probeReference));
             Path restored = temp.resolve("restored-trial");
             var restoredSource = request(client, base + "/campaigns/" + id + "/trials/" + trial.number + "/source/restore",

@@ -21,6 +21,10 @@ public class InstanceConfiguration {
     private String preliminarOutputPath = "output";
 
     private boolean preload = true;
+    private boolean preserveIndexOrder;
+
+    public boolean isPreserveIndexOrder() { return preserveIndexOrder; }
+    public void setPreserveIndexOrder(boolean preserveIndexOrder) { this.preserveIndexOrder = preserveIndexOrder; }
 
     /**
      * Set instances folder for each experiment

@@ -39,6 +39,7 @@ describe('AutoLLM campaign lifecycle store', () => {
     curves: ReturnType<typeof vi.fn>;
     probeTarget: ReturnType<typeof vi.fn>;
     targetProbe: ReturnType<typeof vi.fn>;
+    observation: ReturnType<typeof vi.fn>;
     recovery: ReturnType<typeof vi.fn>;
     resumeTrial: ReturnType<typeof vi.fn>;
     failTrial: ReturnType<typeof vi.fn>;
@@ -49,7 +50,7 @@ describe('AutoLLM campaign lifecycle store', () => {
     summary: ReturnType<typeof vi.fn>;
     activity: ReturnType<typeof vi.fn>;
     defaults: ReturnType<typeof vi.fn>;
-    list: ReturnType<typeof vi.fn>;
+    picker: ReturnType<typeof vi.fn>;
     progress: ReturnType<typeof vi.fn>;
     comparison: ReturnType<typeof vi.fn>;
     validate: ReturnType<typeof vi.fn>;
@@ -139,6 +140,9 @@ describe('AutoLLM campaign lifecycle store', () => {
         status: 'SUCCEEDED',
         targets: { local: { status: 'SUCCEEDED' } },
       }),
+      observation: vi.fn().mockImplementation(async () => ({
+        trials: [{ number: 1, progress: { status: 'GENERATION' } }], errors: {}, recovery: { trials: {}, targets: {}, resumeCampaign: { allowed: false, reason: 'Already running', effect: '' } },
+      })),
       recovery: vi.fn().mockResolvedValue({
         trials: {},
         targets: {},
@@ -168,11 +172,11 @@ describe('AutoLLM campaign lifecycle store', () => {
       summary: vi.fn().mockResolvedValue({}),
       activity: vi.fn(),
       defaults: vi.fn().mockResolvedValue(config),
-      list: vi.fn().mockResolvedValue({ active: campaign.id, campaigns: [campaign] }),
+      picker: vi.fn().mockResolvedValue({ active: campaign.id, selected: campaign, campaigns: [campaign] }),
       progress: vi.fn().mockResolvedValue({ status: 'GENERATION' }),
       comparison: vi.fn().mockResolvedValue({ status: 'NOT_STARTED' }),
       validate: vi.fn().mockResolvedValue({ valid: true, errors: [] }),
-      create: vi.fn().mockResolvedValue(campaign),
+      create: vi.fn().mockResolvedValue({ ...campaign, status: 'DRAFT' }),
       baselineCheck: vi.fn().mockResolvedValue({
         parameters: 10,
         maxParameters: 299,
@@ -417,7 +421,7 @@ describe('AutoLLM campaign lifecycle store', () => {
     expect(client.probeTarget).toHaveBeenCalledTimes(1);
   });
   it('restores an active campaign after a temporary disconnection and preserves trial selection', async () => {
-    client.list.mockRejectedValueOnce(new Error('offline'));
+    client.picker.mockRejectedValueOnce(new Error('offline'));
     await store.start();
     expect(store.connectionError()).toBe('offline');
     await vi.advanceTimersByTimeAsync(2000);
@@ -427,10 +431,10 @@ describe('AutoLLM campaign lifecycle store', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(store.selectedTrial()).toBe(2);
     expect(client.progress).toHaveBeenLastCalledWith(campaign.id, 2);
-    const requests = client.list.mock.calls.length;
+    const requests = client.picker.mock.calls.length;
     TestBed.resetTestingModule();
     await vi.advanceTimersByTimeAsync(10000);
-    expect(client.list).toHaveBeenCalledTimes(requests);
+    expect(client.picker).toHaveBeenCalledTimes(requests);
   });
   it('keeps healthy progress while another active trial is unavailable', async () => {
     const parallel = {
@@ -440,12 +444,8 @@ describe('AutoLLM campaign lifecycle store', () => {
         { number: 2, status: 'TUNING' },
       ],
     } as AutoLlmCampaign;
-    client.list.mockResolvedValue({ active: campaign.id, campaigns: [parallel] });
-    client.progress.mockImplementation((_id: string, trial: number) =>
-      trial === 2
-        ? Promise.reject(new Error('unavailable'))
-        : Promise.resolve({ status: 'GENERATION' }),
-    );
+    client.picker.mockResolvedValue({ active: campaign.id, selected: parallel, campaigns: [parallel] });
+    client.observation.mockResolvedValue({ trials: [{ number: 1, progress: { status: 'GENERATION' } }], errors: {2: 'unavailable'}, recovery: {} });
     await store.start();
     expect(store.activeProgress()[1]).toEqual({ progress: { status: 'GENERATION' }, stale: false });
     expect(store.activeProgress()[2].stale).toBe(true);
@@ -453,10 +453,10 @@ describe('AutoLLM campaign lifecycle store', () => {
   });
   it('validates before creating and never starts an invalid configuration', async () => {
     store.config.set(config);
-    client.validate.mockResolvedValue({ valid: false, errors: ['Missing SOTA'] });
+    client.create.mockRejectedValue(new Error('Missing SOTA'));
     await store.prepareCampaign();
     expect(store.error()).toBe('Missing SOTA');
-    expect(client.create).not.toHaveBeenCalled();
+    expect(client.baselineCheck).not.toHaveBeenCalled();
     expect(client.action).not.toHaveBeenCalled();
     expect(store.busy()).toBe(false);
   });
@@ -630,7 +630,7 @@ describe('AutoLLM campaign lifecycle store', () => {
         },
       ],
     } as AutoLlmCampaign;
-    client.list.mockResolvedValue({ active: running.id, campaigns: [running] });
+    client.picker.mockResolvedValue({ active: running.id, selected: running, campaigns: [running] });
     client.activity
       .mockResolvedValueOnce({
         text: '{"timestamp":"now","type":"item.completed","text":"hel',
@@ -671,10 +671,11 @@ describe('AutoLLM campaign lifecycle store', () => {
     expect(client.failTrial).toHaveBeenCalledWith(campaign.id, 2, 'Sampling exhausted');
     await store.targetAction('server-a', 'requalify');
     expect(client.targetAction).toHaveBeenCalledWith(campaign.id, 'server-a', 'requalify');
-    expect(client.recovery).toHaveBeenCalledTimes(4);
+    expect(client.recovery).toHaveBeenCalledTimes(3);
+    expect(client.observation).toHaveBeenCalled();
   });
   it('isolates recovery endpoint failures and discards late availability from another campaign', async () => {
-    client.recovery.mockRejectedValueOnce(new Error('recovery offline'));
+    client.observation.mockRejectedValueOnce(new Error('recovery offline'));
     await store.start();
     expect(store.recoveryError()).toBe('recovery offline');
     expect(store.connectionError()).toBeNull();
@@ -762,7 +763,7 @@ describe('AutoLLM campaign lifecycle store', () => {
         },
       ],
     } as unknown as AutoLlmCampaign;
-    client.list.mockResolvedValue({ active: campaign.id, campaigns: [compact] });
+    client.picker.mockResolvedValue({ active: campaign.id, campaigns: [compact] });
     client.detail.mockResolvedValue(full);
     client.activity.mockResolvedValue({ text: '', nextCursor: 0 });
     await store.start();
@@ -851,7 +852,7 @@ describe('AutoLLM campaign lifecycle store', () => {
     expect(store.resultObjective()).toBe('Cost');
   });
   it('keeps unsaved setup and its probe when the workspace has no campaigns', async () => {
-    client.list.mockResolvedValue({ active: '', campaigns: [] });
+    client.picker.mockResolvedValue({ active: '', campaigns: [] });
     await store.start();
     store.config.set({ trials: 17 } as AutoLlmConfig);
     await store.probeTarget();

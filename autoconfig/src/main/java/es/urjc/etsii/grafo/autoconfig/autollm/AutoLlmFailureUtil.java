@@ -39,6 +39,9 @@ public final class AutoLlmFailureUtil {
             if (cause instanceof GenerationQuotaUtil.QuotaLimitException quota) return new Failure(Category.QUOTA, "CODEX_USAGE_LIMIT",
                     quota.getMessage(), evidence == null ? List.of() : List.of(evidence.toString()), false,
                     "Waiting until " + quota.retryAt() + " before resuming the same Codex session.");
+            if (cause instanceof es.urjc.etsii.grafo.autoconfig.generator.FilterConfig.InvalidFilter && baselineComponents != null)
+                return new Failure(Category.COMPONENT, "INVALID_FILTER", cause.getMessage(), evidence == null ? List.of() : List.of(evidence.toString()), false,
+                        "Correct the filter selection and retry the metadata check.");
             causes.add(cause);
         }
         Category category = Category.UNKNOWN;

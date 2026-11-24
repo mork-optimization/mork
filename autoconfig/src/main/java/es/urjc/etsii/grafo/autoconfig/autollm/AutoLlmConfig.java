@@ -16,7 +16,7 @@ public record AutoLlmConfig(Project project, String workspace, Integer trials, L
         seed = seed == null ? 1234L : seed;
         maxParameters = maxParameters == null ? 299 : maxParameters;
         generation = generation == null ? new Generation(null, null, null, null, null, null, null) : generation;
-        preparation = preparation == null ? new Preparation(null, null, null, null, null, null, null) : preparation;
+        preparation = preparation == null ? new Preparation(null, null, null, null, null, null, null, null) : preparation;
         tuning = tuning == null ? new Tuning(null, null, null, null) : tuning;
         comparison = comparison == null ? new Comparison(null, null) : comparison;
         execution = execution == null ? new Execution(null, null, null, null, null, null, null, null, null, null, null) : execution;
@@ -34,8 +34,14 @@ public record AutoLlmConfig(Project project, String workspace, Integer trials, L
     public record Generation(Agent agent, String executable, String promptFile, String prompt, String model, String reasoningEffort, Integer maxConcurrentSessions) {
         public Generation { agent = agent == null ? Agent.CODEX : agent; executable = executable == null ? (agent == Agent.CODEX ? "codex" : "claude") : executable; maxConcurrentSessions = maxConcurrentSessions == null ? 2 : maxConcurrentSessions; }
     }
+    /** One-based index in the approved training order, stable across SSH path relocation. */
+    public record DeadlineProbe(int trainingIndex, long timeLimitMillis) {
+        public DeadlineProbe {
+            if (trainingIndex < 1 || timeLimitMillis < 1) throw new IllegalArgumentException("Deadline probe needs a positive training index and time limit");
+        }
+    }
     public record Preparation(Long probeDurationMillis, Long pilotDurationMillis, Integer maxRepairs,
-                              Integer localBuilds, Integer readyQueueSize, Integer localWorkers, String localHeap) {
+                              Integer localBuilds, Integer readyQueueSize, Integer localWorkers, String localHeap, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) DeadlineProbe deadlineProbe) {
         public Preparation {
             probeDurationMillis = probeDurationMillis == null ? 600_000L : probeDurationMillis;
             pilotDurationMillis = pilotDurationMillis == null ? 600_000L : pilotDurationMillis;

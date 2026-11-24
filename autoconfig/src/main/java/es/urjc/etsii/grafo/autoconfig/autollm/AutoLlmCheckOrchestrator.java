@@ -97,9 +97,22 @@ public class AutoLlmCheckOrchestrator<S extends Solution<S,I>, I extends Instanc
             ExecutionJournalUtil.write("search-space.json", space.snapshot());
             ExecutionJournalUtil.write("check.json", new Check(space.iraceParameters().size(), added, training, comparison));
             for (String arg : args) if (arg.equals("--autollm-probe")) {
+                if (space.iraceParameters().size() > config.maxParameters())
+                    throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INFRASTRUCTURE, "BASELINE_SEARCH_SPACE", "Baseline exceeds the configured parameter limit", ExecutionJournalUtil.directory());
+                String expected = environment.getProperty("autollm.child.expected-space");
+                if (expected != null && !expected.equals(AutoLlmFileUtil.canonicalHash(space.snapshot())))
+                    throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "PREPARATION_METADATA_CHANGED", "Generated search space differs from local preparation", ExecutionJournalUtil.directory());
                 String reference = instances.getReferenceInstancePath("irace");
                 ExecutionJournalUtil.write("probe-instance.json", Map.of("instance", reference));
-                probe(seeds, added, reference);
+                state.prepareCoordinator(AutoconfigRunState.RunMode.AUTOCONFIG, IraceCostMetricUtil.describe(AutoconfigRunState.RunMode.AUTOCONFIG, solver, irace));
+                probe(seeds, added, reference, null);
+                var deadline = config.preparation().deadlineProbe();
+                if (deadline != null) {
+                    if (deadline.trainingIndex() > training.size()) throw new IllegalArgumentException("Deadline probe index exceeds training set size");
+                    String instance = training.get(deadline.trainingIndex() - 1);
+                    ExecutionJournalUtil.write("deadline-instance.json", Map.of("instance", instance, "timeLimitMillis", deadline.timeLimitMillis()));
+                    probe(seeds, added, instance, deadline.timeLimitMillis());
+                }
             }
         } catch (IOException e) { outcome = es.urjc.etsii.grafo.events.types.ExecutionEndedEvent.Outcome.FAILED; throw new UncheckedIOException(e); }
         catch (RuntimeException | Error e) {
@@ -126,8 +139,7 @@ public class AutoLlmCheckOrchestrator<S extends Solution<S,I>, I extends Instanc
         ExecutionJournalUtil.write("winner.json", AutoLlmFileUtil.JSON.readTree(json));
         ExecutionJournalUtil.write("winner-parameters.json", elite);
     }
-    private void probe(List<ComponentSpec> seeds, List<String> added, String instance) {
-        state.prepareCoordinator(AutoconfigRunState.RunMode.AUTOCONFIG, IraceCostMetricUtil.describe(AutoconfigRunState.RunMode.AUTOCONFIG, solver, irace));
+    private void probe(List<ComponentSpec> seeds, List<String> added, String instance, Long deadlineMillis) {
         var specs = new ArrayList<>(seeds);
         var names = new ArrayList<String>();
         for (int i = 0; i < seeds.size(); i++) names.add("seed-" + i);
@@ -136,24 +148,33 @@ public class AutoLlmCheckOrchestrator<S extends Solution<S,I>, I extends Instanc
             try { specs.add(AutoLlmProbeUtil.sample(space, component)); names.add(component); }
             catch (IllegalArgumentException e) { skipped.put(component, e.getMessage()); }
         }
+        String outcomeFile = deadlineMillis == null ? "probes.json" : "deadline-probes.json";
         var outcomes = new LinkedHashMap<String, String>();
+        String prefix = deadlineMillis == null ? "" : "deadline-";
         var requests = new ArrayList<IraceExecuteConfig>(specs.size());
         for (int i = 0; i < specs.size(); i++) {
             var parameters = InitialConfigurationUtil.parameters(space, specs.get(i));
-            requests.add(IraceExecuteConfig.of(names.get(i), 1, instance, (int) solver.getSeed(), parameters));
+            requests.add(IraceExecuteConfig.of(prefix + names.get(i), 1, instance, (int) solver.getSeed(), parameters));
         }
-        ExecutionJournalUtil.write("probes.json", Map.of("outcomes", outcomes, "skipped", skipped));
-        var responses = evaluator.preflightBatch(requests);
+        ExecutionJournalUtil.write(outcomeFile, Map.of("outcomes", outcomes, "skipped", skipped));
+        var responses = deadlineMillis == null ? evaluator.preflightBatch(requests) : evaluator.preflightBatch(requests, deadlineMillis);
         for (int i = 0; i < responses.size(); i++) outcomes.put(names.get(i), responses.get(i).toIraceResultString());
-        ExecutionJournalUtil.write("probes.json", Map.of("outcomes", outcomes, "skipped", skipped));
-        for (int i = 0; i < seeds.size(); i++) if (outcomes.get("seed-" + i).startsWith("Inf")) throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.COMPONENT, "SEED_PROBE", "Supplied seed did not execute successfully: " + i, ExecutionJournalUtil.directory());
-        // Feasibility failures and invalid combinations are normal penalties during tuning.
-        // An exception from a generated component is actionable repair feedback.
-        for (var event : AutoLlmFileUtil.events(ExecutionJournalUtil.directory().resolve("events.jsonl"))) {
-            if ("evaluation-result".equals(event.get("kind")) && added.contains(event.get("configurationId"))
-                    && "CANDIDATE_EXCEPTION".equals(event.get("rejectionCode"))) {
-                throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.COMPONENT, "COMPONENT_PROBE", "Generated component probe raised an exception: " + event.get("configurationId") + "; " + event.get("rejectionMessage"), ExecutionJournalUtil.directory());
-            }
+        ExecutionJournalUtil.write(outcomeFile, Map.of("outcomes", outcomes, "skipped", skipped));
+        String context = instance + (deadlineMillis == null ? "" : " with a " + deadlineMillis + " ms deadline");
+        var events = AutoLlmFileUtil.events(ExecutionJournalUtil.directory().resolve("events.jsonl"));
+        for (var event : events) {
+            if (!"evaluation-result".equals(event.get("kind")) || event.get("rejectionCode") == null) continue;
+            String id = Objects.toString(event.get("configurationId"), "");
+            if (!id.startsWith(prefix)) continue;
+            String name = id.substring(prefix.length());
+            if (!names.contains(name)) continue;
+            String cause = event.get("rejectionCode") + " " + event.get("rejectionMessage");
+            if (name.startsWith("seed-"))
+                throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.COMPONENT, "SEED_PROBE", name + " failed on " + context + ": " + cause, ExecutionJournalUtil.directory());
+            if (deadlineMillis != null || "CANDIDATE_EXCEPTION".equals(event.get("rejectionCode")))
+                throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.COMPONENT, "COMPONENT_PROBE", name + " failed on " + context + ": " + cause, ExecutionJournalUtil.directory());
         }
+        for (int i = 0; i < seeds.size(); i++) if (outcomes.get(names.get(i)).startsWith("Inf"))
+            throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.COMPONENT, "SEED_PROBE", names.get(i) + " failed on " + context, ExecutionJournalUtil.directory());
     }
 }

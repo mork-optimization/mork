@@ -20,16 +20,17 @@ public class AutoLlmChildFixture {
         ExecutionJournalUtil.write("readiness.json", Map.of("startedAtMillis", System.currentTimeMillis(), "pid", ProcessHandle.current().pid()));
         if (Arrays.asList(args).contains("--autollm-inventory")) {
             ExecutionJournalUtil.write("components.json", List.of("Dummy")); ExecutionJournalUtil.write("search-space.json", Map.of("parameters", 2));
-        } else if (Arrays.asList(args).contains("--autollm-check")) {
+        } else if (Arrays.asList(args).contains("--autollm-check") || Arrays.asList(args).contains("--autollm-probe")) {
             var training = Files.readAllLines(Path.of(flags.get("--instances.path.irace")));
             var comparison = Files.readAllLines(Path.of(flags.get("--instances.path.autollm-comparison")));
             ExecutionJournalUtil.write("components.json", List.of("Dummy")); ExecutionJournalUtil.write("search-space.json", Map.of("parameters", 2));
             ExecutionJournalUtil.write("check.json", Map.of("training", training, "comparison", comparison, "parameters", 2, "added", List.of()));
             var budgets = new LinkedHashMap<String,Long>(); for (String path : comparison) budgets.put(path, 20L);
             ExecutionJournalUtil.write("comparison-time-limits.json", budgets);
-        } else if (Arrays.asList(args).contains("--autollm-probe")) {
-            ExecutionJournalUtil.write("probes.json", Map.of("outcomes", Map.of("seed-0", "1 0.01"), "skipped", Map.of()));
-            ExecutionJournalUtil.finished("probe", Map.of("state", "SUCCEEDED", "preflight", true));
+            if (Arrays.asList(args).contains("--autollm-probe")) {
+                ExecutionJournalUtil.write("probes.json", Map.of("outcomes", Map.of("seed-0", "1 0.01"), "skipped", Map.of()));
+                ExecutionJournalUtil.finished("probe", Map.of("state", "SUCCEEDED", "preflight", true));
+            }
         } else if (Arrays.asList(args).contains("--autollm-export")) {
             ExecutionJournalUtil.write("winner.json", Map.of("$component", "Dummy")); ExecutionJournalUtil.write("winner-parameters.json", Map.of("ROOT", "Dummy"));
         } else if (Arrays.asList(args).contains("--default")) {

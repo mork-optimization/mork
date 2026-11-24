@@ -26,7 +26,7 @@ import { MatMenuModule } from '@angular/material/menu';
 import { MonitorPanel } from '../monitor-panel/monitor-panel';
 import { PanelPreferences, AUTOLLM_PANELS } from '../../store/panel-preferences';
 import { AutoLlmStore } from '../../store/autollm-store';
-import { AutoLlmConfig, AutoLlmTrial, DatasetSelection } from '../../model/autollm';
+import { AutoLlmConfig, AutoLlmServer, AutoLlmTrial, DatasetSelection } from '../../model/autollm';
 import { AutoLlmDatasetEditor } from '../autollm-editors/dataset-editor';
 import { AutoLlmServerEditor } from '../autollm-editors/server-editor';
 import { AutoLlmTimeline } from '../autollm-timeline/autollm-timeline';
@@ -850,6 +850,34 @@ export class AutoLlmDashboard {
         : config,
     );
     this.store.targetStatus.set(null);
+  }
+  readonly skippedTargets = signal(new Set<string>());
+  qualificationTargets(): string[] {
+    return (this.store.config()?.execution.ssh?.servers ?? []).map(s => s.id).filter(id => !this.skippedTargets().has(id));
+  }
+  toggleQualification(id: string): void {
+    const skipped = new Set(this.skippedTargets());
+    if (!skipped.delete(id)) skipped.add(id);
+    this.skippedTargets.set(skipped);
+  }
+  prepareSelected(): void {
+    void this.store.prepareCampaign(this.executionChoice() === 'SSH' ? this.qualificationTargets() : []);
+  }
+  updateServer(index: number, value: AutoLlmServer): void {
+    this.store.config.update(config => {
+      if (!config?.execution.ssh) return config;
+      const ssh = config.execution.ssh;
+      const previous = ssh.servers[index];
+      const servers = [...ssh.servers];
+      servers[index] = value;
+      const screeningServerId = ssh.screeningServerId === previous.id ? value.id : ssh.screeningServerId;
+      return {...config, execution: {...config.execution, ssh: {...ssh, screeningServerId, servers}}};
+    });
+  }
+  toggleDeadlineProbe(enabled: boolean): void {
+    this.store.config.update(config => config && ({
+      ...config, preparation: {...config.preparation, deadlineProbe: enabled ? {trainingIndex: 1, timeLimitMillis: 1000} : null},
+    }));
   }
   addServer(): void {
     this.store.config.update((config) => {

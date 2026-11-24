@@ -16,7 +16,7 @@ public class AutoLlmTargetProbeService implements AutoCloseable {
     public record Target(TargetStatus status, WorkloadProtocol.Host host, AutoLlmFailureUtil.Failure problem) {}
     public record Probe(String id, String createdAt, ProbeStatus status, Map<String,Target> targets) {}
     private record Saved(int version, Probe probe, long pid, String processStartedAt) {}
-    private static final int PARALLEL_TARGETS = 4;
+    static final int PARALLEL_TARGETS = 4;
     private final Path root;
     private final AutoLlmExecutionService workloads;
     private final ExecutorService executor = Executors.newFixedThreadPool(PARALLEL_TARGETS, Thread.ofVirtual().name("target-preflight-", 0).factory());

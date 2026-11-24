@@ -95,14 +95,7 @@ public class AutoLlmCampaignService {
                 else try (var input = getClass().getResourceAsStream("/autollm/prompt.txt")) { prompt = new String(Objects.requireNonNull(input).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); }
             }
             c.prompt = prompt.replace("{{ProjectName}}", repo.getFileName().toString()).replace("{{MaxParameters}}", c.config.maxParameters().toString());
-            var random = new SplittableRandom(c.config.seed()); long comparisonSeed = random.nextLong(1, Integer.MAX_VALUE);
-            var assigned = new HashSet<Long>(); assigned.add(comparisonSeed);
-            for (int i = 1; i <= c.config.trials(); i++) {
-                var t = new AutoLlmCampaign.Trial(); t.number = i; t.directory = "trials/%03d".formatted(i);
-                do { t.pilotSeed = random.nextLong(1, Integer.MAX_VALUE); } while (!assigned.add(t.pilotSeed));
-                do { t.tuningSeed = random.nextLong(1, Integer.MAX_VALUE); } while (!assigned.add(t.tuningSeed));
-                t.comparisonSeed = comparisonSeed; c.trials.add(t);
-            }
+            allocateTrials(c, c.config.trials());
             c.localPreparation.directory = "preparation";
             c.localPreparation.definition = new AutoLlmConfig.Server("preparation", null, null, null, null, null, null, null);
             Path proposal = resolve(repo, requested.trainingPath()).getParent();
@@ -134,7 +127,6 @@ public class AutoLlmCampaignService {
     private boolean checkingBaseline;
     private volatile long reportSequence;
     private final Map<String, String> pendingReports = new ConcurrentHashMap<>();
-    private final Set<String> reportedAttempts = new HashSet<>();
 
     private <T> T invoke(Callable<T> operation) {
         try { return coordinator.submit(operation).get(); }
@@ -177,7 +169,7 @@ public class AutoLlmCampaignService {
         if (active != null) throw new IllegalStateException("A campaign is already active");
         ownership = store.acquire(c.id, store.directory(c.id)); current = c; active = c.id; cancelled = false; leftoversReconciled = false;
         sessions = new Semaphore(c.config.generation().maxConcurrentSessions(), true);
-        localBuilds = new Semaphore(c.config.preparation().localBuilds(), true); reportedAttempts.clear();
+        localBuilds = new Semaphore(c.config.preparation().localBuilds(), true);
     }
     private void release() {
         try { if (ownership != null) ownership.close(); }
@@ -270,24 +262,34 @@ public class AutoLlmCampaignService {
         String digest = AutoLlmFileUtil.canonicalHash(evidence);
         Path snapshot = store.directory(c.id).resolve("control/proposals/" + digest + ".json");
         if (!Files.exists(snapshot)) AutoLlmFileUtil.write(snapshot, evidence);
-        var proposal = new Proposal(digest, proposedConfig, training, testing, screening, datasetOrigin, overlap.size(), targets, c.approvedProposal, AutoLlmStorageEstimate.estimate(c, store.directory(c.id), proposedConfig), GenerationSettings.from(proposedConfig));
-        AutoLlmFileUtil.write(store.directory(c.id).resolve("control/campaign-proposal.json"), proposal);
-        return proposal;
+        return new Proposal(digest, proposedConfig, training, testing, screening, datasetOrigin, overlap.size(), targets, c.approvedProposal, null, GenerationSettings.from(proposedConfig));
     }
-    public Proposal proposal(String id) { return invoke(() -> proposalInternal(id.equals(active) ? current : store.load(id))); }
+    private record Review(AutoLlmCampaign campaign, Proposal proposal) {}
+    private Proposal review(java.util.function.Supplier<AutoLlmCampaign> selection) {
+        var review = invoke(() -> {
+            var c = selection.get();
+            return new Review(c.copy(), proposalInternal(c));
+        });
+        var p = review.proposal();
+        var estimate = AutoLlmStorageEstimate.estimate(review.campaign(), store.directory(review.campaign().id), p.configuration());
+        var display = new Proposal(p.digest(), p.configuration(), p.training(), p.testing(), p.screening(), p.datasetOrigin(), p.overlap(),
+                p.targets(), p.approvedDigest(), estimate, p.generation());
+        AutoLlmFileUtil.write(store.directory(review.campaign().id).resolve("control/campaign-proposal.json"), display);
+        return display;
+    }
+    public Proposal proposal(String id) { return review(() -> id.equals(active) ? current : store.load(id)); }
     public Proposal amendTrials(String id, int count) {
-        return invoke(() -> {
+        return review(() -> {
             if (!id.equals(active)) throw new IllegalStateException("Resume the campaign before proposing an amendment");
             if (current.status.completed()) throw new IllegalStateException("Completed campaigns cannot be extended after storage retirement; create a new campaign");
             if (count < current.trials.size() || count > 10000) throw new IllegalArgumentException("An amendment can only increase the trial count, up to 10000");
-            current.proposedTrials = count; save(); return proposalInternal(current);
+            current.proposedTrials = count; save(); return current;
         });
     }
-    private void applyTrialAmendment(AutoLlmCampaign c) {
-        if (c.proposedTrials == null) return;
+    private static void allocateTrials(AutoLlmCampaign c, int count) {
         var random = new SplittableRandom(c.config.seed()); long comparisonSeed = random.nextLong(1, Integer.MAX_VALUE);
         var used = new HashSet<Long>(); used.add(comparisonSeed);
-        for (int number = 1; number <= c.proposedTrials; number++) {
+        for (int number = 1; number <= count; number++) {
             long pilot, tuning;
             do { pilot = random.nextLong(1, Integer.MAX_VALUE); } while (!used.add(pilot));
             do { tuning = random.nextLong(1, Integer.MAX_VALUE); } while (!used.add(tuning));
@@ -295,40 +297,56 @@ public class AutoLlmCampaignService {
             var trial = new AutoLlmCampaign.Trial(); trial.number = number; trial.directory = "trials/%03d".formatted(number);
             trial.pilotSeed = pilot; trial.tuningSeed = tuning; trial.comparisonSeed = comparisonSeed; c.trials.add(trial);
         }
+    }
+    private void applyTrialAmendment(AutoLlmCampaign c) {
+        if (c.proposedTrials == null) return;
+        allocateTrials(c, c.proposedTrials);
         c.config = c.config.withTrials(c.proposedTrials); c.proposedTrials = null;
         AutoLlmFileUtil.write(store.directory(c.id).resolve("control/config.json"), c.config);
     }
     public Proposal selectProposal(String id, Set<String> selected) {
-        return invoke(() -> {
+        return review(() -> {
             var c = id.equals(active) ? current : store.load(id);
             if (c.status != CampaignStatus.DRAFT && !id.equals(active)) throw new IllegalStateException("Review the stopped campaign through an explicit amendment");
             for (String target : selected) requireTarget(c, target);
             c.reviewedTargets.clear(); c.reviewedTargets.addAll(selected.isEmpty() ? c.targets.keySet() : selected);
-            store.save(c); return proposalInternal(c);
+            store.save(c); return c;
         });
     }
     public Proposal approve(String id, String digest) {
         return invoke(() -> {
-            var c = id.equals(active) ? current : store.load(id);
-            if (c.status != CampaignStatus.DRAFT && !id.equals(active)) throw new IllegalStateException("Campaign approval requires an idle draft or an active amendment");
-            if (digest == null || !digest.matches("[a-f0-9]{64}") || !Files.isRegularFile(store.directory(id).resolve("control/proposals/" + digest + ".json")))
-                throw new AutoLlmNormalization.ApprovalMismatch("UNKNOWN_PROPOSAL_DIGEST", List.of());
-            var p = proposalInternal(c);
-            if (!p.digest().equals(digest)) throw new AutoLlmNormalization.ApprovalMismatch("PROPOSAL_CHANGED", AutoLlmNormalization.diff(
-                    AutoLlmFileUtil.read(store.directory(id).resolve("control/proposals/" + digest + ".json"), Object.class),
-                    AutoLlmFileUtil.read(store.directory(id).resolve("control/proposals/" + p.digest() + ".json"), Object.class)));
-            p.generation().requireReady();
-            if (c.config.execution().target() == AutoLlmConfig.Target.SSH && !c.localPreparation.baselineReady) throw new IllegalStateException("Local preparation prerequisites are not qualified; inspect the baseline check");
-            if (c.reviewedTargets.isEmpty()) throw new IllegalStateException("Select at least one server");
-            for (String target : c.reviewedTargets) {
-                var t = requireTarget(c, target);
-                if (!t.baselineReady || t.problem != null) throw new IllegalStateException("Selected server is not qualified: " + target);
+            if (id.equals(active)) return approve(current, digest);
+            try (var lock = store.lock()) {
+                store.requireReservation(id);
+                var c = store.load(id);
+                if (c.status != CampaignStatus.DRAFT && !(c.status.resumable() && c.proposedTrials != null))
+                    throw new IllegalStateException("Approval requires a draft or pending amendment");
+                return approve(c, digest);
             }
-            applyTrialAmendment(c);
-            c.approvedTargets.clear(); c.approvedTargets.addAll(c.reviewedTargets);
-            c.approvedProposal = digest; c.approvedAt = Instant.now().toString();
-            store.event(id, "campaign-approved", p); store.save(c); if (c == current) dispatch(); return proposalInternal(c);
         });
+    }
+    private Proposal approve(AutoLlmCampaign c, String digest) {
+        String id = c.id;
+        if (digest == null || !digest.matches("[a-f0-9]{64}") || !Files.isRegularFile(store.directory(id).resolve("control/proposals/" + digest + ".json")))
+            throw new AutoLlmNormalization.ApprovalMismatch("UNKNOWN_PROPOSAL_DIGEST", List.of());
+        var p = proposalInternal(c);
+        if (!p.digest().equals(digest)) throw new AutoLlmNormalization.ApprovalMismatch("PROPOSAL_CHANGED", AutoLlmNormalization.diff(
+                AutoLlmFileUtil.read(store.directory(id).resolve("control/proposals/" + digest + ".json"), Object.class),
+                AutoLlmFileUtil.read(store.directory(id).resolve("control/proposals/" + p.digest() + ".json"), Object.class)));
+        p.generation().requireReady();
+        if (c.config.execution().target() == AutoLlmConfig.Target.SSH && !c.localPreparation.baselineReady) throw new IllegalStateException("Local preparation prerequisites are not qualified; inspect the baseline check");
+        if (c.reviewedTargets.isEmpty()) throw new IllegalStateException("Select at least one server");
+        for (String target : c.reviewedTargets) {
+            var t = requireTarget(c, target);
+            if (!t.baselineReady || t.problem != null) throw new IllegalStateException("Selected server is not qualified: " + target);
+        }
+        applyTrialAmendment(c);
+        c.approvedTargets.clear(); c.approvedTargets.addAll(c.reviewedTargets);
+        c.approvedProposal = digest; c.approvedAt = Instant.now().toString();
+        store.event(id, "campaign-approved", p); store.save(c);
+        if (c == current) dispatch();
+        return new Proposal(p.digest(), p.configuration(), p.training(), p.testing(), p.screening(), p.datasetOrigin(), p.overlap(),
+                p.targets(), digest, null, p.generation());
     }
     public record DatasetSelection(List<String> training, List<String> testing, Map<String,String> excluded) {}
     public AutoLlmCampaign reviseDataset(String id, DatasetSelection selection) {
@@ -366,12 +384,17 @@ public class AutoLlmCampaignService {
                 AutoLlmFileUtil.write(store.directory(replacement.id).resolve("control/dataset-decisions.json"), selection);
                 Path destination = store.directory(replacement.id);
                 AutoLlmFileUtil.write(destination.resolve("control/original-pool.json"), original);
-                replacement.config = replacement.config.withPaths(AutoLlmInputUtil.snapshot(destination, "training", new ArrayList<>(train)), AutoLlmInputUtil.snapshot(destination, "comparison", new ArrayList<>(test)));
-                AutoLlmFileUtil.write(destination.resolve("control/config.json"), replacement.config);
-                if (replacement.screeningPath != null) new OwnershipManifest(store.root()).screeningDependency(Path.of(replacement.screeningPath), destination);
+                ownDataset(replacement, new ArrayList<>(train), new ArrayList<>(test));
                 store.save(replacement); store.event(id, "dataset-revised", Map.of("campaignId", replacement.id)); return replacement;
             } catch (IOException e) { throw new UncheckedIOException(e); }
         });
+    }
+    private void ownDataset(AutoLlmCampaign campaign, List<String> training, List<String> comparison) throws IOException {
+        Path root = store.directory(campaign.id);
+        campaign.config = campaign.config.withPaths(AutoLlmInputUtil.snapshot(root, "training", training),
+                AutoLlmInputUtil.snapshot(root, "comparison", comparison));
+        AutoLlmFileUtil.write(root.resolve("control/config.json"), campaign.config);
+        if (campaign.screeningPath != null) new OwnershipManifest(store.root()).screeningDependency(Path.of(campaign.screeningPath), root);
     }
     public AutoLlmCampaign editDraft(String id, AutoLlmConfig configuration) {
         return invoke(() -> {
@@ -402,6 +425,8 @@ public class AutoLlmCampaignService {
                     AutoLlmInputUtil.copySettings(source, destination);
                     for (String file : List.of("dataset-decisions.json", "original-pool.json")) if (Files.isRegularFile(source.resolve("control/" + file)))
                         Files.copy(source.resolve("control/" + file), destination.resolve("control/" + file), StandardCopyOption.REPLACE_EXISTING);
+                    ownDataset(replacement, es.urjc.etsii.grafo.util.InstancePathUtil.list(previous.trainingPath()),
+                            es.urjc.etsii.grafo.util.InstancePathUtil.list(previous.comparisonPath()));
                     store.save(replacement);
                 } catch (IOException e) { throw new UncheckedIOException(e); }
                 store.event(id, "superseded-by-draft", Map.of("campaignId", replacement.id)); return replacement;
@@ -410,14 +435,8 @@ public class AutoLlmCampaignService {
             old.approvedProposal = null; old.approvedAt = null;
             old.config = new AutoLlmConfig(previous.project(), previous.workspace(), configuration.trials(), configuration.seed(), previous.maxParameters(),
                     previous.sotaFile(), previous.initialConfigurationsFile(), previous.trainingPath(), previous.comparisonPath(), previous.generation(), previous.preparation(), previous.tuning(), previous.comparison(), previous.execution());
-            old.trials.clear(); var random = new SplittableRandom(configuration.seed()); long comparisonSeed = random.nextLong(1, Integer.MAX_VALUE);
-            var seeds = new HashSet<Long>(); seeds.add(comparisonSeed);
-            for (int i = 1; i <= configuration.trials(); i++) {
-                var t = new AutoLlmCampaign.Trial(); t.number = i; t.directory = "trials/%03d".formatted(i);
-                do { t.pilotSeed = random.nextLong(1, Integer.MAX_VALUE); } while (!seeds.add(t.pilotSeed));
-                do { t.tuningSeed = random.nextLong(1, Integer.MAX_VALUE); } while (!seeds.add(t.tuningSeed));
-                t.comparisonSeed = comparisonSeed; old.trials.add(t);
-            }
+            old.trials.clear();
+            allocateTrials(old, configuration.trials());
             AutoLlmFileUtil.write(store.directory(id).resolve("control/config.json"), old.config); store.save(old); return old.copy();
         });
     }
@@ -460,8 +479,12 @@ public class AutoLlmCampaignService {
         var target = target(c, targetId); Path root = store.directory(c.id).resolve(target.directory);
         AutoLlmFileUtil.write(root.resolve("execution-context.json"), AutoLlmPoolUtil.identity(c.id, targetId));
         var model = new AutoLlmExecutionContext(c.id, target.directory, store.directory(c.id), c.prompt);
-        model.screeningPath = c.screeningPath;
+        model.screeningPath = c.screeningPath; model.replayRequested = target.replayRequested;
         model.config = target.resolvedConfig != null ? target.resolvedConfig : PREPARATION_TARGET.equals(targetId) ? c.config.localPreparation() : c.config.execution().target() == AutoLlmConfig.Target.LOCAL ? c.config : c.config.forServer(target.definition);
+        if (trial == null && !target.baselineReady && model.config.execution().target() == AutoLlmConfig.Target.SSH && c.localPreparation.baselineReady) {
+            var prepared = c.localPreparation.resolvedConfig;
+            model.config = model.config.withPaths(prepared.trainingPath(), prepared.comparisonPath());
+        }
         model.baselineSource = root.resolve("baseline/source");
         model.baselineCommit = target.baselineReady ? c.baselineCommit : null; model.executionHost = target.host; model.versions = target.versions;
         if (target.resolvedConfig == null) {
@@ -540,9 +563,6 @@ public class AutoLlmCampaignService {
     private void update(String targetId, String token, AutoLlmExecutionContext.Snapshot model) {
         var running = jobs.get(targetId); if (running == null || !running.token.equals(token) || current == null) return;
         apply(targetId, model); save();
-        if (model.trial() != null) for (var attempt : model.trial().attempts) {
-            if (attempt.generationEvidence != null && attempt.status != AttemptStatus.RUNNING && reportedAttempts.add(targetId + "/" + model.trial().number + "/" + attempt.number)) reportAsync(false);
-        }
     }
     private void apply(String targetId, AutoLlmExecutionContext.Snapshot model) {
         var target = target(current, targetId);
@@ -550,36 +570,61 @@ public class AutoLlmCampaignService {
         target.remote = AutoLlmPoolUtil.remote(model.remote(), model.trial() == null ? target.directory : model.trial().executionDirectory());
         if (model.trial() != null) {
             var copy = model.trial().copy();
-            for (int i = 0; i < current.trials.size(); i++) if (current.trials.get(i).number == copy.number) current.trials.set(i, copy);
+            var previous = current.trials.set(copy.number - 1, copy);
+            copy.generationUsage = previous.generationUsage;
+            if (!copy.attempts.isEmpty()) {
+                var latest = copy.attempts.getLast();
+                if (latest.generationEvidence != null && (previous.attempts.size() < latest.number || previous.attempts.getLast().generationEvidence == null)) {
+                    try { GenerationEvidence.summarize(current, store.directory(current.id), false); }
+                    catch (RuntimeException e) { current.reportFailure = "Generation usage unavailable: " + e; }
+                }
+            }
         }
+    }
+    private void submit(String key, String token, AutoLlmTrialRunner runner, Runnable operation, java.util.function.Consumer<Throwable> completion) {
+        var task = new FutureTask<Void>(() -> {
+            Throwable failure = null;
+            try { operation.run(); } catch (Throwable e) { failure = e; }
+            var error = failure;
+            enqueue(() -> {
+                if (!owns(key, token)) return;
+                jobs.remove(key);
+                completion.accept(error);
+            });
+            return null;
+        });
+        jobs.put(key, new Running(token, runner, task));
+        save();
+        workers.execute(task);
     }
     private void qualify(String targetId, boolean metadataOnly, CompletableFuture<Void> completed) {
         var target = target(current, targetId); String token = UUID.randomUUID().toString();
         target.status = TargetStatus.QUALIFYING; target.problem = null;
         var taskRunner = newRunner(targetId, token, null);
-        FutureTask<Void> future = new FutureTask<>(() -> {
-            Throwable failure = null; String artifactHash = null;
+        Path artifact = store.directory(current.id).resolve(target.directory).resolve("baseline/source").resolve(taskRunner.snapshot().config().project().artifact());
+        submit(targetId, token, taskRunner, () -> {
+            String endpoint = taskRunner.endpoint();
+            if (!PREPARATION_TARGET.equals(targetId)) invoke(() -> { requireEndpoint(targetId, endpoint); return null; });
+            taskRunner.prepare(metadataOnly);
+            invoke(() -> { verifyQualification(targetId, taskRunner.snapshot()); return null; });
+        }, error -> {
             try {
-                String endpoint = taskRunner.endpoint();
-                if (!PREPARATION_TARGET.equals(targetId)) invoke(() -> { requireEndpoint(targetId, endpoint); return null; });
-                taskRunner.prepare(metadataOnly);
-                Path artifact = store.directory(current.id).resolve(target.directory).resolve("baseline/source").resolve(taskRunner.snapshot().config().project().artifact());
-                if (Files.isRegularFile(artifact)) artifactHash = AutoLlmFileUtil.hash(artifact);
-                if (!PREPARATION_TARGET.equals(targetId)) invoke(() -> { verifyQualification(targetId, taskRunner.snapshot()); return null; });
-            } catch (Throwable e) { failure = e; }
-            var model = taskRunner.snapshot(); var error = failure; var qualifiedArtifact = artifactHash;
-            enqueue(() -> {
-                if (!owns(targetId, token)) { completed.complete(null); return; }
-                apply(targetId, model); jobs.remove(targetId);
-                if (error == null) { target.baselineArtifactSha256 = qualifiedArtifact; target.baselineReady = !metadataOnly || PREPARATION_TARGET.equals(targetId); target.status = target.draining ? TargetStatus.DRAINING : metadataOnly ? TargetStatus.VALIDATED : TargetStatus.READY; target.problem = null; }
-                else { target.status = TargetStatus.NEEDS_ATTENTION; target.problem = AutoLlmFailureUtil.describe(error, store.directory(current.id).resolve(target.directory)); }
-                save(); completed.complete(null); if (!checkingBaseline) dispatch();
-            }); return null;
+                apply(targetId, taskRunner.snapshot());
+                if (error == null) {
+                    target.baselineArtifactSha256 = Files.isRegularFile(artifact) ? AutoLlmFileUtil.hash(artifact) : null;
+                    target.replayRequested = false; target.baselineReady = true;
+                    target.status = target.draining ? TargetStatus.DRAINING : TargetStatus.READY;
+                } else {
+                    target.baselineReady = false; target.status = TargetStatus.NEEDS_ATTENTION;
+                    target.problem = AutoLlmFailureUtil.describe(error, artifact.getParent());
+                }
+                save(); completed.complete(null);
+            } catch (Throwable e) { completed.completeExceptionally(e); throw e; }
+            if (!checkingBaseline) dispatch();
         });
-        jobs.put(targetId, new Running(token, taskRunner, future)); save(); workers.execute(future);
     }
     private void verifyQualification(String id, AutoLlmExecutionContext.Snapshot model) {
-        Path root = store.directory(current.id), targetRoot = root.resolve(current.targets.get(id).directory);
+        Path root = store.directory(current.id), targetRoot = root.resolve(target(current, id).directory);
         verifyCanonical(current);
         for (String kind : List.of("training", "comparison")) {
             String expected = kind.equals("training") ? current.config.trainingPath() : current.config.comparisonPath();
@@ -645,7 +690,7 @@ public class AutoLlmCampaignService {
         rebalancePreparation();
         if (current.config.execution().target() == AutoLlmConfig.Target.LOCAL) current.localPreparation = current.targets.get("local");
         if (!current.localPreparation.baselineReady) {
-            if (current.config.execution().target() != AutoLlmConfig.Target.LOCAL && !jobs.containsKey(PREPARATION_TARGET) && current.localPreparation.problem == null) qualify(PREPARATION_TARGET, false, new CompletableFuture<>());
+            if (current.config.execution().target() != AutoLlmConfig.Target.LOCAL && !jobs.containsKey(PREPARATION_TARGET) && current.localPreparation.problem == null) qualify(PREPARATION_TARGET, true, new CompletableFuture<>());
         }
         int available = 0;
         for (var e : current.targets.entrySet()) if (current.approvedTargets.contains(e.getKey()) && !jobs.containsKey(e.getKey()) && !e.getValue().draining && e.getValue().baselineReady && e.getValue().problem == null) available++;
@@ -702,21 +747,14 @@ public class AutoLlmCampaignService {
                 public void state(AutoLlmExecutionContext.Snapshot snapshot) {}
                 public void event(String kind, Object detail) {}
             }, () -> cancelled, sessions);
-            var future = new FutureTask<Void>(() -> {
-                Throwable failure = null; try { runner.reconcilePreparation(); } catch (Throwable e) { failure = e; }
-                var error = failure;
-                enqueue(() -> {
-                    if (!owns(key, token)) return;
-                    jobs.remove(key);
-                    if (error == null && !AutoLlmCampaignStore.hasUncollectedJobs(root)) releasePreparation(trial);
-                    else {
-                        trial.status = TrialStatus.BLOCKED;
-                        trial.problem = AutoLlmFailureUtil.describe(error == null ? new ExecutionTargetException("Assignment still has unresolved jobs") : error, root);
-                    }
-                    save(); dispatch();
-                }); return null;
+            submit(key, token, runner, runner::reconcilePreparation, error -> {
+                if (error == null && !AutoLlmCampaignStore.hasUncollectedJobs(root)) releasePreparation(trial);
+                else {
+                    trial.status = TrialStatus.BLOCKED;
+                    trial.problem = AutoLlmFailureUtil.describe(error == null ? new ExecutionTargetException("Assignment still has unresolved jobs") : error, root);
+                }
+                save(); dispatch();
             });
-            jobs.put(key, new Running(token, runner, future)); save(); workers.execute(future);
         }
     }
     private void releasePreparation(AutoLlmCampaign.Trial trial) {
@@ -738,17 +776,11 @@ public class AutoLlmCampaignService {
             public void event(String kind, Object detail) { enqueue(() -> { if (owns(key, token)) store.event(c.id, kind, detail); }); }
         }, () -> cancelled, sessions);
         runner.localBuildPermits(localBuilds);
-        var future = new FutureTask<Void>(() -> {
-            Throwable failure = null; try { runner.prepareTrialLocally(); } catch (Throwable e) { failure = e; }
-            var snapshot = runner.snapshot(); var error = failure;
-            enqueue(() -> {
-                if (!owns(key, token)) return;
-                apply(PREPARATION_TARGET, snapshot); jobs.remove(key);
-                if (error != null) { var t = current.trials.get(trial.number - 1); t.status = TrialStatus.BLOCKED; t.problem = AutoLlmFailureUtil.describe(error, store.directory(c.id).resolve(trial.directory)); }
-                save(); dispatch();
-            }); return null;
+        submit(key, token, runner, runner::prepareTrialLocally, error -> {
+            apply(PREPARATION_TARGET, runner.snapshot());
+            if (error != null) { var t = current.trials.get(trial.number - 1); t.status = TrialStatus.BLOCKED; t.problem = AutoLlmFailureUtil.describe(error, store.directory(c.id).resolve(trial.directory)); }
+            save(); dispatch();
         });
-        jobs.put(key, new Running(token, runner, future)); save(); workers.execute(future);
     }
     private void launch(String id, AutoLlmCampaign.Trial trial) {
         var target = current.targets.get(id);
@@ -761,31 +793,24 @@ public class AutoLlmCampaignService {
         } else if (!id.equals(trial.assignment().targetId)) throw new IllegalStateException("Assignment is pinned to another target");
         trial.status = TrialStatus.STARTING; target.assignedTrial = trial.number; target.status = TargetStatus.BUSY;
         String token = UUID.randomUUID().toString(); var taskRunner = newRunner(id, token, trial);
-        FutureTask<Void> future = new FutureTask<>(() -> {
-            Throwable failure = null;
-            try { taskRunner.execute(); } catch (Throwable e) { failure = e; }
-            var model = taskRunner.snapshot(); var error = failure;
-            enqueue(() -> {
-                if (!owns(id, token)) return;
-                apply(id, model); jobs.remove(id); target.assignedTrial = null;
-                var result = current.trials.get(trial.number - 1);
-                if (error != null) { result.status = TrialStatus.BLOCKED; result.problem = AutoLlmFailureUtil.describe(error, store.directory(current.id).resolve(target.directory)); }
-                boolean outstanding = AutoLlmCampaignStore.hasUncollectedJobs(store.directory(current.id).resolve(result.directory));
-                if (!outstanding && result.nextStage == AutoLlmCampaign.Stage.GENERATION && result.status == TrialStatus.WAITING_FOR_TARGET) {
-                    if (result.assignment().pinned) {
-                        result.status = TrialStatus.BLOCKED;
-                        result.problem = AutoLlmFailureUtil.describe(new ExecutionTargetException("Cannot release a tuned assignment"), store.directory(current.id).resolve(result.executionDirectory()));
-                    } else {
-                        result.assignment().released = true; result.activeAssignmentId = null; result.targetId = null;
-                    }
+        submit(id, token, taskRunner, taskRunner::execute, error -> {
+            apply(id, taskRunner.snapshot()); target.assignedTrial = null;
+            var result = current.trials.get(trial.number - 1);
+            if (error != null) { result.status = TrialStatus.BLOCKED; result.problem = AutoLlmFailureUtil.describe(error, store.directory(current.id).resolve(target.directory)); }
+            boolean outstanding = AutoLlmCampaignStore.hasUncollectedJobs(store.directory(current.id).resolve(result.directory));
+            if (!outstanding && result.nextStage == AutoLlmCampaign.Stage.GENERATION && result.status == TrialStatus.WAITING_FOR_TARGET) {
+                if (result.assignment().pinned) {
+                    result.status = TrialStatus.BLOCKED;
+                    result.problem = AutoLlmFailureUtil.describe(new ExecutionTargetException("Cannot release a tuned assignment"), store.directory(current.id).resolve(result.executionDirectory()));
+                } else {
+                    result.assignment().released = true; result.activeAssignmentId = null; result.targetId = null;
                 }
-                boolean infrastructure = result.problem != null && result.problem.category() == AutoLlmFailureUtil.Category.INFRASTRUCTURE;
-                if (outstanding || infrastructure) { target.status = TargetStatus.NEEDS_ATTENTION; target.problem = result.problem; }
-                else target.status = target.draining ? TargetStatus.DRAINING : TargetStatus.READY;
-                save(); reportAsync(false); dispatch();
-            }); return null;
+            }
+            boolean infrastructure = result.problem != null && result.problem.category() == AutoLlmFailureUtil.Category.INFRASTRUCTURE;
+            if (outstanding || infrastructure) { target.status = TargetStatus.NEEDS_ATTENTION; target.problem = result.problem; }
+            else target.status = target.draining ? TargetStatus.DRAINING : TargetStatus.READY;
+            save(); dispatch();
         });
-        jobs.put(id, new Running(token, taskRunner, future)); save(); workers.execute(future);
     }
     private void settle() {
         if (!jobs.isEmpty()) { current.status = CampaignStatus.RUNNING; save(); return; }
@@ -804,13 +829,13 @@ public class AutoLlmCampaignService {
                 : failed ? CampaignStatus.COMPLETED_WITH_FAILURES : CampaignStatus.SUCCEEDED;
         if (current.status != CampaignStatus.WAITING_FOR_TARGETS) current.stoppedAt = Instant.now().toString();
         save();
-        if (current.status != CampaignStatus.WAITING_FOR_TARGETS) reportAsync(true);
+        if (current.status != CampaignStatus.WAITING_FOR_TARGETS) reportStoppedCampaign();
     }
-    private void reportAsync(boolean releaseAfter) {
+    private void reportStoppedCampaign() {
         var snapshot = current.copy(); long sequence = ++reportSequence;
         reporting.execute(() -> {
             if (sequence != reportSequence) return;
-            if (releaseAfter && snapshot.status.completed()) maintainStorage(snapshot, false);
+            if (snapshot.status.completed()) maintainStorage(snapshot, false);
             buildReport(snapshot);
             enqueue(() -> {
                 if (current == null || !current.id.equals(snapshot.id)) return;
@@ -819,7 +844,7 @@ public class AutoLlmCampaignService {
                     for (int i = 0; i < current.trials.size(); i++) current.trials.get(i).generationUsage = snapshot.trials.get(i).generationUsage;
                     save();
                 }
-                if (releaseAfter && sequence == reportSequence && jobs.isEmpty() && current.status != CampaignStatus.WAITING_FOR_TARGETS) release();
+                if (sequence == reportSequence && jobs.isEmpty() && current.status != CampaignStatus.WAITING_FOR_TARGETS) release();
             });
         });
     }
@@ -879,7 +904,7 @@ public class AutoLlmCampaignService {
         Path root = store.directory(c.id);
         if (!AutoLlmHtmlReports.available(root)) return;
         var errors = new ArrayList<String>();
-        try { GenerationEvidence.report(c, root); } catch (RuntimeException e) { errors.add("Usage export: " + e); }
+        try { GenerationEvidence.summarize(c, root, true); } catch (RuntimeException e) { errors.add("Usage export: " + e); }
         try { reports.report(c, root); } catch (RuntimeException e) { errors.add("Excel/JSON export: " + e); }
         if (!AutoLlmHtmlReports.available(root)) return;
         var status = AutoLlmHtmlReports.generate(c, root, request, errors.isEmpty() ? null : String.join("; ", errors));
@@ -906,19 +931,47 @@ public class AutoLlmCampaignService {
     }
     public record TargetCheck(Integer parameters, boolean qualified, boolean withinLimit, String directory, AutoLlmFailureUtil.Failure problem) {}
     public record BaselineCheck(int parameters, int maxParameters, boolean withinLimit, boolean ready,
-            List<String> qualifiedTargets, List<String> failedTargets, Map<String,TargetCheck> targets) {}
-    public BaselineCheck baselineCheck(String id) {
-        var completions = invoke(() -> {
+            List<String> qualifiedTargets, List<String> failedTargets, Map<String,TargetCheck> targets, AutoLlmFailureUtil.Failure preparationProblem) {}
+    public BaselineCheck baselineCheck(String id, Set<String> selected) {
+        var queue = invoke(() -> {
             var c = store.load(id); if (c.status != CampaignStatus.DRAFT) throw new IllegalStateException("Baseline checks require a draft");
+            var targets = new ArrayList<String>();
+            for (String idToCheck : selected.isEmpty() ? c.targets.keySet() : selected) {
+                var t = requireTarget(c, idToCheck);
+                if (t.status == TargetStatus.REMOVED) continue;
+                if (!t.baselineReady || t.problem != null) targets.add(idToCheck);
+            }
             acquire(c); checkingBaseline = true;
             try {
-                pin(c); var list = new ArrayList<CompletableFuture<Void>>();
-                if (c.config.execution().target() == AutoLlmConfig.Target.SSH && !c.localPreparation.baselineReady) { var localDone = new CompletableFuture<Void>(); list.add(localDone); qualify(PREPARATION_TARGET, true, localDone); }
-                for (String target : c.targets.keySet()) { var done = new CompletableFuture<Void>(); list.add(done); if (c.targets.get(target).baselineReady && c.targets.get(target).problem == null) done.complete(null); else qualify(target, false, done); }
-                return list;
+                pin(c);
+                if (!selected.isEmpty()) { c.reviewedTargets.clear(); c.reviewedTargets.addAll(selected); save(); }
+                return targets;
             } catch (RuntimeException e) { checkingBaseline = false; release(); throw e; }
         });
-        try { CompletableFuture.allOf(completions.toArray(CompletableFuture[]::new)).join(); }
+        try {
+            var preparation = invoke(() -> {
+                var done = new CompletableFuture<Void>();
+                if (!cancelled && current.config.execution().target() == AutoLlmConfig.Target.SSH && !current.localPreparation.baselineReady)
+                    qualify(PREPARATION_TARGET, true, done);
+                else done.complete(null);
+                return done;
+            });
+            preparation.join();
+            for (int i = 0; i < queue.size(); i += AutoLlmTargetProbeService.PARALLEL_TARGETS) {
+                var batch = queue.subList(i, Math.min(queue.size(), i + AutoLlmTargetProbeService.PARALLEL_TARGETS));
+                var submitted = invoke(() -> {
+                    var waiting = new ArrayList<CompletableFuture<Void>>();
+                    if (!cancelled && (current.config.execution().target() == AutoLlmConfig.Target.LOCAL || current.localPreparation.baselineReady)) {
+                        for (String target : batch) {
+                            var done = new CompletableFuture<Void>();
+                            qualify(target, false, done); waiting.add(done);
+                        }
+                    }
+                    return waiting;
+                });
+                CompletableFuture.allOf(submitted.toArray(CompletableFuture[]::new)).join();
+            }
+        }
         finally { invoke(() -> {
             checkingBaseline = false;
             if (cancelled) cancelJobs();
@@ -930,6 +983,7 @@ public class AutoLlmCampaignService {
         var qualified = new ArrayList<String>(); var failed = new ArrayList<String>();
         int maximum = 0;
         for (var entry : c.targets.entrySet()) {
+            if (!selected.isEmpty() && !selected.contains(entry.getKey()) || entry.getValue().status == TargetStatus.REMOVED) continue;
             var target = entry.getValue();
             Path path = store.directory(id).resolve(target.directory).resolve("baseline-preflight/check/execution/check.json");
             Integer parameters = Files.isRegularFile(path)
@@ -944,7 +998,7 @@ public class AutoLlmCampaignService {
         boolean ready = c.status == CampaignStatus.DRAFT && !qualified.isEmpty() && failed.isEmpty();
         boolean withinLimit = !targets.isEmpty();
         for (var target : targets.values()) withinLimit &= target.withinLimit();
-        return new BaselineCheck(maximum, c.config.maxParameters(), withinLimit, ready, List.copyOf(qualified), List.copyOf(failed), Map.copyOf(targets));
+        return new BaselineCheck(maximum, c.config.maxParameters(), withinLimit, ready, List.copyOf(qualified), List.copyOf(failed), Map.copyOf(targets), c.localPreparation.problem);
     }
 
     private static String read(Path path) { try { return Files.readString(path); } catch (IOException e) { throw new UncheckedIOException(e); } }
@@ -1084,14 +1138,14 @@ public class AutoLlmCampaignService {
         trial.status = TrialStatus.FAILED;
         if (target != null && (target.assignedTrial == null || target.assignedTrial == number)) { target.assignedTrial = null; target.problem = null; target.status = target.draining ? TargetStatus.DRAINING : TargetStatus.READY; }
         store.event(c.id, "trial-failed-by-operator", Map.of("trial", number, "targetId", trial.targetId == null ? "local-preparation" : trial.targetId, "reason", reason.strip()));
-        if (c == current) { save(); reportAsync(false); dispatch(); }
+        if (c == current) { save(); dispatch(); }
         else store.save(c);
         return c.copy();
     }
     public AutoLlmCampaign cancel(String id) {
         return invoke(() -> {
             if (!id.equals(active)) acquire(store.load(id));
-            cancelled = true; current.status = CampaignStatus.CANCELLATION_PENDING; save(); cancelJobs(); return current.copy();
+            cancelled = true; current.status = CampaignStatus.CANCELLATION_PENDING; save(); if (!checkingBaseline) cancelJobs(); return current.copy();
         });
     }
     private void cancelJobs() {
@@ -1141,7 +1195,7 @@ public class AutoLlmCampaignService {
     private void finishCancellation() {
         current.status = AutoLlmCampaignStore.hasUncollectedJobs(store.directory(current.id)) ? CampaignStatus.NEEDS_ATTENTION : current.problem == null ? CampaignStatus.CANCELLED : CampaignStatus.NEEDS_ATTENTION;
         current.stoppedAt = Instant.now().toString();
-        save(); reportAsync(true);
+        save(); reportStoppedCampaign();
     }
     public Object metadataCheck(String id, int number, String blacklist) {
         var taskRunner = invoke(() -> {

@@ -429,6 +429,7 @@ describe('AutoLLM dashboard', () => {
   }
   it('shows generation selection before approval and blocks an unselected model', async () => {
     const store = TestBed.inject(AutoLlmStore);
+    (store.campaign as WritableSignal<AutoLlmCampaign>).update(c => ({ ...c, status: 'DRAFT' }));
     const proposal = {
       digest: 'reviewed',
       configuration: configuration(),

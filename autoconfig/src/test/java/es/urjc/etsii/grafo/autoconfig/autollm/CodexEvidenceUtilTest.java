@@ -95,8 +95,8 @@ class CodexEvidenceUtilTest {
         for (Path directory : List.of(first, repair)) {
             var attempt = new AutoLlmCampaign.Attempt(); attempt.stage = AutoLlmCampaign.AttemptStage.GENERATION; attempt.status = AutoLlmCampaign.AttemptStatus.INTERRUPTED; attempt.directory = temp.relativize(directory).toString(); trial.attempts.add(attempt);
         }
-        GenerationEvidence.report(campaign, temp); assertEquals(40L, campaign.generationUsage.tokens().totalTokens());
-        GenerationEvidence.report(campaign, temp); assertEquals(40L, campaign.generationUsage.tokens().totalTokens());
+        GenerationEvidence.summarize(campaign, temp, true); assertEquals(40L, campaign.generationUsage.tokens().totalTokens());
+        GenerationEvidence.summarize(campaign, temp, true); assertEquals(40L, campaign.generationUsage.tokens().totalTokens());
     }
     @Test void cumulativeCountersUseValidatedDeltasAndCliUsageIsOnlySupplemental() {
         String root = id(); Path main = session(root, null); counter(main, 100, 10);
@@ -140,7 +140,7 @@ class CodexEvidenceUtilTest {
     }
     @Test void olderCampaignsRemainReadableWithUnavailableUsage() {
         var campaign = AutoLlmFileUtil.JSON.readValue("{\"schemaVersion\":1,\"id\":\"legacy\",\"trials\":[{\"number\":1,\"attempts\":[{\"stage\":\"GENERATION\",\"directory\":\"old\",\"status\":\"FAILED\"}]}]}", AutoLlmCampaign.class);
-        GenerationEvidence.report(campaign, temp); assertEquals("UNAVAILABLE", campaign.generationUsage.status()); assertNull(campaign.generationUsage.tokens().inputTokens()); assertNull(campaign.trials.getFirst().attempts.getFirst().generationEvidence);
+        GenerationEvidence.summarize(campaign, temp, true); assertEquals("UNAVAILABLE", campaign.generationUsage.status()); assertNull(campaign.generationUsage.tokens().inputTokens()); assertNull(campaign.trials.getFirst().attempts.getFirst().generationEvidence);
     }
     @Test void recoveryWithoutPreAttemptBaselineArchivesButDoesNotInventTokenDeltas() {
         String root = id(); Path main = session(root, null); response(main, "a", 10, 4);

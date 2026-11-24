@@ -191,12 +191,13 @@ public final class AutoLlmReportHtml {
         }
         out.append("<h3>Winner composition and tuned parameters</h3>"); paragraph(out, approach(trial.winner())); json(out, trial.winner());
         out.append("<h3>").append(trial.comparison() == null ? "Partial comparison evidence" : "Complete comparison").append("</h3>");
-        table(out, "Instance", "SOTA mean", "Proposal mean", "SOTA gap %", "Outcome", "Successful repetitions (SOTA / proposal)", "Evaluation outcomes");
+        table(out, "Instance", "SOTA mean", "Proposal mean", "Mean SOTA time (ms)", "Mean proposal time (ms)", "SOTA gap %", "Outcome", "Successful repetitions (SOTA / proposal)", "Evaluation outcomes");
         for (var instance : trial.partial()) {
             var sota = instance.algorithms().get("SOTA"); var proposal = instance.algorithms().get("IraceProposal");
             AutoLlmComparisonReport.Row complete = null;
             if (trial.comparison() != null) for (var candidate : trial.comparison().instances()) if (candidate.instanceId().equals(instance.instanceId())) complete = candidate;
             row(out, instance.instance(), sota == null ? "Unavailable" : number(sota.objective().mean()), proposal == null ? "Unavailable" : number(proposal.objective().mean()),
+                    sota == null ? "Unavailable" : number(sota.executionTimeMillis().mean()), proposal == null ? "Unavailable" : number(proposal.executionTimeMillis().mean()),
                     complete == null || complete.improvementPercent() == null ? "Unavailable" : number(-complete.improvementPercent()), complete == null ? "Excluded" : complete.outcome(),
                     (sota == null ? 0 : sota.objective().count()) + " / " + (proposal == null ? 0 : proposal.objective().count()), instance.counts());
         }
@@ -230,7 +231,11 @@ public final class AutoLlmReportHtml {
             }
             paragraph(out, "Evidence: " + a.directory); out.append("</article>");
         }
-        out.append("<h3>Evidence locations</h3><ul>"); for (String file : trial.evidence()) out.append("<li><code>").append(escape(file)).append("</code></li>");
+        out.append("<h3>Evidence locations</h3><ul>"); for (String evidence : trial.evidence()) {
+            String file = evidence.split(" · ", 2)[0];
+            String href = java.net.URLEncoder.encode(file, java.nio.charset.StandardCharsets.UTF_8).replace("+", "%20").replace("%2F", "/");
+            out.append("<li><a class=\"evidence-link\" href=\"../").append(href).append("\"><code>").append(escape(evidence)).append("</code></a></li>");
+        }
         out.append("</ul><a href=#trials>Back to trial summary</a></section>");
     }
 }

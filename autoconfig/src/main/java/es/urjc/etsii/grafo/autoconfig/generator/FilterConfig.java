@@ -16,6 +16,9 @@ import java.util.List;
 
 @Configuration
 public class FilterConfig {
+    public static final class InvalidFilter extends IllegalArgumentException {
+        InvalidFilter(String message) { super(message); }
+    }
 
     @Value("${advanced.scan-pkgs:es.urjc.etsii}")
     String pkgs;
@@ -85,7 +88,7 @@ public class FilterConfig {
         try{
             var c = Class.forName(name);
             if (!baseType.isAssignableFrom(c)){
-                throw new IllegalArgumentException(name + " does not extend/implement " + baseType.getSimpleName());
+                throw new InvalidFilter(name + " does not extend/implement " + baseType.getSimpleName());
             }
             return (Class<? extends IInventoryFilter>) c;
         } catch (ClassNotFoundException ignored){
@@ -93,10 +96,10 @@ public class FilterConfig {
             var impls = findImplementations(baseType);
             var matches = impls.stream().filter(c -> c.getSimpleName().equals(name)).toList();
             if (matches.isEmpty()){
-                throw new IllegalArgumentException("Cannot find class '" + name + "' for " + baseType.getSimpleName() + ". Available: " + impls);
+                throw new InvalidFilter("Cannot find class '" + name + "' for " + baseType.getSimpleName() + ". Available: " + impls);
             }
             if (matches.size() > 1){
-                throw new IllegalArgumentException("Ambiguous simple name '" + name + "'. Matches: " + matches + ". Please use fully qualified name.");
+                throw new InvalidFilter("Ambiguous simple name '" + name + "'. Matches: " + matches + ". Please use fully qualified name.");
             }
             return matches.get(0);
         }

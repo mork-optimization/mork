@@ -36,7 +36,7 @@ public final class GenerationEvidence {
     }
 
     /** Rebuilds summaries from immutable attempt artifacts, never from the live Codex cache. */
-    public static void report(AutoLlmCampaign campaign, Path root) {
+    public static void summarize(AutoLlmCampaign campaign, Path root, boolean export) {
         var pooled = new LinkedHashMap<String,Entry>();
         var trials = new ArrayList<Map<String,Object>>();
         int complete = 0, partial = 0, unavailable = 0;
@@ -47,19 +47,19 @@ public final class GenerationEvidence {
             for (var attempt : trial.attempts) {
                 if (!attempt.stage.generation()) continue;
                 Path directory = root.resolve(attempt.directory);
-                if (Files.isRegularFile(directory.resolve("evidence.json"))) attempt.generationEvidence = AutoLlmFileUtil.read(directory.resolve("evidence.json"), Evidence.class);
+                if (export && Files.isRegularFile(directory.resolve("evidence.json"))) attempt.generationEvidence = AutoLlmFileUtil.read(directory.resolve("evidence.json"), Evidence.class);
                 Usage usage = Files.isRegularFile(directory.resolve("usage.json")) ? AutoLlmFileUtil.read(directory.resolve("usage.json"), Usage.class) : new Usage(summary(List.of(), false), List.of(), List.of(), List.of(), List.of("Legacy or unfinished attempt has no usage artifact"));
                 switch (usage.summary().status()) { case "COMPLETE" -> tc++; case "PARTIAL" -> tp++; default -> tu++; }
                 for (var entry : usage.entries()) { entries.putIfAbsent(entry.key(), entry); pooled.putIfAbsent(entry.key(), entry); }
-                attempts.add(Map.of("attempt", attempt.number, "stage", attempt.stage, "status", attempt.status, "directory", attempt.directory, "usage", usage.summary()));
+                if (export) attempts.add(Map.of("attempt", attempt.number, "stage", attempt.stage, "status", attempt.status, "directory", attempt.directory, "usage", usage.summary()));
             }
             trial.generationUsage = aggregate(entries.values(), tc, tp, tu);
-            AutoLlmFileUtil.write(root.resolve(trial.directory == null ? "trials/%03d".formatted(trial.number) : trial.directory).resolve("llm-usage.json"), Map.of("trial", trial.number, "summary", trial.generationUsage, "attempts", attempts));
-            trials.add(Map.of("trial", trial.number, "status", trial.status, "summary", trial.generationUsage, "attempts", attempts));
+            if (export) AutoLlmFileUtil.write(root.resolve(trial.directory == null ? "trials/%03d".formatted(trial.number) : trial.directory).resolve("llm-usage.json"), Map.of("trial", trial.number, "summary", trial.generationUsage, "attempts", attempts));
+            if (export) trials.add(Map.of("trial", trial.number, "status", trial.status, "summary", trial.generationUsage, "attempts", attempts));
             complete += tc; partial += tp; unavailable += tu;
         }
         campaign.generationUsage = aggregate(pooled.values(), complete, partial, unavailable);
-        AutoLlmFileUtil.write(root.resolve("reports/llm-usage.json"), Map.of("campaignId", campaign.id, "summary", campaign.generationUsage, "trials", trials));
+        if (export) AutoLlmFileUtil.write(root.resolve("reports/llm-usage.json"), Map.of("campaignId", campaign.id, "summary", campaign.generationUsage, "trials", trials));
     }
     static Summary aggregate(Collection<Entry> entries, int complete, int partial, int unavailable) {
         int attempts = complete + partial + unavailable;

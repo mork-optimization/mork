@@ -1,4 +1,4 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, Input, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -93,9 +93,11 @@ import { AutoLlmServer } from '../../model/autollm';
     @if (validation()) {
       <p role="status">{{ validation() }}</p>
     }
+    @if (!draft) {
     <button mat-flat-button [disabled]="busy() || !!validation()" (click)="save.emit(value())">
       Register server
     </button>
+    }
   `,
   styles: `
     :host {
@@ -124,6 +126,20 @@ import { AutoLlmServer } from '../../model/autollm';
   `,
 })
 export class AutoLlmServerEditor {
+  draft = false;
+  private lastDraft?: AutoLlmServer;
+  @Input() set initial(value: AutoLlmServer) {
+    this.draft = true;
+    if (value === this.lastDraft) return;
+    this.server.set(value);
+    this.environment.set(Object.entries(value.environment ?? {}).map(([key, value]) => ({ key, value })));
+  }
+  private publishDraft(): void {
+    if (this.draft) {
+      this.lastDraft = this.value();
+      this.save.emit(this.lastDraft);
+    }
+  }
   readonly existingIds = input<string[]>([]);
   readonly busy = input(false);
   readonly save = output<AutoLlmServer>();
@@ -178,17 +194,20 @@ export class AutoLlmServerEditor {
   });
   update(key: keyof AutoLlmServer, value: string | number | null): void {
     this.server.update((server) => ({ ...server, [key]: value }));
+    this.publishDraft();
   }
   addEnvironment(): void {
     this.environment.update((rows) => [...rows, { key: '', value: '' }]);
   }
   removeEnvironment(index: number): void {
     this.environment.update((rows) => rows.filter((_, i) => i !== index));
+    this.publishDraft();
   }
   updateEnvironment(index: number, key: 'key' | 'value', value: string): void {
     this.environment.update((rows) =>
       rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)),
     );
+    this.publishDraft();
   }
   importJson(): void {
     try {
@@ -211,6 +230,7 @@ export class AutoLlmServerEditor {
         Object.entries(server.environment).map(([key, value]) => ({ key, value })),
       );
       this.jsonError.set('');
+      this.publishDraft();
     } catch (error) {
       this.jsonError.set((error as Error).message);
     }

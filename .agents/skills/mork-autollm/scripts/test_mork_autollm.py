@@ -374,7 +374,7 @@ class OperatorClientTest(unittest.TestCase):
                 call = request.call_args
                 self.assertEqual(call.args[:2], ("http://localhost", "/campaigns/saved" + ("" if action == "get" else "/" + action)))
                 self.assertEqual(call.kwargs["timeout"], 91)
-                self.assertEqual(call.args[2:], () if action in ("get", "summary") else ({"targets": []},) if action == "start" else ({},))
+                self.assertEqual(call.args[2:], () if action in ("get", "summary") else ({"targets": []},) if action in ("start", "baseline-check") else ({},))
 
     def test_start_names_the_qualified_subset_explicitly(self):
         self.root = "/work"
@@ -468,11 +468,10 @@ class OperatorClientTest(unittest.TestCase):
     def test_watch_keeps_other_workers_when_an_activity_endpoint_is_unavailable(self):
         self.root = "/work"
         saved = {"status": "RUNNING", "trials": [
-            {"number": 1, "targetId": "a", "status": "GENERATION", "attempts": [{"number": 1, "stage": "GENERATION"}]},
-            {"number": 2, "targetId": "b", "status": "GENERATION", "attempts": [{"number": 1, "stage": "GENERATION"}]}]}
+            {"number": 1, "targetId": "a", "status": "GENERATION", "generationAttempt": 1, "progress": {"status": "GENERATION"}},
+            {"number": 2, "targetId": "b", "status": "GENERATION", "generationAttempt": 1, "progress": {"status": "GENERATION"}}]}
         def response(base, path, **kwargs):
-            if path == "/campaigns/saved/status": return saved
-            if path.endswith("/progress"): return {"status": "GENERATION"}
+            if path == "/campaigns/saved/observation": return saved
             if "/1/activity?" in path: raise RuntimeError("activity offline")
             if "/2/activity?" in path: return {"text": '{"type":"message","text":"healthy worker"}\n', "nextCursor": 50, "more": False, "reset": False}
             self.fail(path)
@@ -530,7 +529,8 @@ class OperatorClientTest(unittest.TestCase):
     def test_watch_keeps_generation_activity_during_preparation(self):
         campaign = {"status": "RUNNING", "trials": [{"number": 1, "status": "PREPARATION", "attempts": [
             {"number": 1, "stage": "GENERATION"}, {"number": 2, "stage": "REPAIR"}, {"number": 3, "stage": "PREPARATION"}]}]}
-        with patch.object(client, "request", side_effect=[campaign, {"substage": "BUILD"}]):
+        campaign["trials"][0].update(generationAttempt=2, progress={"substage": "BUILD"})
+        with patch.object(client, "request", return_value=campaign):
             snapshot, source = client.watch_snapshot("http://localhost", "campaign", "saved", time.monotonic() + 10)
         self.assertEqual(source, [(1, 2)])
         self.assertEqual(snapshot["trials"][0]["progress"]["substage"], "BUILD")
@@ -538,12 +538,13 @@ class OperatorClientTest(unittest.TestCase):
     def test_watch_reports_infrastructure_failure_and_stops_without_actions(self):
         self.root = "/work"
         campaign = {"status": "NEEDS_ATTENTION", "problem": {"category": "INFRASTRUCTURE", "code": "BUILD", "message": "framework failure"},
-                    "trials": [{"number": 1, "status": "BLOCKED", "attempts": [{"number": 1, "stage": "GENERATION"}]}]}
+                    "trials": [{"number": 1, "status": "BLOCKED", "generationAttempt": 1, "progress": {"status": "GENERATION"}}]}
         progress = {"attempt": {"stage": "PREPARATION"}, "substage": "BUILD", "repairTurns": 0, "infrastructureRetries": 2,
                     "elapsedMillis": 1000, "remote": {"stageDirectory": "build", "status": "FAILED"}}
         event = {"type": "item.completed", "text": "inspect build log"}
         page = {"text": json.dumps(event) + "\n", "nextCursor": 75, "more": False, "reset": False}
-        code, output, request = self.cli(["watch", "--campaign", "saved", "--json"], [campaign, progress, page])
+        campaign["trials"][0].update(generationAttempt=1, progress=progress)
+        code, output, request = self.cli(["watch", "--campaign", "saved", "--json"], [campaign, page])
         values = [json.loads(line) for line in output.splitlines()]
         self.assertEqual(code, 0)
         self.assertEqual(values[0]["status"], "NEEDS_ATTENTION")
@@ -595,12 +596,13 @@ class OperatorClientTest(unittest.TestCase):
 
     def test_watch_reads_all_active_trials_and_keeps_activity_cursors_separate(self):
         saved = {"status":"RUNNING", "poolRevision":2, "targets":{"a":{"status":"BUSY"},"b":{"status":"BUSY"}}, "trials":[
-            {"number":1,"targetId":"a","status":"GENERATION","attempts":[{"number":1,"stage":"GENERATION"}]},
-            {"number":2,"targetId":"b","status":"TUNING","attempts":[{"number":1,"stage":"GENERATION"}]}]}
-        with patch.object(client, "request", side_effect=[saved, {"status":"GENERATION"}, {"status":"TUNING"}]):
+            {"number":1,"targetId":"a","status":"GENERATION","generationAttempt":1},
+            {"number":2,"targetId":"b","status":"TUNING","generationAttempt":1}]}
+        with patch.object(client, "request", return_value=saved) as request:
             snapshot, sources = client.watch_snapshot("http://localhost", "campaign", "saved", time.monotonic()+10)
         self.assertEqual([t["targetId"] for t in snapshot["trials"]], ["a","b"])
         self.assertEqual(sources, [(1,1),(2,1)])
+        request.assert_called_once()
         self.assertIn("server=b:BUSY", client.watch_line(snapshot))
 
 

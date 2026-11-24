@@ -163,10 +163,21 @@ public class AutoLlmController {
     @GetMapping("/defaults") public AutoLlmConfig defaults() { return service.defaults(); }
     @PostMapping("/validate") public Map<String, Object> validate(@RequestBody AutoLlmConfig config) { var errors = service.validate(config); return Map.of("valid", errors.isEmpty(), "errors", errors); }
     @PostMapping("/targets/probe") public Object probe(@RequestBody AutoLlmConfig config) { requireMode(); return service.probeTarget(config); }
-    @PostMapping("/campaigns/{id}/baseline-check") public Object baselineCheck(@PathVariable String id) { requireMode(); return service.baselineCheck(id); }
+    @PostMapping("/campaigns/{id}/baseline-check") public Object baselineCheck(@PathVariable String id, @RequestBody(required = false) StartRequest request) { requireMode(); return service.baselineCheck(id, request == null || request.targets() == null ? Set.of() : request.targets()); }
     @PostMapping("/campaigns/{id}/trials/{number}/search-space-check") public Object metadataCheck(@PathVariable String id, @PathVariable int number, @RequestBody Map<String,String> options) { requireMode(); return service.metadataCheck(id, number, options.get("blacklist")); }
     @GetMapping("/targets/probes/{id}") public AutoLlmTargetProbeService.Probe targetProbe(@PathVariable String id) { return service.targetProbe(id); }
     @GetMapping("/campaigns") public Map<String, Object> list() { var active = service.active(); return Map.of("active", active == null ? "" : active, "campaigns", store.statuses()); }
+    @GetMapping("/campaign-picker") public Object campaignPicker(@RequestParam(defaultValue = "") String selected) {
+        var entries = store.entries();
+        String active = service.active();
+        String id = selected.isEmpty() ? active : selected;
+        if (id == null && !entries.isEmpty()) id = entries.getFirst().id();
+        AutoLlmCampaign saved = null;
+        for (var entry : entries) if (entry.id().equals(id)) { saved = store.status(id); break; }
+        var result = new LinkedHashMap<String,Object>();
+        result.put("active", active == null ? "" : active); result.put("campaigns", entries); result.put("selected", saved);
+        return result;
+    }
     @PostMapping("/campaigns") public Receipt create(@RequestBody AutoLlmConfig config) { requireMode(); return receipt(service.create(config), "create", null); }
     @GetMapping("/campaigns/{id}") public AutoLlmCampaign campaign(@PathVariable String id) { return store.load(id); }
     @GetMapping("/campaigns/{id}/status") public AutoLlmCampaign status(@PathVariable String id) { return store.status(id); }
@@ -224,57 +235,64 @@ public class AutoLlmController {
         return AutoLlmLogUtil.tail(store.artifact(id, path), lines);
     }
     @GetMapping("/campaigns/{id}/trials/{number}/progress") public Object progress(@PathVariable String id, @PathVariable int number) {
-        return progress(store.status(id), number);
-    }
-    private Object progress(AutoLlmCampaign campaign, int number) {
-        String id = campaign.id;
-        for (var trial : campaign.trials) if (trial.number == number) {
-            var progress = new LinkedHashMap<String,Object>(); progress.put("targetId", trial.targetId); progress.put("poolRevision", trial.targetRevision); progress.put("status", trial.status); progress.put("problem", trial.problem);
-            int retries = trial.infrastructureRetries;
-            for (int count : trial.connectionRetries.values()) retries += count;
-            progress.put("infrastructureRetries", retries); progress.put("repairTurns", trial.repairTurns);
-            progress.put("quotaRetryAt", trial.quotaRetryAt);
-            progress.put("capacityWait", trial.capacityWait);
-            if (!trial.attempts.isEmpty()) {
-                var attempt = trial.attempts.getLast(); Path directory = store.directory(id).resolve(attempt.directory);
-                progress.put("attempt", attempt); progress.put("substage", attempt.substage);
-                if (Files.isRegularFile(directory.resolve("model-selection.json"))) progress.put("modelSelection", AutoLlmFileUtil.read(directory.resolve("model-selection.json"), Object.class));
-                progress.put("elapsedMillis", java.time.Duration.between(java.time.Instant.parse(attempt.startedAt), attempt.finishedAt == null ? java.time.Instant.now() : java.time.Instant.parse(attempt.finishedAt)).toMillis());
-                Path remote = directory.resolve("remote-status.json");
-                if (attempt.substage != null) remote = directory.resolve(switch (attempt.substage) { case BUILD -> "build"; case METADATA -> "check"; case PROBES -> "probe"; case PILOT -> "pilot"; default -> ""; }).resolve("remote-status.json");
-                if (Files.exists(remote)) progress.put("remote", AutoLlmFileUtil.read(remote, Object.class));
-                if (attempt.stage.generation()) progress.put("generation", GenerationProgressUtil.refresh(directory));
-                for (String name : List.of("execution/tuning-progress.json", "pilot/execution/tuning-progress.json", "execution/tuning-status.json", "probe/execution/probes.json")) {
-                    if (Files.exists(directory.resolve(name))) {
-                        var value = AutoLlmFileUtil.read(directory.resolve(name), tools.jackson.databind.JsonNode.class);
-                        var observed = EvaluationProgress.observe(directory.resolve(name), value);
-                        progress.put("workload", value); progress.put("evaluationProgress", observed);
-                        progress.put("workloadUpdatedAt", observed.lastMeaningfulChange()); break;
-                    }
-                }
-            }
-            return progress;
-        }
+        for (var trial : store.status(id).trials) if (trial.number == number) return progress(id, trial);
         throw new NoSuchElementException("Trial unavailable");
     }
+    private Map<String,Object> progress(String id, AutoLlmCampaign.Trial trial) {
+        var progress = new LinkedHashMap<String,Object>(); progress.put("targetId", trial.targetId); progress.put("poolRevision", trial.targetRevision); progress.put("status", trial.status); progress.put("problem", trial.problem);
+        int retries = trial.infrastructureRetries;
+        for (int count : trial.connectionRetries.values()) retries += count;
+        progress.put("infrastructureRetries", retries); progress.put("repairTurns", trial.repairTurns);
+        progress.put("quotaRetryAt", trial.quotaRetryAt);
+        progress.put("capacityWait", trial.capacityWait);
+        progress.put("assignmentId", trial.activeAssignmentId);
+        progress.put("pinned", trial.assignment() != null && trial.assignment().pinned);
+        if (!trial.attempts.isEmpty()) {
+            var attempt = trial.attempts.getLast(); Path directory = store.directory(id).resolve(attempt.directory);
+            progress.put("attempt", attempt); progress.put("substage", attempt.substage);
+            if (Files.isRegularFile(directory.resolve("model-selection.json"))) progress.put("modelSelection", AutoLlmFileUtil.read(directory.resolve("model-selection.json"), Object.class));
+            progress.put("elapsedMillis", java.time.Duration.between(java.time.Instant.parse(attempt.startedAt), attempt.finishedAt == null ? java.time.Instant.now() : java.time.Instant.parse(attempt.finishedAt)).toMillis());
+            Path remote = directory.resolve("remote-status.json");
+            if (attempt.substage != null) remote = directory.resolve(switch (attempt.substage) { case BUILD -> "build"; case METADATA -> "check"; case PROBES -> Files.isRegularFile(directory.resolve("probe/remote-status.json")) ? "probe" : "check"; case PILOT -> "pilot"; default -> ""; }).resolve("remote-status.json");
+            if (Files.exists(remote)) progress.put("remote", AutoLlmFileUtil.read(remote, Object.class));
+            if (attempt.stage.generation()) progress.put("generation", GenerationProgressUtil.refresh(directory));
+            for (String name : List.of("execution/tuning-progress.json", "pilot/execution/tuning-progress.json", "execution/tuning-status.json", "check/execution/probes.json", "probe/execution/probes.json")) {
+                if (Files.exists(directory.resolve(name))) {
+                    var value = AutoLlmFileUtil.read(directory.resolve(name), tools.jackson.databind.JsonNode.class);
+                    var observed = EvaluationProgress.observe(directory.resolve(name), value);
+                    progress.put("workload", value); progress.put("evaluationProgress", observed);
+                    progress.put("workloadUpdatedAt", observed.lastMeaningfulChange()); break;
+                }
+            }
+        }
+        return progress;
+    }
     public record TrialObservation(int number, String targetId, AutoLlmCampaign.TrialStatus status,
-                                   AutoLlmCampaign.Stage nextStage, int repairTurns, AutoLlmFailureUtil.Failure problem, Object progress) {}
+                                   AutoLlmCampaign.Stage nextStage, int repairTurns, AutoLlmFailureUtil.Failure problem, Integer generationAttempt, Object progress) {}
     public record Observation(String id, AutoLlmCampaign.CampaignStatus status, String checkedAt,
                               List<TrialObservation> trials, Map<String,Object> targets, AutoLlmRecoveryUtil.Recovery recovery,
-                              Map<Integer,String> errors, boolean partial, String approvedProposal, String approvedAt, boolean pendingAmendment) {}
+                              Map<Integer,String> errors, boolean partial, String approvedProposal, String approvedAt, boolean pendingAmendment, long poolRevision, AutoLlmFailureUtil.Failure problem, Map<String,Object> remote) {}
     @GetMapping("/campaigns/{id}/observation") public Observation observation(@PathVariable String id) {
         var c = store.status(id); var rows = new ArrayList<TrialObservation>(); var errors = new LinkedHashMap<Integer,String>();
         for (var t : c.trials) {
             Map<String,Object> details = new LinkedHashMap<>();
             if (t.status.inProgress()) try {
-                @SuppressWarnings("unchecked") var observed = (Map<String,Object>) progress(c, t.number);
-                details.putAll(observed); details.remove("attempt");
+                details.putAll(progress(id, t));
             } catch (RuntimeException e) { errors.put(t.number, e.toString()); }
-            rows.add(new TrialObservation(t.number, t.targetId, t.status, t.nextStage, t.repairTurns, t.status.terminal() ? null : t.problem, details));
+            Integer generation = null;
+            for (var attempt : t.attempts.reversed()) if (attempt.stage.generation()) { generation = attempt.number; break; }
+            rows.add(new TrialObservation(t.number, t.targetId, t.status, t.nextStage, t.repairTurns, t.status.terminal() ? null : t.problem, generation, details));
         }
         var targets = new LinkedHashMap<String,Object>();
-        for (var e : c.targets.entrySet()) targets.put(e.getKey(), Map.of("status", e.getValue().status, "ready", e.getValue().baselineReady, "draining", e.getValue().draining, "qualification", e.getValue().getQualification(), "availability", e.getValue().getAvailability(), "health", e.getValue().getHealth()));
-        return new Observation(id, c.status, java.time.Instant.now().toString(), rows, targets, service.recovery(id), errors, !errors.isEmpty(), c.approvedProposal, c.approvedAt, c.proposedTrials != null || !c.reviewedTargets.equals(c.approvedTargets));
+        for (var e : c.targets.entrySet()) {
+            var state = e.getValue();
+            var row = new LinkedHashMap<String,Object>();
+            row.put("status", state.status); row.put("ready", state.baselineReady); row.put("draining", state.draining);
+            row.put("qualification", state.getQualification()); row.put("availability", state.getAvailability()); row.put("health", state.getHealth());
+            row.put("assignedTrial", state.assignedTrial); row.put("problem", state.problem);
+            targets.put(e.getKey(), row);
+        }
+        return new Observation(id, c.status, java.time.Instant.now().toString(), rows, targets, service.recovery(id), errors, !errors.isEmpty(), c.approvedProposal, c.approvedAt, c.proposedTrials != null || !c.reviewedTargets.equals(c.approvedTargets), c.poolRevision, c.problem, c.remote);
     }
     @GetMapping("/campaigns/{id}/trials/{number}/remote-inspection") public Object inspectRemote(@PathVariable String id, @PathVariable int number,
             @RequestParam(defaultValue = "10000") long timeoutMillis, @RequestParam(required = false) String assignmentId,
@@ -348,17 +366,11 @@ public class AutoLlmController {
             @RequestParam(defaultValue = "NONE") AutoLlmComparisonReport.Ranking ranking,
             @RequestParam(required = false) Set<Integer> trials) {
         var c = store.load(id); var included = new ArrayList<AutoLlmComparisonReport.Run>(); var excluded = new LinkedHashMap<Integer,String>();
-        int expected = es.urjc.etsii.grafo.util.InstancePathUtil.list(c.config.comparisonPath()).size();
         for (var trial : c.trials) {
             if (trials != null && !trials.contains(trial.number)) continue;
-            Path journal = comparisonJournal(id, trial.number);
-            if (trial.status != AutoLlmCampaign.TrialStatus.SUCCEEDED || journal == null || !AutoLlmEvidenceFiles.exists(journal)) {
-                excluded.put(trial.number, "Comparison incomplete: " + trial.status); continue;
-            }
-            try {
-                included.add(AutoLlmComparisonReport.run(trial.number, trial.targetId, c.config.comparison().repetitions(), expected,
-                        store.directory(id).relativize(journal).toString(), comparisons.measured(journal, objective, mode), mode));
-            } catch (IllegalStateException e) { excluded.put(trial.number, e.getMessage()); }
+            var result = AutoLlmComparisonReport.evaluate(c, store.directory(id), trial, objective, mode, comparisons);
+            if (result.run() != null) included.add(result.run());
+            else excluded.put(trial.number, result.exclusion());
         }
         return Map.of("campaignId", id, "objective", objective, "mode", mode, "checkedAt", java.time.Instant.now().toString(),
                 "reference", "Each trial's host-matched SOTA; equal instance weights; relative/absolute tie tolerance 1e-9", "trials", included, "excluded", excluded,

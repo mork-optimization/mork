@@ -95,6 +95,30 @@ public class AutoLlmCampaignStore {
     public synchronized AutoLlmCampaign status(String id) {
         return AutoLlmFileUtil.read(directory(id).resolve("status.json"), AutoLlmCampaign.class);
     }
+    public record Entry(String id, String createdAt, AutoLlmCampaign.CampaignStatus status) {}
+    private record CachedEntry(java.nio.file.attribute.FileTime modified, Entry entry) {}
+    private final Map<String, CachedEntry> entries = new HashMap<>();
+    public synchronized List<Entry> entries() {
+        var result = new ArrayList<Entry>();
+        if (!Files.isDirectory(root)) return result;
+        try (var directories = Files.list(root)) {
+            for (Path dir : directories.toList()) {
+                Path file = dir.resolve("status.json");
+                if (!Files.isRegularFile(file)) continue;
+                String id = dir.getFileName().toString();
+                var modified = Files.getLastModifiedTime(file);
+                var cached = entries.get(id);
+                if (cached == null || !modified.equals(cached.modified())) {
+                    var campaign = status(id);
+                    cached = new CachedEntry(modified, new Entry(id, campaign.createdAt, campaign.status));
+                    entries.put(id, cached);
+                }
+                result.add(cached.entry());
+            }
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+        result.sort(Comparator.comparing(Entry::createdAt).reversed());
+        return result;
+    }
     public synchronized List<AutoLlmCampaign> statuses() {
         var result = new ArrayList<AutoLlmCampaign>();
         if (!Files.isDirectory(root)) return result;

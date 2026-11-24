@@ -101,10 +101,14 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
      * @return results in request order
      */
     public List<ExecuteResponse> preflightBatch(List<IraceExecuteConfig> configurations) {
+        return preflightBatch(configurations, null);
+    }
+
+    public List<ExecuteResponse> preflightBatch(List<IraceExecuteConfig> configurations, Long deadlineMillis) {
         boolean automaticMode = runState.isAutomaticMode();
         return executeBatch(
                 configurations,
-                config -> evaluateAndRecord(new IraceRuntimeConfiguration(config), automaticMode, false)
+                config -> evaluateAndRecord(new IraceRuntimeConfiguration(config), automaticMode, false, deadlineMillis)
         );
     }
 
@@ -130,10 +134,10 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
     }
 
     private ExecuteResponse evaluateAndRecord(IraceRuntimeConfiguration config, boolean automaticMode) {
-        return evaluateAndRecord(config, automaticMode, true);
+        return evaluateAndRecord(config, automaticMode, true, null);
     }
 
-    private ExecuteResponse evaluateAndRecord(IraceRuntimeConfiguration config, boolean automaticMode, boolean tuning) {
+    private ExecuteResponse evaluateAndRecord(IraceRuntimeConfiguration config, boolean automaticMode, boolean tuning, Long deadlineMillis) {
         long evaluationId = tuning ? runState.evaluationStarted(config) : -1;
         String id = java.util.UUID.randomUUID().toString();
         journalId.set(id);
@@ -144,10 +148,11 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
         metadata.put("instance", config.getInstanceName());
         metadata.put("seed", config.getSeed());
         metadata.put("preflight", !tuning);
+        if (deadlineMillis != null) metadata.put("timeLimitMillis", deadlineMillis);
         ExecutionJournalUtil.append("evaluation-start", metadata);
         phase("LOADING", Long.getLong("mork.execution.phase-timeout", 300_000L));
         try {
-            var result = evaluate(config, automaticMode);
+            var result = evaluate(config, automaticMode, deadlineMillis);
             if (tuning && result.rejectionCode() != null) {
                 runState.evaluationRejected(
                         evaluationId,
@@ -199,7 +204,7 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
         return new ExecutionResult(new ExecuteResponse(), 0, "CANDIDATE_EXCEPTION", ExceptionUtil.stacktrace(failure));
     }
 
-    private ExecutionResult evaluate(IraceRuntimeConfiguration config, boolean automaticMode) {
+    private ExecutionResult evaluate(IraceRuntimeConfiguration config, boolean automaticMode, Long deadlineMillis) {
         if (ExecutionJournalUtil.enabled() && java.nio.file.Files.exists(ExecutionJournalUtil.directory().resolve("stop"))) {
             return new ExecutionResult(new ExecuteResponse(), 0, "PILOT_STOPPED", "Pilot admission deadline reached");
         }
@@ -227,21 +232,18 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
         Context.Configurator.resetRandom(solverConfig.getRandomType(), config.getSeed());
 
         try {
-            long maxExecTime = solverConfig.getIgnoreInitialMillis() + solverConfig.getIntervalDurationMillis();
-            if (!automaticMode && iraceConfig.isTimecontrol()) {
-                if (timeLimitCalculator.isEmpty()) {
-                    throw new IllegalStateException("irace.timecontrol is true, but no time limit calculator has been found, time control will not be enabled");
-                }
-                var timelimit = timeLimitCalculator.get().timeLimitInMillis(instance, algorithm);
-                TimeControl.setMaxExecutionTime(timelimit, MILLISECONDS);
+            Long limit = deadlineMillis;
+            if (limit == null && automaticMode) {
+                limit = solverConfig.getIgnoreInitialMillis() + solverConfig.getIntervalDurationMillis();
+            } else if (limit == null && iraceConfig.isTimecontrol()) {
+                limit = timeLimitCalculator.orElseThrow(() -> new IllegalStateException("irace.timecontrol requires a time limit calculator"))
+                        .timeLimitInMillis(instance, algorithm);
+            }
+            if (limit != null) {
+                TimeControl.setMaxExecutionTime(limit, MILLISECONDS);
                 TimeControl.start();
             }
-
-            if (automaticMode) {
-                TimeControl.setMaxExecutionTime(maxExecTime, MILLISECONDS);
-                TimeControl.start();
-                Metrics.enableMetrics();
-            }
+            if (automaticMode) Metrics.enableMetrics();
 
             if (Metrics.areMetricsEnabled()) {
                 Metrics.resetMetrics();
@@ -259,7 +261,7 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
             double score;
             long slowOverrunMillis = 0;
             Objective<?, S, I> mainObj = Context.getMainObjective();
-            if (automaticMode || iraceConfig.isTimecontrol()) {
+            if (limit != null) {
                 slowOverrunMillis = checkExecutionTime(algorithm, instance);
                 if (iraceConfig.isRejectExecutionErrors() && NANOSECONDS.toMillis(-TimeControl.remaining()) > Long.getLong("mork.execution.watchdog-grace", 30_000L)) {
                     return new ExecutionResult(new ExecuteResponse(), slowOverrunMillis, "TIME_LIMIT_EXCEEDED", "Algorithm returned after its deadline and watchdog grace");
@@ -282,7 +284,9 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
                     );
                 }
             }
-            if (automaticMode) {
+            if (deadlineMillis != null) {
+                score = mainObj.evalSol(solution);
+            } else if (automaticMode) {
                 try {
                     score = MetricUtil.areaUnderCurve(
                             mainObj,

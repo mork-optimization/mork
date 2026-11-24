@@ -118,6 +118,7 @@ export interface AutoLlmConfig {
   };
   preparation: {
     probeDurationMillis: number;
+    deadlineProbe?: { trainingIndex: number; timeLimitMillis: number } | null;
     pilotDurationMillis: number;
     maxRepairs: number;
     localBuilds?: number;

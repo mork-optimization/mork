@@ -2,10 +2,56 @@ package es.urjc.etsii.grafo.autoconfig.autollm;
 
 import es.urjc.etsii.grafo.algorithms.FMode;
 import java.util.*;
+import java.nio.file.Path;
+import tools.jackson.databind.JsonNode;
 
 /** Aggregates journal measurements without loading curve arrays or exported workbooks. */
 public final class AutoLlmComparisonReport {
     private AutoLlmComparisonReport() {}
+    record Result(Run run, List<AutoLlmComparisonUtil.MeasuredInstance> rows, String exclusion, String journal) {}
+    static Result evaluate(AutoLlmCampaign c, Path root, AutoLlmCampaign.Trial t, String objective, FMode mode, AutoLlmComparisonUtil.Cache cache) {
+        var partial = new ArrayList<AutoLlmComparisonUtil.MeasuredInstance>();
+        AutoLlmComparisonReport.Run comparison = null; String exclusion = null;
+        String relative = null;
+        String comparisonDir = t.latestDirectory(AutoLlmCampaign.Stage.COMPARISON);
+        if (objective == null) exclusion = "Objective and direction are not selected";
+        else if (comparisonDir == null) exclusion = "Comparison has not started";
+        else {
+            relative = comparisonDir + "/execution/events.jsonl"; Path journal = AutoLlmFileUtil.inside(root, relative);
+            try {
+                if (!AutoLlmEvidenceFiles.exists(journal)) throw new IllegalStateException("Comparison evidence is not collected");
+                partial.addAll(cache.measured(journal, objective, mode));
+                if (cache.omittedEvents(journal) != 0) throw new IllegalStateException("Comparison journal contains omitted or malformed events");
+                if (t.status != AutoLlmCampaign.TrialStatus.SUCCEEDED) throw new IllegalStateException("Trial is " + t.status + "; partial results excluded from headline statistics");
+                var expected = expectedInstances(root, t);
+                var local = AutoLlmPoolUtil.localInstances(c, root, t);
+                var seen = new HashSet<String>();
+                for (var row : partial) {
+                    String identity = expected.get(local.apply(row.instance()));
+                    if (identity == null || !seen.add(identity)) throw new IllegalStateException("Comparison instances differ from the frozen approved set");
+                }
+                var identities = new HashSet<>(expected.values());
+                if (!seen.equals(identities)) throw new IllegalStateException("Missing approved comparison instances");
+                comparison = AutoLlmComparisonReport.run(t.number, t.targetId, c.config.comparison().repetitions(), identities.size(), relative, partial, mode);
+            } catch (RuntimeException e) { exclusion = e.getMessage(); }
+        }
+        return new Result(comparison, partial, exclusion, relative);
+    }
+    /** Alias to frozen identity; reading this never opens original instance files. */
+    static Map<String,String> expectedInstances(Path root, AutoLlmCampaign.Trial t) {
+        if (t.executionDirectory() == null) throw new IllegalStateException("Execution assignment is unavailable");
+        Path file = AutoLlmFileUtil.inside(root, t.executionDirectory() + "/data/comparison-manifest.json");
+        if (!AutoLlmEvidenceFiles.exists(file)) throw new IllegalStateException("Frozen comparison membership is unavailable");
+        var result = new LinkedHashMap<String,String>();
+        var manifest = AutoLlmFileUtil.read(file, JsonNode.class);
+        for (var field : manifest.properties()) {
+            result.put(field.getKey(), field.getKey());
+            String local = field.getValue().path("path").asString("");
+            if (!local.isBlank()) result.put(local, field.getKey());
+        }
+        if (result.isEmpty()) throw new IllegalStateException("Frozen comparison membership is empty");
+        return result;
+    }
     public enum Ranking { NONE, COMMON_SOTA }
     public record Row(String instanceId, String instance, AutoLlmComparisonUtil.Measured sota,
                       AutoLlmComparisonUtil.Measured proposal, double difference, Double improvementPercent, String outcome) {}

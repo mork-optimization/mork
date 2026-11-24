@@ -124,6 +124,21 @@ class IraceTargetEvaluatorTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void deadlineProbeValidatesTheReturnedSolutionIndependentlyOfTheTuningWindow() {
+        iraceConfig.setAuc(true);
+        var algorithm = (Algorithm<TestSolution, TestInstance>) mock(Algorithm.class);
+        when(algorithmBuilder.buildFromConfig(any())).thenReturn(algorithm);
+        when(algorithm.algorithm(instance)).thenAnswer(call -> {
+            assertTrue(TimeControl.isEnabled());
+            return new TestSolution(instance, 4.5);
+        });
+        var response = evaluator.preflightBatch(List.of(configuration("deadline")), 100L).getFirst();
+        assertEquals(4.5, response.getCost());
+        assertEquals(0, runState.status().budget().used());
+    }
+
+    @Test
     void autoLlmExceptionsBecomeRejectionsAndPreflightIsDurablyRecorded(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) {
         iraceConfig.setRejectExecutionErrors(true);
         when(algorithmBuilder.buildFromConfig(any())).thenThrow(new IllegalStateException("broken generated component"));

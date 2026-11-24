@@ -302,7 +302,7 @@ def lifecycle(args, base):
     if args.action == "edit": return request(base, path + "/draft", read_configuration(args), method="PUT", timeout=args.timeout)
     body = ({"digest": args.proposal_sha256}) if args.action == "approve" else {}
     if args.action == "amend-trials": body = {"trials": args.trials}
-    if args.command == "campaign" and args.action == "start":
+    if args.command == "campaign" and args.action in ("baseline-check", "start"):
         body = {"targets": args.target}
     return request(base, path + "/" + args.action, body, timeout=args.timeout)
 
@@ -370,30 +370,6 @@ def trial(args, base):
     return request(base, root + f"/trials/{args.number}/{args.action}", body, timeout=args.timeout)
 
 
-def read_progress(base, root, trials, timeout):
-    if not trials:
-        return {}, {}
-    deadline = time.monotonic() + timeout
-    def read(item):
-        number = item["number"]
-        try:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RuntimeError("Progress read deadline expired before this request")
-            value = request(base, root + f"/trials/{number}/progress", timeout=remaining)
-            return str(number), value, None
-        except (RuntimeError, OSError, ValueError) as error:
-            return str(number), None, str(error)
-    progress, errors = {}, {}
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        for number, value, error in executor.map(read, trials):
-            if error is None:
-                progress[number] = value
-            else:
-                errors[number] = error
-    return progress, errors
-
-
 def watch_timeout(deadline):
     return max(0.1, min(30, deadline - time.monotonic()))
 
@@ -422,7 +398,7 @@ def watch_owner(args, base, deadline):
 
 def watch_snapshot(base, kind, identifier, deadline):
     root = f"/{kind}s/{quote(identifier, safe='')}"
-    saved = request(base, root + ("/status" if kind == "campaign" else ""), timeout=watch_timeout(deadline))
+    saved = request(base, root + ("/observation" if kind == "campaign" else ""), timeout=watch_timeout(deadline))
     snapshot = {"type": "status", "kind": kind, "id": identifier, "status": saved["status"],
                 "problem": saved.get("problem"), "remote": saved.get("remote")}
     if kind == "screening":
@@ -433,14 +409,15 @@ def watch_snapshot(base, kind, identifier, deadline):
     if not selected:
         selected = next(([t] for t in reversed(trials) if t["status"] != "PENDING"), [])
     snapshot.update(poolRevision=saved.get("poolRevision"), targets=saved.get("targets", {}), trials=[])
-    progress_by_trial, progress_errors = read_progress(base, root, selected, watch_timeout(deadline))
+    progress_errors = saved.get("errors", {})
+    recovery = (saved.get("recovery") or {}).get("trials", {})
     sources = []
     for trial in selected:
         number = str(trial["number"])
-        snapshot["trials"].append({"number": trial["number"], "targetId": trial.get("targetId"), "status": trial["status"], "progress": progress_by_trial.get(number), "progressError": progress_errors.get(number)})
-        generation = next((a for a in reversed(trial.get("attempts", [])) if a["stage"] in ("GENERATION", "REPAIR")), None)
+        snapshot["trials"].append({"number": trial["number"], "targetId": trial.get("targetId"), "status": trial["status"], "progress": trial.get("progress"), "progressError": progress_errors.get(number), "actions": recovery.get(number, {})})
+        generation = trial.get("generationAttempt")
         if generation:
-            sources.append((trial["number"], generation["number"]))
+            sources.append((trial["number"], generation))
     return snapshot, sources
 
 
@@ -491,6 +468,13 @@ def watch_line(snapshot):
             remote = progress.get("remote") or {}
             if remote:
                 description += f" remote={remote.get('status')} lastSync={remote.get('lastSynchronizedAt')}"
+                if remote.get("nextRetryAt"):
+                    description += f" nextReconnect={remote['nextRetryAt']}"
+            if progress.get("pinned"):
+                description += " assignment=pinned"
+            for action, eligibility in trial.get("actions", {}).items():
+                if eligibility.get("allowed"):
+                    description += " action=" + action
             if progress.get("problem"):
                 description += " problem=" + str(progress["problem"])
             budget = (progress.get("workload") or {}).get("budget") or {}
@@ -557,11 +541,18 @@ def watch(args, base):
     deadline = time.monotonic() + args.timeout
     kind, identifier = watch_owner(args, base, deadline)
     cursors = {}
+    previous_progress = {}
     displayed = 0
     stopped = {"DRAFT", "NEEDS_ATTENTION", "INTERRUPTED", "CANCELLED", "FAILED", "SUCCEEDED",
                "COMPLETED_WITH_FAILURES", "READY_FOR_REVIEW"}
     while True:
         snapshot, sources = watch_snapshot(base, kind, identifier, deadline)
+        for trial in snapshot.get("trials", []):
+            number = trial["number"]
+            if trial.get("progressError"):
+                trial["progress"] = previous_progress.get(number)
+            elif trial.get("progress"):
+                previous_progress[number] = trial["progress"]
         events, caught_up = [], True
         for source in dict.fromkeys([*(sources or []), *cursors]):
             try:
@@ -844,8 +835,8 @@ def lifecycle_commands(commands):
             action = actions.add_parser(name)
             action.add_argument("--id", required=True, help=f"Saved {kind} ID; mutating commands never select another operation")
             action.add_argument("--timeout", type=positive_seconds, default=3600 if name == "baseline-check" else 30)
-            if kind == "campaign" and name in ("start", "proposal"):
-                action.add_argument("--target", action="append", default=[], help="Start only these qualified servers; repeat for an explicit healthy subset")
+            if kind == "campaign" and name in ("start", "proposal", "baseline-check"):
+                action.add_argument("--target", action="append", default=[], help="Select a target for this operation; repeat for a subset")
             if kind == "campaign" and name == "report":
                 action.add_argument("--objective")
                 action.add_argument("--mode", choices=("MINIMIZE", "MAXIMIZE"))

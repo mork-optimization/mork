@@ -48,7 +48,7 @@ class AutoLlmPreparationBudgetTest {
     @CsvSource({"0,1000", "-1,1000", "1000,0", "1000,-1"})
     void rejectsNonpositiveProbeOrPilotBudgets(long probeMillis, long pilotMillis) {
         var config = new AutoLlmConfig(null, temp.toString(), null, null, null, null, null, null, null,
-                null, new AutoLlmConfig.Preparation(probeMillis, pilotMillis, 0, null, null, null, null), null, null, null);
+                null, new AutoLlmConfig.Preparation(probeMillis, pilotMillis, 0, null, null, null, null, null), null, null, null);
         var service = new AutoLlmCampaignService(config, new AutoLlmCampaignStore(config), mock(AutoLlmProcessRunner.class),
                 mock(GenerationTaskRunner.class), mock(AutoLlmReportService.class), new InstanceConfiguration());
         try {
@@ -79,7 +79,7 @@ class AutoLlmPreparationBudgetTest {
                 List.of("fixture-build"), "target/project.jar", null), root.toString(), 1, null, null,
                 root.resolve("control/sota.json").toString(), root.resolve("control/seeds.json").toString(),
                 root.resolve("training.index").toString(), root.resolve("testing.index").toString(), null,
-                new AutoLlmConfig.Preparation(probeMillis, pilotMillis, 0, null, null, null, null), null, null,
+                new AutoLlmConfig.Preparation(probeMillis, pilotMillis, 0, null, null, null, null, null), null, null,
                 new AutoLlmConfig.Execution(1, 50L, null, null, startupMillis, null, 1000L, null, null, null, null));
         var campaign = new AutoLlmCampaign();
         campaign.id = "fixture";
@@ -101,7 +101,7 @@ class AutoLlmPreparationBudgetTest {
                               BooleanSupplier cancelled, boolean watch, long startup) {
                 try {
                     Path execution = output.resolve("execution");
-                    if (command.contains("--autollm-check")) {
+                    if (command.contains("--autollm-probe")) {
                         AutoLlmFileUtil.write(execution.resolve("components.json"), List.of("Dummy"));
                         AutoLlmFileUtil.write(execution.resolve("search-space.json"), Map.of("parameters", 1));
                     }
@@ -140,7 +140,7 @@ class AutoLlmPreparationBudgetTest {
                 () -> false, new Semaphore(1)).execute();
 
         assertEquals("SUCCEEDED", trial.status.name(), trial.failure);
-        assertEquals(probeMillis + startupMillis, observedProbeTimeout.get());
+        assertEquals(config.execution().searchSpaceTimeoutMillis() + probeMillis + startupMillis, observedProbeTimeout.get());
         assertEquals(pilotMillis, observedPilotBudget.get());
         assertNotNull(trial.artifact());
         assertEquals(AutoLlmCampaign.AttemptStatus.INTERRUPTED, retired.status);

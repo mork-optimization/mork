@@ -42,7 +42,7 @@ public final class AutoLlmHtmlReports {
             temporary = Files.createTempFile(root.resolve("reports"), ".report-", ".html");
             Files.writeString(temporary, html);
             requireAvailable(root);
-            String immutable = "reports/report-jobs/" + queued.requestId() + ".html";
+            String immutable = "reports/report-" + queued.requestId() + ".html";
             Files.copy(temporary, root.resolve(immutable));
             try { Files.move(temporary, root.resolve("reports/report.html"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temporary, root.resolve("reports/report.html"), StandardCopyOption.REPLACE_EXISTING); }

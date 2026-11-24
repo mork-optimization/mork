@@ -158,53 +158,21 @@ public final class AutoLlmPortableReport {
         String winnerDir = t.outputDirectory(AutoLlmCampaign.Stage.WINNER_EXPORT);
         if (winner == null && winnerDir != null) winner = read(path(root, winnerDir + "/execution/winner.json"), warnings);
         var components = components(t, root, manifest, winner, warnings);
-        var partial = new ArrayList<AutoLlmComparisonUtil.MeasuredInstance>();
-        AutoLlmComparisonReport.Run comparison = null; String exclusion = null;
-        String comparisonDir = t.latestDirectory(AutoLlmCampaign.Stage.COMPARISON);
-        if (selection.objective() == null) exclusion = "Objective and direction are not selected";
-        else if (comparisonDir == null) exclusion = "Comparison has not started";
-        else {
-            String relative = comparisonDir + "/execution/events.jsonl"; Path journal = path(root, relative); evidence.add(relative);
-            try {
-                if (!AutoLlmEvidenceFiles.exists(journal)) throw new IllegalStateException("Comparison evidence is not collected");
-                partial.addAll(cache.measured(journal, selection.objective(), selection.mode()));
-                if (cache.omittedEvents(journal) != 0) throw new IllegalStateException("Comparison journal contains omitted or malformed events");
-                if (t.status != AutoLlmCampaign.TrialStatus.SUCCEEDED) throw new IllegalStateException("Trial is " + t.status + "; partial results excluded from headline statistics");
-                var expected = expectedInstances(root, t);
-                var local = AutoLlmPoolUtil.localInstances(c, root, t);
-                var seen = new HashSet<String>();
-                for (var row : partial) {
-                    String identity = expected.get(local.apply(row.instance()));
-                    if (identity == null || !seen.add(identity)) throw new IllegalStateException("Comparison instances differ from the frozen approved set");
-                }
-                var identities = new HashSet<>(expected.values());
-                if (!seen.equals(identities)) throw new IllegalStateException("Missing approved comparison instances");
-                comparison = AutoLlmComparisonReport.run(t.number, t.targetId, c.config.comparison().repetitions(), identities.size(), relative, partial, selection.mode());
-            } catch (RuntimeException e) { exclusion = e.getMessage(); }
+        var result = AutoLlmComparisonReport.evaluate(c, root, t, selection.objective(), selection.mode(), cache);
+        if (result.journal() != null) {
+            Path journal = path(root, result.journal());
+            if (AutoLlmEvidenceFiles.exists(journal)) evidence.add(AutoLlmEvidenceFiles.archived(journal)
+                    ? root.relativize(AutoLlmEvidenceFiles.archive(journal)).toString() : result.journal());
         }
         if (unknown > 0) warnings.add(unknown + " attempt duration(s) unavailable; the summed duration includes known intervals only");
         if (t.executionDirectory() != null) for (String name : List.of("frozen/source-snapshot.json", "frozen/artifact.json", "frozen/source-hashes.json")) {
             Path file = path(root, t.executionDirectory() + "/" + name);
             var node = read(file, warnings); if (node != null) evidence.add(t.executionDirectory() + "/" + name + " · " + AutoLlmFileUtil.hash(file));
         }
-        return new Trial(t, duration(first, last), sum, unknown, stages, attempts, components, winner, comparison, partial, exclusion, warnings, evidence);
+        return new Trial(t, duration(first, last), sum, unknown, stages, attempts, components, winner, result.run(), result.rows(), result.exclusion(), warnings, evidence);
     }
 
-    /** Alias to frozen identity; reading this never opens original instance files. */
-    static Map<String,String> expectedInstances(Path root, AutoLlmCampaign.Trial t) {
-        if (t.executionDirectory() == null) throw new IllegalStateException("Execution assignment is unavailable");
-        Path file = path(root, t.executionDirectory() + "/data/comparison-manifest.json");
-        if (!AutoLlmEvidenceFiles.exists(file)) throw new IllegalStateException("Frozen comparison membership is unavailable");
-        var result = new LinkedHashMap<String,String>();
-        var manifest = AutoLlmFileUtil.read(file, JsonNode.class);
-        for (var field : manifest.properties()) {
-            result.put(field.getKey(), field.getKey());
-            String local = field.getValue().path("path").asString("");
-            if (!local.isBlank()) result.put(local, field.getKey());
-        }
-        if (result.isEmpty()) throw new IllegalStateException("Frozen comparison membership is empty");
-        return result;
-    }
+
 
     private static List<Component> components(AutoLlmCampaign.Trial trial, Path root, JsonNode manifest, Object winner, List<String> warnings) {
         var names = new TreeSet<String>(); var verified = new HashSet<String>();

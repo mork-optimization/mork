@@ -196,18 +196,27 @@ public final class AutoLlmTrialRunner {
         c.executionHost = workloads.probe(c.config, root);
         var versions = new LinkedHashMap<>(TargetPreflightUtil.versions(c.executionHost));
         c.versions = Map.copyOf(versions);
-        Path generationVersion = preflight.resolve("generation-version");
-        runCommand(c, List.of(c.config.generation().executable(), "--version"), repo, generationVersion, 30_000, true);
-        versions.put("generation", AutoLlmFailureUtil.tail(generationVersion.resolve("stdout.log"), 4000) + AutoLlmFailureUtil.tail(generationVersion.resolve("stderr.log"), 4000));
-        runCommand(c, List.of("git", "rev-parse", "--verify", c.config.project().ref() + "^{commit}"), repo, preflight.resolve("ref"), 30_000, true);
+        boolean controller = c.config.execution().target() == AutoLlmConfig.Target.LOCAL;
+        if (controller) {
+            Path version = preflight.resolve("generation-version");
+            runCommand(c, List.of(c.config.generation().executable(), "--version"), repo, version, 30_000, true);
+            versions.put("generation", AutoLlmFailureUtil.tail(version.resolve("stdout.log"), 4000) + AutoLlmFailureUtil.tail(version.resolve("stderr.log"), 4000));
+        }
         try {
-            String commit = Files.readString(preflight.resolve("ref/stdout.log")).strip();
-            c.config = c.config.withRef(commit);
+            String commit = c.config.project().ref();
             Path baseline = root.resolve("baseline/source"); cloneProject(c, commit, baseline, preflight.resolve("clone"));
             runCommand(c, c.config.project().buildCommand(), baseline, preflight.resolve("build"), c.config.execution().buildTimeoutMillis(), false);
             Path jar = AutoLlmFileUtil.inside(baseline, c.config.project().artifact()); if (!Files.isRegularFile(jar)) throw new IllegalStateException("Build did not produce configured JAR: " + jar);
             if (c.config.execution().target() == AutoLlmConfig.Target.SSH) c.config = workloads.stageInputs(c.config, root);
-            child(c, null, jar, preflight.resolve("check"), "--autollm-check", 0, c.config.execution().searchSpaceTimeoutMillis(), List.of());
+            Path canonical = c.campaignRoot.resolve("control/baseline-fingerprint.json");
+            var expected = new ArrayList<String>();
+            if (!controller && Files.isRegularFile(canonical)) {
+                var fingerprint = AutoLlmFileUtil.read(canonical, Map.class);
+                expected.add("--autollm.child.expected-space=" + AutoLlmFileUtil.canonicalHash(fingerprint.get("baseline-preflight/check/execution/search-space.json")));
+            }
+            child(c, null, jar, preflight.resolve("check"), metadataOnly ? "--autollm-check" : "--autollm-probe", 0,
+                    c.config.execution().searchSpaceTimeoutMillis() + (metadataOnly ? 0 : c.config.preparation().probeDurationMillis() + c.config.execution().startupTimeoutMillis()), expected);
+            if (!metadataOnly) publishProbeResults(preflight);
             var check = AutoLlmExecutionService.check(c.config, root, preflight.resolve("check/execution/check.json"));
             if (check.parameters() > c.config.maxParameters() && !metadataOnly) throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INFRASTRUCTURE, "BASELINE_SEARCH_SPACE", "Baseline exceeds the configured parameter limit; prune while preserving all seeds before starting", preflight.resolve("check"));
             c.config = c.config.withPaths(AutoLlmInputUtil.snapshot(root, "training", check.training()), AutoLlmInputUtil.snapshot(root, "comparison", check.comparison()));
@@ -220,21 +229,32 @@ public final class AutoLlmTrialRunner {
             for (var entry : comparisonInputs.entrySet()) frozenBudgets.put(entry.getValue().get("path"), localBudgets.get(entry.getKey()));
             AutoLlmFileUtil.write(root.resolve("control/comparison-time-limits.json"), frozenBudgets);
             AutoLlmFileUtil.write(root.resolve("control/config.json"), c.config);
-            if (!metadataOnly) child(c, null, jar, preflight.resolve("probe"), "--autollm-probe", 0, c.config.execution().startupTimeoutMillis() + c.config.preparation().probeDurationMillis(), List.of());
             var trainSet = new HashSet<>(check.training()); trainSet.retainAll(check.comparison());
             AutoLlmFileUtil.write(root.resolve("baseline/instance-overlap.json"), trainSet);
             Files.copy(preflight.resolve("check/execution/components.json"), root.resolve("baseline/components.json"), StandardCopyOption.REPLACE_EXISTING);
             AutoLlmFileUtil.write(root.resolve("baseline/source-hashes.json"), AutoLlmFileUtil.sourceHashes(baseline));
             AutoLlmFileUtil.write(root.resolve("baseline/dependencies.json"), AutoLlmFileUtil.dependencyHashes(jar));
-            if (!Files.exists(preflight.resolve("reproducibility/verified.json"))) {
-                Path replay = root.resolve("baseline-replay/source"), evidence = preflight.resolve("reproducibility");
+            int repeats = c.replayRequested ? 2 : controller ? 1 : 0;
+            for (int i = 0; i < repeats; i++) {
+                Path evidence = preflight.resolve("reproducibility");
+                Path replay = root.resolve("baseline-replay/source");
+                if (c.replayRequested) {
+                    evidence = evidence.resolve(UUID.randomUUID().toString());
+                    replay = evidence.resolve("source");
+                }
                 cloneProject(c, commit, replay, evidence.resolve("clone"));
                 runCommand(c, c.config.project().buildCommand(), replay, evidence.resolve("build"), c.config.execution().buildTimeoutMillis(), false);
                 verifyDependencies(jar, replay.resolve(c.config.project().artifact()), evidence);
                 child(c, null, replay.resolve(c.config.project().artifact()), evidence.resolve("check"), "--autollm-check", 0, c.config.execution().searchSpaceTimeoutMillis(), List.of());
                 var repeated = AutoLlmExecutionService.check(c.config, root, evidence.resolve("check/execution/check.json"));
-                if (repeated.parameters() != check.parameters() || !Arrays.equals(AutoLlmFileUtil.read(root.resolve("baseline/components.json"), String[].class), AutoLlmFileUtil.read(evidence.resolve("check/execution/components.json"), String[].class)))
-                    throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "BASELINE_METADATA_CHANGED", "Unchanged baseline emitted different metadata after relocation", evidence);
+                if (!check.equals(repeated))
+                    throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "BASELINE_METADATA_CHANGED", "Clean replay changed the parameter count, components, or ordered inputs", evidence);
+                for (String name : List.of("search-space.json", "components.json", "comparison-time-limits.json")) {
+                    var original = AutoLlmFileUtil.read(preflight.resolve("check/execution").resolve(name), Object.class);
+                    var replayed = AutoLlmFileUtil.read(evidence.resolve("check/execution").resolve(name), Object.class);
+                    if (!original.equals(replayed))
+                        throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "BASELINE_METADATA_CHANGED", "Clean replay changed " + name, evidence);
+                }
                 AutoLlmFileUtil.write(evidence.resolve("verified.json"), Map.of("commit", commit, "fingerprintVersion", 2));
             }
             c.versions = versions;
@@ -245,6 +265,16 @@ public final class AutoLlmTrialRunner {
             AutoLlmFileUtil.write(root.resolve("control/frozen-hashes.json"), controls);
             AutoLlmFileUtil.write(root.resolve("control/config.json"), c.config); if (!metadataOnly) c.baselineCommit = commit; publish(c);
         } catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+    private static void publishProbeResults(Path stage) throws IOException {
+        Path results = stage.resolve("probe/execution");
+        for (String file : List.of("probes.json", "probe-instance.json", "deadline-instance.json", "deadline-probes.json")) {
+            Path source = stage.resolve("check/execution").resolve(file);
+            if (Files.isRegularFile(source)) {
+                Files.createDirectories(results);
+                Files.copy(source, results.resolve(file), StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
     }
     private void prepareAssignmentSource(AutoLlmExecutionContext c, AutoLlmCampaign.Trial trial) {
         if (trial.assignment() == null || !executionRoot.equals(c.path(trial.assignment().directory))) return;
@@ -397,22 +427,16 @@ public final class AutoLlmTrialRunner {
                 runCommand(c, c.config.project().buildCommand(), source, dir.resolve("build"), c.config.execution().buildTimeoutMillis(), false);
                 var generatedHashes = AutoLlmFileUtil.sourceHashes(source);
                 Path jar = AutoLlmFileUtil.inside(source, c.config.project().artifact());
-                var dependencies = AutoLlmFileUtil.dependencyHashes(jar);
-                AutoLlmFileUtil.write(dir.resolve("dependencies.json"), dependencies);
                 substage(c, a, PreparationStage.DEPENDENCIES);
                 verifyDependencies(baselineArtifact(c), jar, dir);
                 substage(c, a, PreparationStage.METADATA);
-                child(c, t, jar, dir.resolve("check"), "--autollm-check", 0, c.config.execution().searchSpaceTimeoutMillis(), List.of());
                 String localPreparation = t.outputDirectory(LOCAL_PREPARATION);
-                if (localPreparation != null) {
-                    var localMetadata = AutoLlmFileUtil.read(model.path(localPreparation).resolve("check/execution/search-space.json"), Object.class);
-                    var remoteMetadata = AutoLlmFileUtil.read(dir.resolve("check/execution/search-space.json"), Object.class);
-                    if (!AutoLlmFileUtil.canonicalHash(localMetadata).equals(AutoLlmFileUtil.canonicalHash(remoteMetadata)))
-                        throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "PREPARATION_METADATA_CHANGED", "Generated search-space metadata differs between local preparation and the assigned target", dir);
-                }
+                List<String> expected = localPreparation == null ? List.of() : List.of("--autollm.child.expected-space=" +
+                        AutoLlmFileUtil.canonicalHash(AutoLlmFileUtil.read(model.path(localPreparation).resolve("check/execution/search-space.json"), Object.class)));
                 substage(c, a, PreparationStage.PROBES);
-                child(c, t, jar, dir.resolve("probe"), "--autollm-probe", 0, c.config.preparation().probeDurationMillis() + c.config.execution().startupTimeoutMillis(), List.of());
-                publish(c);
+                child(c, t, jar, dir.resolve("check"), "--autollm-probe", 0, c.config.execution().searchSpaceTimeoutMillis()
+                        + c.config.preparation().probeDurationMillis() + c.config.execution().startupTimeoutMillis(), expected);
+                publishProbeResults(dir);
                 substage(c, a, PreparationStage.PILOT);
                 long pilotMillis = c.config.preparation().pilotDurationMillis();
                 child(c, t, jar, dir.resolve("pilot"), "--autoconfig", pilotMillis, c.config.execution().startupTimeoutMillis() + pilotMillis + c.config.execution().phaseTimeoutMillis() + c.config.execution().watchdogGraceMillis(), List.of());
@@ -547,7 +571,7 @@ public final class AutoLlmTrialRunner {
         var args = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin/java").toString(), validation ? "-ea" : "-da", "-Xmx" + c.config.execution().heap(),
                 "-Dmork.execution.directory=" + output.resolve("execution"), "-Dmork.execution.expected-workers=" + workers, "-Dmork.execution.phase-timeout=" + c.config.execution().phaseTimeoutMillis(), "-Dmork.execution.watchdog-grace=" + c.config.execution().watchdogGraceMillis(),
                 "-jar", jar.toString(), mode, "--server.address=127.0.0.1", "--server.port=0", "--event.webserver.stop-on-execution-end=true",
-                "--instances.path.irace=" + c.config.trainingPath(), "--instances.path.autollm-comparison=" + c.config.comparisonPath(), "--instances.path.default=" + c.config.trainingPath(), "--instances.preload=false",
+                "--instances.path.irace=" + c.config.trainingPath(), "--instances.path.autollm-comparison=" + c.config.comparisonPath(), "--instances.path.default=" + c.config.trainingPath(), "--instances.preload=false", "--instances.preserve-index-order=true",
                 "--autollm.child.config-file=" + executionRoot.resolve("control/config.json"), "--autollm.child.time-limits-file=" + executionRoot.resolve("control/comparison-time-limits.json"), "--irace.initial-configurations-file=" + c.config.initialConfigurationsFile(), "--irace.ablation=false", "--irace.reject-execution-errors=true",
                 "--solver.autorestart=true", "--solver.seed=" + seed, "--solver.experiments-per-parameter=0", "--solver.minimum-number-of-experiments=" + c.config.tuning().evaluations(),
                 "--solver.ignore-initial-millis=" + c.config.tuning().ignoreInitialMillis(), "--solver.interval-duration-millis=" + c.config.tuning().intervalDurationMillis(), "--solver.log-scale-area=" + c.config.tuning().logScaleArea(),

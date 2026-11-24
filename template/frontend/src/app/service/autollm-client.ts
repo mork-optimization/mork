@@ -91,6 +91,11 @@ export class AutoLlmClient {
   list(): Promise<{ active: string; campaigns: AutoLlmCampaign[] }> {
     return this.get('/campaigns');
   }
+  picker(selected: string): Promise<{
+    active: string; campaigns: Pick<AutoLlmCampaign, 'id' | 'createdAt' | 'status'>[]; selected: AutoLlmCampaign | null;
+  }> {
+    return this.get(`/campaign-picker?selected=${encodeURIComponent(selected)}`);
+  }
   detail(id: string): Promise<AutoLlmCampaign> {
     return this.get(`/campaigns/${encodeURIComponent(id)}`);
   }
@@ -150,15 +155,17 @@ export class AutoLlmClient {
   approve(id: string, digest: string): Promise<unknown> {
     return this.post(`/campaigns/${encodeURIComponent(id)}/approve`, { digest });
   }
-  baselineCheck(id: string): Promise<{
+  baselineCheck(id: string, targets: string[] = []): Promise<{
     parameters: number;
     maxParameters: number;
     withinLimit: boolean;
     ready: boolean;
     qualifiedTargets: string[];
     failedTargets: string[];
+    targets?: Record<string, { parameters: number | null; problem?: { message: string } }>;
+    preparationProblem?: { message: string };
   }> {
-    return this.post(`/campaigns/${encodeURIComponent(id)}/baseline-check`);
+    return this.post(`/campaigns/${encodeURIComponent(id)}/baseline-check`, { targets });
   }
   action(
     id: string,
@@ -205,6 +212,13 @@ export class AutoLlmClient {
             .pipe(takeUntilDestroyed(this.destroy)),
         )
       : this.post(`${path}/${action}`);
+  }
+  observation(id: string): Promise<{
+    trials: { number: number; progress: AutoLlmProgress }[];
+    errors: Record<number, string>;
+    recovery: AutoLlmRecovery;
+  }> {
+    return this.get(`/campaigns/${encodeURIComponent(id)}/observation`);
   }
   progress(id: string, trial: number): Promise<AutoLlmProgress> {
     return this.get(`/campaigns/${encodeURIComponent(id)}/trials/${trial}/progress`);

@@ -448,53 +448,9 @@
                     ) {
                       <fieldset class="server-definition">
                         <legend>Server {{ i + 1 }}</legend>
-                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                          ><mat-label>ID</mat-label
-                          ><input
-                            matInput
-                            [value]="server.id"
-                            (change)="update('execution.ssh.servers.' + i + '.id', $event)"
-                        /></mat-form-field>
-                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                          ><mat-label>SSH host or alias</mat-label
-                          ><input
-                            matInput
-                            [value]="server.host"
-                            (change)="update('execution.ssh.servers.' + i + '.host', $event)"
-                        /></mat-form-field>
-                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                          ><mat-label>Remote workspace</mat-label
-                          ><input
-                            matInput
-                            [value]="server.workspace"
-                            (change)="update('execution.ssh.servers.' + i + '.workspace', $event)"
-                        /></mat-form-field>
-                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                          ><mat-label>Java executable</mat-label
-                          ><input
-                            matInput
-                            [value]="server.javaExecutable"
-                            (change)="
-                              update('execution.ssh.servers.' + i + '.javaExecutable', $event)
-                            "
-                        /></mat-form-field>
-                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                          ><mat-label>Workers override (blank inherits)</mat-label
-                          ><input
-                            matInput
-                            type="number"
-                            [value]="server.workers ?? ''"
-                            (change)="
-                              update('execution.ssh.servers.' + i + '.workers', $event, true)
-                            "
-                        /></mat-form-field>
-                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                          ><mat-label>Heap override (blank inherits)</mat-label
-                          ><input
-                            matInput
-                            [value]="server.heap ?? ''"
-                            (change)="update('execution.ssh.servers.' + i + '.heap', $event)"
-                        /></mat-form-field>
+                        <app-autollm-server-editor [initial]="server" (save)="updateServer(i, $event)" />
+                        <label><input type="checkbox" [checked]="!skippedTargets().has(server.id)"
+                          (change)="toggleQualification(server.id)" /> Qualify this server</label>
                         <button mat-button (click)="removeServer(i)">
                           Remove from configuration
                         </button>
@@ -530,6 +486,16 @@
                   <details>
                     <summary>Preparation and concurrency</summary>
                     <div class="fields">
+                      <label><input type="checkbox" [checked]="!!config.preparation.deadlineProbe"
+                        (change)="toggleDeadlineProbe($any($event.target).checked)" /> Probe a training instance with a deadline</label>
+                      @if (config.preparation.deadlineProbe; as probe) {
+                        <mat-form-field appearance="outline"><mat-label>Training instance number (from 1)</mat-label>
+                          <input matInput type="number" min="1" [value]="probe.trainingIndex" (change)="update('preparation.deadlineProbe.trainingIndex', $event, true)" />
+                        </mat-form-field>
+                        <mat-form-field appearance="outline"><mat-label>Solver deadline (ms)</mat-label>
+                          <input matInput type="number" min="1" [value]="probe.timeLimitMillis" (change)="update('preparation.deadlineProbe.timeLimitMillis', $event, true)" />
+                        </mat-form-field>
+                      }
                       <mat-form-field appearance="outline" subscriptSizing="dynamic"
                         ><mat-label>Local preparation builds</mat-label
                         ><input
@@ -644,16 +610,21 @@
                     >
                       Save edited configuration
                     </button>
+                    <button mat-button [disabled]="store.busy() || (config.execution.target === 'SSH' && qualificationTargets().length === 0)"
+                      (click)="store.retryQualification(config.execution.target === 'SSH' ? qualificationTargets() : [])">
+                      Retry qualification
+                    </button>
                   } @else {
                     <button
                       mat-flat-button
                       [disabled]="
                         !executionChoice() ||
+                        (executionChoice() === 'SSH' && qualificationTargets().length === 0) ||
                         !!store.active() ||
                         !!store.activeScreening() ||
                         store.busy()
                       "
-                      (click)="store.prepareCampaign()"
+                      (click)="prepareSelected()"
                     >
                       Prepare campaign for review
                     </button>
@@ -1013,7 +984,7 @@
             (click)="store.approveAndStart()"
           >
             {{
-              store.active() === campaign?.id
+              campaign && campaign.status !== 'DRAFT'
                 ? 'Approve campaign amendment'
                 : 'Approve this campaign and launch'
             }}

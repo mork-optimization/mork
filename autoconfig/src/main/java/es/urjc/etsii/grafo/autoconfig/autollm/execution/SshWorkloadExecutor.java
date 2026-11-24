@@ -22,16 +22,27 @@ public final class SshWorkloadExecutor implements AutoLlmWorkloadExecutor {
     public SshWorkloadExecutor(AutoLlmConfig config, Path root, SshTransport transport, Consumer<Map<String,Object>> observer) {
         this.config = config; this.root = root; this.transport = transport; this.observer = observer;
     }
+    /** Called only after the worker confirmed this job ID is absent and before any submit. */
+    private static void cancelBeforeSubmission(BooleanSupplier cancelled, Path output, Job job) {
+        if (cancelled.getAsBoolean()) {
+            if (!Files.exists(output.resolve("not-submitted.json")))
+                throw new ExecutionTargetException("SSH submission is uncertain. Reconcile the saved job identity before reuse");
+            AutoLlmFileUtil.write(output.resolve("collection-discarded.json"), Map.of("jobId", job.id(), "reason", "Cancelled before submission"));
+            throw new CancellationException("Cancelled before submitting the SSH job");
+        }
+    }
     @Override public AutoLlmProcessRunner.Result run(Workload work, BooleanSupplier cancelled) {
+        Path descriptor = work.output().resolve("remote-job.json");
+        if (cancelled.getAsBoolean() && !Files.exists(descriptor)) throw new CancellationException("Cancelled before creating an SSH job");
         if (!Files.isRegularFile(root.resolve("execution-owner.json")) || ExecutionOwner.read(root).workspaceId() == null) ExecutionOwner.prepare(config, root);
         String remote = WorkloadPathUtil.remoteRoot(config, root);
-        Path descriptor = work.output().resolve("remote-job.json");
         Path campaign = CampaignAssetStore.campaign(root);
         Job job;
         try {
             Files.createDirectories(work.output());
             if (Files.exists(descriptor)) job = AutoLlmFileUtil.read(descriptor, Job.class);
             else {
+                if (cancelled.getAsBoolean()) throw new CancellationException("Cancelled before creating an SSH job");
                 String name = root.relativize(work.output()).toString().replace('\\', '/');
                 String key = AutoLlmFileUtil.hash(new ByteArrayInputStream(name.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
                 Path generationFile = root.resolve(".transfer/generation-" + key + ".json");
@@ -59,6 +70,7 @@ public final class SshWorkloadExecutor implements AutoLlmWorkloadExecutor {
                 job = new Job(VERSION, id, remote, AutoLlmFileUtil.hash(archive), layers, command, root.relativize(work.cwd()).toString().replace('\\', '/'), name, work.collect(), reset,
                         config.execution().ssh().onlyServer().environment(), Files.exists(root.resolve("execution-target.json")) ? AutoLlmFileUtil.read(root.resolve("execution-target.json"), Host.class).identity() : Map.of(),
                         work.timeoutMillis(), work.plannedMillis(), work.graceMillis(), work.watchEvaluations(), work.startupMillis(), campaign != null, ExecutionOwner.read(root));
+                AutoLlmFileUtil.write(work.output().resolve("not-submitted.json"), Map.of("jobId", job.id()));
                 AutoLlmFileUtil.write(descriptor, job); // durable identity before any uncertain remote submission
             }
             if (!remote.equals(job.root())) throw new ExecutionTargetException("Remote workspace changed; reconcile the original job before configuring another target");
@@ -100,15 +112,24 @@ public final class SshWorkloadExecutor implements AutoLlmWorkloadExecutor {
                     State state = AutoLlmFileUtil.JSON.readValue(transport.call("status", remote, job.id(), Map.of()), State.class);
                     if (state.status() == JobStatus.NOT_FOUND) {
                         if (lastSynchronizedAt != null) throw new ExecutionTargetException("Previously observed remote job disappeared; inspect its identity before any replacement");
+                        cancelBeforeSubmission(cancelled, work.output(), job);
                         if (job.managedStorage()) transport.call("retain-layers", remote, job.id(), job.layers());
                         for (String layer : job.layers()) {
+                            cancelBeforeSubmission(cancelled, work.output(), job);
                             String hash = Path.of(layer).getFileName().toString().replace(".zip", "");
                             var cached = AutoLlmFileUtil.JSON.readTree(transport.call("has", remote, layer, Map.of()));
-                            if (!hash.equals(cached.path("sha256").asString())) transport.upload(remote, layer, (job.managedStorage() ? Objects.requireNonNull(campaign).resolve(".store/layers") : root.resolve(".transfer/layers")).resolve(hash + ".zip"));
+                            if (!hash.equals(cached.path("sha256").asString())) {
+                                cancelBeforeSubmission(cancelled, work.output(), job);
+                                Path layers = job.managedStorage() ? Objects.requireNonNull(campaign).resolve(".store/layers") : root.resolve(".transfer/layers");
+                                transport.upload(remote, layer, layers.resolve(hash + ".zip"));
+                            }
                         }
                         Path archive = root.resolve(".transfer/" + job.id() + ".zip");
                         if (!job.inputSha256().equals(AutoLlmFileUtil.hash(archive))) throw new IllegalStateException("Saved workload payload changed");
+                        cancelBeforeSubmission(cancelled, work.output(), job);
                         transport.upload(remote, ".jobs/" + job.id() + "/input.zip", archive);
+                        cancelBeforeSubmission(cancelled, work.output(), job);
+                        Files.deleteIfExists(work.output().resolve("not-submitted.json"));
                         state = AutoLlmFileUtil.JSON.readValue(transport.call("submit", remote, job.id(), job), State.class);
                         verified = true;
                     } else if (!verified || state.status() == JobStatus.SUBMITTED) {

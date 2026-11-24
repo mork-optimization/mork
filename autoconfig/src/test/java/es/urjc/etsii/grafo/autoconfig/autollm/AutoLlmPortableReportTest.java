@@ -13,6 +13,22 @@ class AutoLlmPortableReportTest {
     private AutoLlmPortableReport.Snapshot report(AutoLlmCampaign c) {
         return AutoLlmPortableReport.build(c, root, new AutoLlmPortableReport.Selection("cost", FMode.MINIMIZE), Instant.parse("2026-11-01T01:00:00Z"));
     }
+    @Test void apiAndHtmlExcludeTheSameMalformedJournalAndSubstitutedInstance() throws Exception {
+        var c = AutoLlmReportFixture.campaign(root);
+        var trial = c.trials.getFirst();
+        Path file = root.resolve(trial.latestDirectory(AutoLlmCampaign.Stage.COMPARISON) + "/execution/events.jsonl");
+        String complete = Files.readString(file);
+        var store = org.mockito.Mockito.mock(AutoLlmCampaignStore.class);
+        org.mockito.Mockito.when(store.load(c.id)).thenReturn(c);
+        org.mockito.Mockito.when(store.directory(c.id)).thenReturn(root);
+        var api = new AutoLlmController(null, store, null, null);
+        for (String journal : List.of(complete + "{broken\n", complete.replace("/gone/a", "/gone/z"))) {
+            Files.writeString(file, journal);
+            var result = (Map<?,?>) api.compare(c.id, "cost", FMode.MINIMIZE, AutoLlmComparisonReport.Ranking.NONE, Set.of(trial.number));
+            assertTrue(((List<?>) result.get("trials")).isEmpty());
+            assertEquals(report(c).trials().getFirst().exclusion(), ((Map<?,?>) result.get("excluded")).get(trial.number));
+        }
+    }
     @Test void reportsActualOverlapAndHistoricalProvenanceWithoutReadingDatasetPayloads() {
         var c = AutoLlmReportFixture.campaign(root);
         AutoLlmFileUtil.write(root.resolve("data/training-manifest.json"), Map.of("/gone/a", Map.of("path", "/gone/a"), "/gone/c", Map.of("path", "/gone/c")));
@@ -74,7 +90,7 @@ class AutoLlmPortableReportTest {
         var c = AutoLlmReportFixture.campaign(root); var t = c.trials.getFirst(); Path generation = root.resolve(t.attempts.getFirst().directory);
         Files.delete(generation.resolve("usage.json"));
         AutoLlmFileUtil.write(generation.resolve("manifest.json"),Map.of("components",List.of("GreedyNew: a recorded regret constructor")));
-        GenerationEvidence.report(c,root);
+        GenerationEvidence.summarize(c, root, true);
         var r=report(c); assertEquals("PARTIAL",c.generationUsage.status());
         assertEquals("GreedyNew: a recorded regret constructor",r.trials().getFirst().components().getFirst().description());
         AutoLlmFileUtil.write(generation.resolve("manifest.json"),Map.of("components",List.of("Unrelated notes")));

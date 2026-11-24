@@ -48,7 +48,7 @@ public final class AutoLlmNormalization {
                 path(cwd, c.workspace()), c.trials(), c.seed(), c.maxParameters(), path(repo, c.sotaFile()), path(repo, c.initialConfigurationsFile()),
                 path(repo, c.trainingPath()), path(repo, c.comparisonPath()),
                 new AutoLlmConfig.Generation(x.agent(), x.executable(), path(repo, x.promptFile()), x.prompt(), x.model(), x.reasoningEffort(), x.maxConcurrentSessions()),
-                new AutoLlmConfig.Preparation(p.probeDurationMillis(), p.pilotDurationMillis(), p.maxRepairs(), p.localBuilds(), p.readyQueueSize(), p.localWorkers(), heap(p.localHeap())),
+                new AutoLlmConfig.Preparation(p.probeDurationMillis(), p.pilotDurationMillis(), p.maxRepairs(), p.localBuilds(), p.readyQueueSize(), p.localWorkers(), heap(p.localHeap()), p.deadlineProbe()),
                 c.tuning(), c.comparison(), new AutoLlmConfig.Execution(e.workers(), e.watchdogGraceMillis(), e.generationTimeoutMillis(), e.buildTimeoutMillis(), e.startupTimeoutMillis(),
                 e.searchSpaceTimeoutMillis(), e.phaseTimeoutMillis(), e.stageTimeoutMillis(), heap(e.heap()), e.target(), ssh));
     }

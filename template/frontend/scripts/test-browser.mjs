@@ -231,7 +231,7 @@ const comparisonConfig = {
   initialConfigurationsFile: null,
   trainingPath: '/train.index',
   comparisonPath: '/test.index',
-  codex: { executable: 'codex', model: 'fixture-model', maxConcurrentSessions: 1 },
+  generation: { agent: 'CODEX', executable: 'codex', model: 'fixture-model', maxConcurrentSessions: 1 },
   preparation: { probeDurationMillis: 1000, pilotDurationMillis: 1000, maxRepairs: 1 },
   tuning: {
     evaluations: 10000,
@@ -369,10 +369,15 @@ if (!process.env.MORK_MONITOR_URL) {
       } else if (path === 'datasets') body = [datasetEntry];
       else if (path === `datasets/${datasetEntry.id}`) body = datasetEntry;
       else if (path === 'defaults') body = comparisonConfig;
-      else if (path === 'campaigns')
+      else if (path === 'campaign-picker')
         body = {
           active: comparisonCampaign.status === 'DRAFT' ? '' : comparisonCampaign.id,
-          campaigns: [compactCampaign()],
+          campaigns: [{
+            id: comparisonCampaign.id,
+            createdAt: comparisonCampaign.createdAt,
+            status: comparisonCampaign.status,
+          }],
+          selected: compactCampaign(),
         };
       else if (path === 'objectives') body = { Cost: 'MINIMIZE', Quality: 'MAXIMIZE' };
       else if (path === 'campaigns/comparison-fixture') body = comparisonCampaign;
@@ -393,6 +398,7 @@ if (!process.env.MORK_MONITOR_URL) {
           digest: 'reviewed-campaign',
           configuration: comparisonConfig,
           generation: {
+            agent: 'CODEX',
             model: 'fixture-model',
             reasoningEffort: null,
             ready: true,
@@ -415,13 +421,13 @@ if (!process.env.MORK_MONITOR_URL) {
         comparisonCampaign.status = 'RUNNING';
         body = { id: comparisonCampaign.id, status: 'RUNNING', operation: 'start', accepted: true };
       } else if (path === 'screenings') body = { active: '', jobs: [] };
-      else if (path.endsWith('/recovery')) {
+      else if (path.endsWith('/recovery') || path.endsWith('/observation')) {
         const action = (allowed) => ({
           allowed,
           reason: allowed ? null : 'Work is already active',
           effect: 'Preserve saved evidence and checkpoints',
         });
-        body = {
+        const recovery = {
           resumeCampaign: action(false),
           targets: {},
           trials: Object.fromEntries(
@@ -433,6 +439,14 @@ if (!process.env.MORK_MONITOR_URL) {
               },
             ]),
           ),
+        };
+        body = path.endsWith('/recovery') ? recovery : {
+          recovery,
+          errors: {},
+          trials: comparisonCampaign.trials.map(({ number, status }) => ({
+            number,
+            progress: { status, infrastructureRetries: 0, repairTurns: 0 },
+          })),
         };
       } else if (request.method === 'POST' && /\/trials\/2\/(fail|resume)$/.test(path)) {
         let payload = '';

@@ -75,7 +75,7 @@ class AutoLlmProbeInstanceTest {
         Path baseline = temp.resolve("baseline.json");
         AutoLlmFileUtil.write(baseline, List.of());
         Path config = temp.resolve("config.json");
-        AutoLlmFileUtil.write(config, AutoLlmConfig.defaults());
+        AutoLlmFileUtil.write(config, explicit ? Map.of("preparation", Map.of("deadlineProbe", Map.of("trainingIndex", 1, "timeLimitMillis", 50))) : AutoLlmConfig.defaults());
         var environment = new MockEnvironment()
                 .withProperty("autollm.child.config-file", config.toString())
                 .withProperty("autollm.child.baseline-components-file", baseline.toString())
@@ -86,6 +86,7 @@ class AutoLlmProbeInstanceTest {
             assertEquals(fast.toString(), requests.getFirst().getInstance());
             return List.of(new ExecuteResponse(1.0, 0.01));
         });
+        when(evaluator.preflightBatch(anyList(), eq(50L))).thenReturn(List.of(new ExecuteResponse(1.0, 0.01)));
         var orchestrator = new AutoLlmCheckOrchestrator<>(environment, space, mock(AutomaticAlgorithmBuilder.class),
                 instances, evaluator, mock(AutoconfigRunState.class), solver, new BlockConfig(), irace,
                 Optional.of(mock(TimeLimitCalculator.class)), Optional.of(mock(SolutionValidator.class)), mock(ExecutionLifecycleCoordinator.class));
@@ -97,6 +98,13 @@ class AutoLlmProbeInstanceTest {
                     TestSolution::getScore, TestMove::getScoreChange));
             orchestrator.run("--autollm-probe");
             verify(evaluator).preflightBatch(anyList());
+            if (explicit) {
+                verify(evaluator).preflightBatch(anyList(), eq(50L));
+                var check = AutoLlmFileUtil.read(temp.resolve("execution/check.json"), AutoLlmCheckOrchestrator.Check.class);
+                var receipt = AutoLlmFileUtil.read(temp.resolve("execution/deadline-instance.json"), Map.class);
+                assertEquals(check.training().getFirst(), receipt.get("instance"));
+                assertEquals(50, receipt.get("timeLimitMillis"));
+            }
             assertEquals(Map.of("instance", fast.toString()),
                     AutoLlmFileUtil.read(temp.resolve("execution/probe-instance.json"), Map.class));
             if (explicit) verifyNoInteractions(importer);

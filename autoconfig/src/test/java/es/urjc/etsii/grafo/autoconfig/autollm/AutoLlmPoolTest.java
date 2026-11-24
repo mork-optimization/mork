@@ -19,6 +19,7 @@ class AutoLlmPoolTest {
     @FunctionalInterface interface Execution { void run(AutoLlmExecutionContext model, BooleanSupplier stop) throws Exception; }
     private final Map<String, Execution> executions = new ConcurrentHashMap<>();
     private final Map<String, String> endpoints = new ConcurrentHashMap<>();
+    private final Map<String, Map<String,String>> searchSpaces = new ConcurrentHashMap<>();
     private Execution reconciliation = (model, stop) -> {};
     private Execution collection = (model, stop) -> {};
     private Execution preparation = (model, stop) -> {
@@ -68,7 +69,7 @@ class AutoLlmPoolTest {
                     AutoLlmFileUtil.write(root.resolve("control/comparison-time-limits.json"), Map.of(input.toString(), 100L));
                     Path jar = root.resolve("baseline/source").resolve(config.project().artifact()); Files.createDirectories(jar.getParent()); Files.writeString(jar, "fixture");
                     AutoLlmFileUtil.write(root.resolve("baseline/dependencies.json"), Map.of());
-                    AutoLlmFileUtil.write(root.resolve("baseline-preflight/check/execution/search-space.json"), Map.of());
+                    AutoLlmFileUtil.write(root.resolve("baseline-preflight/check/execution/search-space.json"), searchSpaces.getOrDefault(id, Map.of()));
                     AutoLlmFileUtil.write(root.resolve("baseline-preflight/check/execution/check.json"), Map.of("parameters", 1)); return null;
                 }).when(runner).prepare(anyBoolean());
                 doAnswer(_ -> {
@@ -364,13 +365,37 @@ class AutoLlmPoolTest {
             assertEquals("SUCCEEDED", store.load(campaign.id).status.name());
         } finally { service.close(); }
     }
+    @Test void approvingStoppedAmendmentPersistsSeedsWithoutDispatching() throws Exception {
+        setup(1, "a");
+        try {
+            var stopped = store.load(campaign.id);
+            stopped.status = AutoLlmCampaign.CampaignStatus.INTERRUPTED;
+            stopped.proposedTrials = 3;
+            store.save(stopped);
+            var review = service.proposal(stopped.id);
+            service.approve(stopped.id, review.digest());
+            var approved = store.load(stopped.id);
+            assertNull(service.active());
+            assertEquals(stopped.status, approved.status);
+            assertNull(approved.proposedTrials);
+            assertEquals(3, approved.trials.size());
+            assertEquals(review.digest(), service.proposal(stopped.id).digest());
+        } finally { service.close(); }
+    }
     @Test void qualificationFailureIsSeparateFromParameterLimitsAndSubsetMustBeExplicit() throws Exception {
         setup(1, "a", "b"); endpoints.put("a", "same"); endpoints.put("b", "same");
-        for (var t : campaign.targets.values()) t.baselineReady = false; store.save(campaign);
+        for (var t : campaign.targets.values()) {
+            t.baselineReady = false;
+            Files.delete(store.directory(campaign.id).resolve(t.directory).resolve("baseline-preflight/check/execution/check.json"));
+        }
+        store.save(campaign);
         try {
-            var result = service.baselineCheck(campaign.id);
+            var result = service.baselineCheck(campaign.id, Set.of());
             assertFalse(result.ready()); assertEquals(1, result.failedTargets().size());
             assertEquals(1, result.qualifiedTargets().size());
+            var failure = result.targets().get(result.failedTargets().getFirst());
+            assertNull(failure.parameters());
+            assertTrue(failure.problem().message().contains("Duplicate resolved SSH endpoint"));
             assertThrows(IllegalStateException.class, () -> service.start(campaign.id, false, Set.of()));
             assertNull(service.active());
             String healthy = result.qualifiedTargets().getFirst();
@@ -379,6 +404,26 @@ class AutoLlmPoolTest {
             var saved = store.load(campaign.id);
             assertEquals(healthy, saved.trials.getFirst().targetId);
             assertTrue(saved.targets.get(result.failedTargets().getFirst()).draining);
+        } finally { service.close(); }
+    }
+    @Test void qualificationChecksOnlySelectedUnreadyWorkersAgainstTheController() throws Exception {
+        setup(1, "a", "b");
+        campaign.localPreparation.baselineReady = false;
+        for (var target : campaign.targets.values()) target.baselineReady = false;
+        store.save(campaign);
+        try {
+            var subset = service.baselineCheck(campaign.id, Set.of("a"));
+            assertTrue(subset.ready());
+            assertEquals(Set.of("a"), subset.targets().keySet());
+            assertFalse(store.load(campaign.id).targets.get("b").baselineReady);
+            searchSpaces.put("a", Map.of("unexpected", "rebuild"));
+            searchSpaces.put("b", Map.of("different", "search space"));
+            var expanded = service.baselineCheck(campaign.id, Set.of("a", "b"));
+            assertEquals(List.of("a"), expanded.qualifiedTargets());
+            assertEquals(List.of("b"), expanded.failedTargets());
+            assertTrue(expanded.targets().get("b").problem().message().contains("differ from the qualified pool"));
+            searchSpaces.remove("b");
+            assertTrue(service.baselineCheck(campaign.id, Set.of("b")).ready());
         } finally { service.close(); }
     }
     @Test void nestedTargetRootsKeepTheServerWorkspaceLeaseAndIsolateTrialPaths() throws Exception {
