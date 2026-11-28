@@ -576,6 +576,18 @@ public final class AutoLlmTrialRunner {
                 "--solver.autorestart=true", "--solver.seed=" + seed, "--solver.experiments-per-parameter=0", "--solver.minimum-number-of-experiments=" + c.config.tuning().evaluations(),
                 "--solver.ignore-initial-millis=" + c.config.tuning().ignoreInitialMillis(), "--solver.interval-duration-millis=" + c.config.tuning().intervalDurationMillis(), "--solver.log-scale-area=" + c.config.tuning().logScaleArea(),
                 "--solver.parallel-executor=" + (workers > 1), "--solver.n-workers=" + workers, "--solver.progress-bar=false", "--solver.metrics=true", "--serializers.xlsx.enabled=true", "--serializers.xlsx.frequency=EXPERIMENT_END"));
+        if (t != null && pilotMillis == 0 && (mode.equals("--autoconfig") || mode.equals("--default"))) {
+            if (mode.equals("--default")) {
+                args.add(2, "-Dmork.execution.recover-comparison=true");
+            } else {
+                String heap = AutoLlmNormalization.heap(c.config.execution().heap());
+                long totalKiB = Long.parseLong(heap.substring(0, heap.length() - 1));
+                long coordinatorKiB = Math.min(totalKiB / 2, Math.clamp(totalKiB / 4, 128 * 1024L, 512 * 1024L));
+                args.set(2, "-Xmx" + coordinatorKiB + "k");
+                args.add(2, "-Dmork.irace.worker.heap=" + (totalKiB - coordinatorKiB) + "k");
+                args.add(2, "-Dmork.irace.worker.startup=" + c.config.execution().startupTimeoutMillis());
+            }
+        }
         if (t != null) args.addAll(3, List.of("-Dmork.execution.assignment=" + t.activeAssignmentId, "-Dmork.execution.target=" + t.targetId, "-Dmork.execution.pool-revision=" + t.targetRevision, "-Dmork.execution.campaign=" + c.id, "-Dmork.execution.trial=" + t.number, "-Dmork.execution.tuning-seed=" + t.tuningSeed, "-Dmork.execution.artifact-sha256=" + artifactHash));
         if (t != null) { args.add("--autollm.child.baseline-components-file=" + executionRoot.resolve("baseline/components.json")); if (t.blacklist != null && !t.blacklist.isBlank()) args.add("--blacklist=" + t.blacklist); }
         boolean newFilter = t != null && t.blacklist != null && !t.blacklist.isBlank();

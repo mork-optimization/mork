@@ -22,6 +22,30 @@ public class AutoLlmProcessRunner {
     public Result run(List<String> command, Path cwd, Path output, long timeoutMillis, long plannedMillis,
                       long graceMillis, BooleanSupplier cancelled, boolean watchEvaluations, long startupMillis,
                       Map<String,String> environment, Set<String> removeEnvironment, Runnable observe) {
+        boolean recover = watchEvaluations && command.contains("-Dmork.execution.recover-comparison=true");
+        var recovery = recover ? new ComparisonRecovery(output) : null;
+        long start = System.nanoTime();
+        while (true) {
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            if (elapsed >= timeoutMillis) throw new IllegalStateException("Stage exceeded its hard timeout");
+            try {
+                var result = runOnce(command, cwd, output, timeoutMillis - elapsed, plannedMillis, graceMillis,
+                        cancelled, watchEvaluations, startupMillis, environment, removeEnvironment, observe, recovery);
+                if (recovery != null) recovery.finish();
+                return new Result(result.exitCode(), result.plannedDeadline(), elapsed + result.elapsedMillis());
+            } catch (ComparisonRecovery.ReplaceSolver e) {
+                if (recovery == null) throw e;
+                if (cancelled.getAsBoolean() || AutoLlmCleanup.requested(output)) throw new CancellationException("Campaign cancelled");
+                try { recovery.checkpoint(cwd, e.getMessage()); }
+                catch (IOException failure) { throw new UncheckedIOException(failure); }
+            }
+        }
+    }
+
+    private Result runOnce(List<String> command, Path cwd, Path output, long timeoutMillis, long plannedMillis,
+                           long graceMillis, BooleanSupplier cancelled, boolean watchEvaluations, long startupMillis,
+                           Map<String,String> environment, Set<String> removeEnvironment, Runnable observe,
+                           ComparisonRecovery recovery) {
         try {
             Files.createDirectories(output);
             requireTerminated(output);
@@ -63,7 +87,8 @@ public class AutoLlmProcessRunner {
                     if (cancelled.getAsBoolean() || AutoLlmCleanup.requested(output) || Thread.currentThread().isInterrupted()) throw new CancellationException("Campaign cancelled");
                     long now = System.currentTimeMillis();
                     if (now - begin > timeoutMillis) throw new IllegalStateException("Stage exceeded its hard timeout");
-                    if (watchEvaluations) checkDeadlines(output.resolve("execution/active.json"), now, graceMillis);
+                    if (recovery != null) recovery.observe(now, graceMillis);
+                    else if (watchEvaluations) checkDeadlines(output.resolve("execution/active.json"), now, graceMillis);
                     Path ready = output.resolve("execution/readiness.json");
                     if (startupMillis > 0 && !Files.exists(ready) && now - begin > startupMillis) throw AutoLlmFailureUtil.error(
                             AutoLlmFailureUtil.Category.INFRASTRUCTURE, "STARTUP_TIMEOUT", "Child did not become ready before startup timeout", output);
@@ -80,12 +105,19 @@ public class AutoLlmProcessRunner {
                     }
                 }
                 observe.run();
+                if (recovery != null && !Files.exists(output.resolve("execution/terminal.json")))
+                    throw new ComparisonRecovery.ReplaceSolver("Comparison solver exited without a terminal record (exit " + process.exitValue() + ")");
                 AutoLlmFileUtil.unfinished(output, "FAILED", "Child exited with unfinished evaluations");
                 if (process.exitValue() != 0) BuildDiagnostics.capture(cwd, output);
                 return new Result(process.exitValue(), planned, System.currentTimeMillis() - begin);
             } catch (RuntimeException | InterruptedException failure) {
-                try { AutoLlmFileUtil.unfinished(output, failure instanceof CancellationException || failure instanceof InterruptedException ? "INTERRUPTED" : "FAILED", failure.toString()); }
-                catch (RuntimeException recordingFailure) { failure.addSuppressed(recordingFailure); }
+                if (!(failure instanceof ComparisonRecovery.ReplaceSolver)) {
+                    try {
+                        stopTree(process.toHandle(), children.values());
+                        boolean interrupted = failure instanceof CancellationException || failure instanceof InterruptedException;
+                        AutoLlmFileUtil.unfinished(output, interrupted ? "INTERRUPTED" : "FAILED", failure.toString());
+                    } catch (RuntimeException recordingFailure) { failure.addSuppressed(recordingFailure); }
+                }
                 throw failure;
             } finally {
                 boolean interrupted = Thread.interrupted();
@@ -107,8 +139,10 @@ public class AutoLlmProcessRunner {
     private void checkDeadlines(Path file, long now, long grace) throws IOException {
         if (!Files.exists(file)) return;
         for (var entry : AutoLlmFileUtil.JSON.readTree(Files.readString(file)).properties()) {
+            String phase = entry.getValue().path("phase").asString();
+            // The irace coordinator supervises the detailed phases inside its replaceable solver.
+            if (phase.equals("IN_SOLVER")) continue;
             if (now > entry.getValue().path("deadline").longValue() + grace) {
-                String phase = entry.getValue().path("phase").asString();
                 throw AutoLlmFailureUtil.error(phase.equals("RUNNING") ? AutoLlmFailureUtil.Category.COMPONENT : AutoLlmFailureUtil.Category.UNKNOWN,
                         "EVALUATION_TIMEOUT", "Hung evaluation " + entry.getKey() + " in phase " + phase, file);
             }
@@ -185,7 +219,7 @@ public class AutoLlmProcessRunner {
     private void stop(ProcessHandle process) {
         stopTree(process, List.of());
     }
-    private void stopTree(ProcessHandle process, Collection<ProcessHandle> known) {
+    public void stopTree(ProcessHandle process, Collection<ProcessHandle> known) {
         boolean interrupted = Thread.interrupted();
         var tree = new LinkedHashMap<Long,ProcessHandle>();
         for (var child : known) tree.put(child.pid(), child);

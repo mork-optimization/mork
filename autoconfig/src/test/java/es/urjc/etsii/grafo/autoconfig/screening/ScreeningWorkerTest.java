@@ -44,7 +44,7 @@ class ScreeningWorkerTest {
             inputs.add(new Input(path.toString(), AutoLlmFileUtil.inputHash(path.toString())));
         }
         var config = new InstanceScreeningConfig(sota.toString(), output.toString(), null, null, null,
-                2, null, null, null, null, null);
+                2, null, null, null, null, null, 100L);
         var manifest = new Manifest(2, "fingerprint", config, 1234, "Xoroshiro128PlusPlus", .15,
                 "Cost", FMode.MINIMIZE, Map.of(), inputs, AutoLlmFileUtil.hash(sota), "jar", List.of(), "QUALIFIED_SERVER_POOL");
         job = new Job(manifest, output.toString());
@@ -57,7 +57,9 @@ class ScreeningWorkerTest {
             Input input = call.getArgument(1);
             long seed = call.getArgument(4), millis = call.getArgument(5);
             measurements.add(new Measurement(input.path(), seed, millis));
-            return result(input, seed);
+            Run run = result(input, seed);
+            return new Run(run.fingerprint(), run.instance(), seed, true, run.objective(),
+                    millis * 1_000_000, run.curve(), null);
         }).when(worker).measure(any(Manifest.class), any(Input.class), any(TestInstance.class), eq("{}"), anyLong(), anyLong());
     }
 
@@ -70,7 +72,7 @@ class ScreeningWorkerTest {
     private void useThirtyConfirmations() {
         var previous = job.manifest();
         var settings = new InstanceScreeningConfig(previous.settings().sotaFile(), output.toString(), null, null, null,
-                30, null, null, null, null, null);
+                30, null, null, null, null, null, 100L);
         job = new Job(new Manifest(previous.version(), previous.fingerprint(), settings, previous.seed(), previous.randomType(),
                 previous.trainingFraction(), previous.objective(), previous.mode(), previous.host(), previous.inputs(),
                 previous.sotaSha256(), previous.artifactSha256(), previous.runArguments(), previous.reusePolicy()), output.toString());
@@ -101,7 +103,7 @@ class ScreeningWorkerTest {
         var progress = AutoLlmFileUtil.JSON.readTree(Files.readString(output.resolve("screening-progress.json")));
         assertEquals(32, progress.path("confirmationsCompleted").asInt());
         assertEquals(32, progress.path("confirmationsTotal").asInt());
-        for (Measurement measurement : measurements) assertEquals(1_000, measurement.millis());
+        for (Measurement measurement : measurements) assertEquals(measurement.seed() > 1234 ? 100 : 1_000, measurement.millis());
     }
 
     @Test void oneMissStillRunsAllConfirmationsAndCanExcludeTheInstance() throws Exception {
@@ -174,7 +176,10 @@ class ScreeningWorkerTest {
         assertEquals(List.of(234L, 233L, 232L, 231L, 230L, 1234L, 1234L, 1235L, 1236L),
                 seeds);
         assertEquals(job.manifest().inputs().getLast().path(), measurements.get(6).input());
-        assertEquals(1_000, measurements.getLast().millis());
+        for (int i = 0; i < measurements.size(); i++) assertEquals(i < 7 ? 1_000 : 100, measurements.get(i).millis());
+        var fast = job.manifest().inputs().getFirst();
+        var runs = ScreeningFileUtil.readConfirmations(output, job.manifest(), fast);
+        assertEquals("TRIVIAL", ScreeningUtil.classify(result(fast, 1234), runs, job.manifest().settings(), FMode.MINIMIZE).classification());
         assertNotNull(ScreeningFileUtil.readRun(output, job.manifest(), job.manifest().inputs().getFirst(), 1236));
         assertNull(ScreeningFileUtil.readRun(output, job.manifest(), job.manifest().inputs().getLast(), 1235));
         var progress = AutoLlmFileUtil.JSON.readTree(Files.readString(output.resolve("screening-progress.json")));

@@ -9,6 +9,7 @@ import es.urjc.etsii.grafo.io.Instance;
 import es.urjc.etsii.grafo.results.ResultStore;
 import es.urjc.etsii.grafo.solution.Solution;
 import es.urjc.etsii.grafo.util.StatisticsUtil;
+import es.urjc.etsii.grafo.util.ExecutionJournalUtil;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.http.HttpStatus;
@@ -82,6 +83,7 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
     }
 
     public synchronized void plan(Experiment<S, I> experiment, List<String> paths, int repetitions, long seed) {
+        var completed = ExecutionJournalUtil.completedComparisonCases();
         for (var path : paths) {
             var entry = new InstanceEntry(UUID.randomUUID().toString(), experiment.name(), path);
             if (instanceIndex.putIfAbsent(new InstanceKey(experiment.name(), path), entry) != null)
@@ -92,12 +94,15 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
                 if (entry.algorithms.putIfAbsent(alg.name, alg) != null)
                     throw new IllegalArgumentException("Duplicate algorithm name " + alg.name);
                 for (int i = 0; i < repetitions; i++) {
+                    if (!completed.isEmpty() && completed.contains(new ExecutionJournalUtil.ComparisonCase(path, alg.name, i, seed + i))) continue;
                     var item = new WorkEntry(UUID.randomUUID(), entry, alg, i, seed + i);
                     work.put(item.id, item);
-                    alg.work.add(item);
+                    alg.work.put(i, item);
                     totals.add(WorkState.PENDING, 1); entry.counter.add(WorkState.PENDING, 1); alg.counter.add(WorkState.PENDING, 1);
                 }
+                alg.finalized = alg.work.isEmpty();
             }
+            entry.finalized = entry.counter.pending == 0;
             entry.revision = ++revision;
         }
     }
@@ -105,7 +110,8 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
     public synchronized UUID workId(String experiment, String path, String algorithm, int iteration) {
         var instance = instanceIndex.get(new InstanceKey(experiment, path));
         if (instance == null) return UUID.randomUUID(); // Non-normal executor use (e.g. warm-up/custom tests).
-        return instance.algorithms.get(algorithm).work.get(iteration).id;
+        var item = instance.algorithms.get(algorithm).work.get(iteration);
+        return item == null ? null : item.id; // A checkpointed repetition is already settled.
     }
 
     public synchronized void phase(Phase value, String experiment) {
@@ -273,7 +279,7 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
         var completed = new ArrayList<WorkEntry>();
         for (var alg : instance.algorithms.values()) {
             algorithms.add(alg.cached.computeIfAbsent(objective, ignored -> algorithmSummary(instance, alg, objective)));
-            for (var item : alg.work) if (item.state == WorkState.SUCCEEDED || item.state == WorkState.FAILED) completed.add(item);
+            for (var item : alg.work.values()) if (item.state == WorkState.SUCCEEDED || item.state == WorkState.FAILED) completed.add(item);
         }
         int resultCount = completed.size();
         var results = new ArrayList<ResultView>();
@@ -342,7 +348,7 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
         if (instanceId != null && !instanceId.isBlank()) {
             var instance = instances.get(instanceId);
             if (instance == null) return matches;
-            for (var alg : instance.algorithms.values()) source.addAll(alg.work);
+            for (var alg : instance.algorithms.values()) source.addAll(alg.work.values());
         } else source.addAll(work.values());
         String query = search == null ? "" : search.toLowerCase(Locale.ROOT);
         for (var entry : source) {
@@ -438,7 +444,7 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
         InstanceEntry(String id, String experiment, String path) { this.id = id; this.experiment = experiment; this.name = org.apache.commons.io.FilenameUtils.getName(path); }
     }
     private static class AlgorithmEntry {
-        final String name; boolean finalized; final Counter counter = new Counter(); final List<WorkEntry> work = new ArrayList<>();
+        final String name; boolean finalized; final Counter counter = new Counter(); final Map<Integer, WorkEntry> work = new LinkedHashMap<>();
         final Map<String, UUID> best = new HashMap<>(); final Map<String, AlgorithmSummary> cached = new HashMap<>();
         final Map<String, StatisticsUtil.Accumulator> scores = new HashMap<>();
         final StatisticsUtil.Accumulator runtimes = new StatisticsUtil.Accumulator(), bestTimes = new StatisticsUtil.Accumulator();

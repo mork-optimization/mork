@@ -37,7 +37,7 @@ class IraceOrchestratorTest {
     @Test
     @SuppressWarnings("unchecked")
     void followerModeDoesNotPublishTerminalEventsOrRequestShutdown() {
-        Context.Configurator.setObjectives(Objective.ofMinimizing("test", solution -> 0));
+        Context.Configurator.setObjectives(Objective.ofMinimizing("test", _ -> 0));
         var eventPublisher = mock(MorkEventPublisher.class);
         var lifecycle = mock(ExecutionLifecycleCoordinator.class);
         var resultsSerializer = (ResultsSerializerListener<TestSolution, TestInstance>) mock(ResultsSerializerListener.class);
@@ -56,7 +56,7 @@ class IraceOrchestratorTest {
                 lifecycle,
                 resultsSerializer,
                 mock(AutoconfigRunState.class),
-                mock(AutoconfigArtifactService.class)
+                mock(AutoconfigArtifactService.class), mock(IraceTargetEvaluator.class)
         );
 
         orchestrator.run("--follower");

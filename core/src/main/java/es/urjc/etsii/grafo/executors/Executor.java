@@ -192,7 +192,10 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
      * @param recordTiming         false for warm-up executions
      */
     protected WorkUnitResult<S, I> doWork(WorkUnit<S, I> workUnit, long overrideMaxMillis, boolean recordTiming) {
-        if (recordTiming) runState.started(workUnit);
+        if (recordTiming) {
+            ExecutionJournalUtil.awaitComparisonAdmission();
+            runState.started(workUnit);
+        }
         return recordResult(computeResult(workUnit, overrideMaxMillis, recordTiming), recordTiming);
     }
 
@@ -236,7 +239,7 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
             // Do real work
             if (ExecutionJournalUtil.enabled()) ExecutionJournalUtil.phase(workUnit.resultId().toString(), "RUNNING",
                     timeControlEnabled ? Math.max(1, TimeUnit.NANOSECONDS.toMillis(TimeControl.remaining())) : Long.getLong("mork.execution.phase-timeout", 300_000L),
-                    java.util.Map.of("instance", workUnit.instancePath(), "algorithm", algorithm.getName()));
+                    java.util.Map.of("instance", workUnit.instancePath(), "instanceId", instance.getId(), "algorithm", algorithm.getName()));
             startTime = System.nanoTime();
             solution = algorithm.algorithm(instance);
             endTime = System.nanoTime();
@@ -368,12 +371,14 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
             for (var alg : experiment.algorithms()) {
                 var list = new ArrayList<WorkUnit<S, I>>();
                 for (int i = 0; i < repetitions; i++) {
-                    var workUnit = new WorkUnit<>(runState.workId(experiment.name(), instancePath, alg.getName(), i), experiment.name(), instancePath, alg, i);
+                    var id = runState.workId(experiment.name(), instancePath, alg.getName(), i);
+                    if (id == null) continue;
+                    var workUnit = new WorkUnit<>(id, experiment.name(), instancePath, alg, i);
                     list.add(workUnit);
                 }
-                algWorkUnits.put(alg, list);
+                if (!list.isEmpty()) algWorkUnits.put(alg, list);
             }
-            workUnits.put(instancePath, algWorkUnits);
+            if (!algWorkUnits.isEmpty()) workUnits.put(instancePath, algWorkUnits);
         }
         return workUnits;
     }

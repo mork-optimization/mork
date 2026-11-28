@@ -22,7 +22,7 @@ public final class RemoteScreeningService {
         this.processes = processes; this.workloads = new AutoLlmExecutionService(processes); this.observer = observer; this.cancelled = cancelled;
     }
 
-    public void run(AutoLlmConfig config, InstanceScreeningConfig settings, InstanceConfiguration inputs, SolverConfig solver,
+    public void run(AutoLlmConfig config, InstanceScreeningConfig settings, long defaultConfirmationMillis, InstanceConfiguration inputs, SolverConfig solver,
                     boolean approve, String reviewedHash, List<String> runArguments) throws IOException {
         if (config.execution().target() == AutoLlmConfig.Target.SSH) config = config.forServer(config.execution().ssh().screeningServer());
         Path output = Path.of(settings.output()).toAbsolutePath().normalize(); Files.createDirectories(output);
@@ -39,12 +39,15 @@ public final class RemoteScreeningService {
             preparation = AutoLlmFileUtil.read(preparedFile, Preparation.class);
             if (!preparation.config().execution().equals(config.execution())) throw new IllegalStateException("Remote execution settings changed since preparation");
             if (reviewedHash == null || !reviewedHash.equals(AutoLlmFileUtil.hash(root.resolve("proposal/proposal.json")))) throw new IllegalArgumentException("Approval requires the exact reviewed remote proposal hash");
+            verifyConfirmationHorizon(root, preparation.settings());
             ScreeningFileUtil.verifyProposalArtifacts(root.resolve("proposal"), AutoLlmFileUtil.read(root.resolve("proposal/proposal.json"), ScreeningData.Proposal.class));
             if (!AutoLlmFileUtil.hash(preparedFile).equals(AutoLlmFileUtil.hash(root.resolve("proposal/source-metadata.json")))) throw new IllegalStateException("Reviewed source metadata changed");
 
         } else {
-            if (Files.exists(preparedFile)) {
-                preparation = AutoLlmFileUtil.read(preparedFile, Preparation.class);
+            preparation = Files.exists(preparedFile) ? AutoLlmFileUtil.read(preparedFile, Preparation.class) : null;
+            settings = settings.freeze(settings.sotaFile(), settings.output(), settings.python(),
+                    preparation == null ? null : preparation.settings(), defaultConfirmationMillis);
+            if (preparation != null) {
                 if (!preparation.settings().equals(settings) || !preparation.arguments().equals(runArguments) || !preparation.config().equals(config)) throw new IllegalStateException("Screening settings changed; choose a new output directory");
                 if (preparation.seed() != solver.getSeed() || !preparation.randomType().equals(solver.getRandomType().name()) || preparation.trainingFraction() != inputs.getPreliminarPercentage()) throw new IllegalStateException("Screening seeds or selection settings changed; choose a new output directory");
                 if (Files.exists(root.resolve("proposal/approved.json"))) throw new IllegalStateException("Selection is already approved; choose a new output directory to rescreen");
@@ -98,6 +101,7 @@ public final class RemoteScreeningService {
         arguments.addAll(config.project().runArguments());
         if (approve) arguments.add("--instance-screening.review-sha256=" + reviewedHash);
         else {
+            if (settings.confirmationHorizonMillis() != null) arguments.add("--instance-screening.confirmation-horizon-millis=" + settings.confirmationHorizonMillis());
             arguments.addAll(List.of("--instance-screening.sota-file=" + root.resolve("control/sota.json"), "--instances.for-selection=" + root.resolve("control/original.index"),
                     "--instance-screening.threshold-millis=" + settings.thresholdMillis(), "--instance-screening.candidate-multiplier=" + settings.candidateMultiplier(),
                     "--instance-screening.horizon-millis=" + settings.horizonMillis(), "--instance-screening.confirmation-runs=" + settings.confirmationRuns(),
@@ -125,10 +129,19 @@ public final class RemoteScreeningService {
         if (result.exitCode() != 0) throw new IllegalStateException("Remote screening operation failed; inspect " + jobOutput);
         System.out.println("Remote screening evidence: " + root.resolve("proposal"));
         if (!approve) {
+            verifyConfirmationHorizon(root, settings);
             System.out.println(Files.readString(root.resolve("proposal/report.md")));
             System.out.println("Reviewed proposal SHA-256: " + AutoLlmFileUtil.hash(root.resolve("proposal/proposal.json")));
         }
 
+    }
+    private static void verifyConfirmationHorizon(Path root, InstanceScreeningConfig requested) {
+        var manifest = AutoLlmFileUtil.read(root.resolve("proposal/manifest.json"), ScreeningData.Manifest.class);
+        long measured = manifest.settings().recordedConfirmationMillis();
+        if (measured != requested.recordedConfirmationMillis()) {
+            throw new IllegalStateException("The pinned screening executable used " + measured
+                    + " ms confirmations. Select a baseline supporting the requested " + requested.recordedConfirmationMillis() + " ms in a new screening job.");
+        }
     }
     private void command(List<String> command, Path cwd, Path output) {
         var result = processes.run(command, cwd, output, 300000, 0, 1000, cancelled, false, 0);

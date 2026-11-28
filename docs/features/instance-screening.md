@@ -48,12 +48,15 @@ Set campaign training/comparison paths to the proposed or published indexes, or 
 
 ## Criterion
 
-The defaults are a 10 ms fast threshold and up to 30 confirmation runs. Both phases use the same observation window: the candidate margin (`threshold-millis * candidate-multiplier`), rounded up to whole milliseconds, with a minimum of one second. This gives a one-second default window. An explicit `horizon-millis` may select a longer window and must cover the candidate margin and be at least one second. First run SOTA once on every input. Only inputs whose first-pass time to best is at most three times the threshold (30 ms) receive up to 30 additional runs. Retain the others.
+By default, SOTA runs for **1 second on every input**. An input qualifies for confirmation if it first reaches its best objective within 30 ms (three times the 10 ms fast threshold). Each candidate gets up to 30 fresh runs of **100 ms each**. The initial run can still discover a better objective later in its full second.
+
+For other fast thresholds, the default confirmation limit is ten times the threshold, rounded up to whole milliseconds and capped at the initial limit. Set `instance-screening.confirmation-horizon-millis` (API setting `confirmationHorizonMillis`) to override it. The override must cover the fast threshold and fit within the initial limit. 
 
 For each candidate, take the best objective observed across the initial and confirmation runs. Exclude the input only when strictly more than 95% of confirmation runs reach this **same observed best** before 10 ms: at least 29 of 30, excluding the initial run from that count. Equality uses the declared objective's comparison rules. A better result discovered late changes the common target and can prevent exclusion.
 
 After each completed confirmation, recompute the common target and every completed run's fast-hit status. Stop confirming and retain an instance once exclusion is impossible even if every remaining run were a fast hit. With the defaults, two completed misses are enough: at most 28 of 30 could be fast hits. A later, better target cannot restore those misses. Potentially trivial instances still require all 30 valid confirmations. 
-All runs observe the full horizon, including instances that appear fast initially. TTB is the first attainment time in the recorded objective curve, not the last time the solution object was modified. Failures, missing curves and inconsistent timing are retained as inconclusive and shown in the report. This is an empirical rule for the selected SOTA, host and observation window; it does not establish optimality or rule out improvements beyond that window.
+
+Time to best (TTB) is the first time the objective curve reaches the final best value. A constructive can overrun its budget while finishing a feasible solution. If the worker accepts the run, screening uses the actual timestamp, including in timing summaries. For example, a best value first reached at 3 seconds on the initial run retains the instance immediately. On a confirmation it counts as a miss and can set a better common target for all seeds. An overrun that returns a best value already reached at 5 ms keeps its 5 ms TTB. Failed runs, missing curves and inconsistent timestamps still yield an inconclusive decision. The criterion describes the selected SOTA and host over the completed runs. Better solutions may exist.
 
 ## Prepare
 
@@ -88,6 +91,7 @@ One sequential, assertions-disabled worker JVM handles the complete initial pass
 | `instance-screening.threshold-millis` | 10 |
 | `instance-screening.candidate-multiplier` | 3 |
 | `instance-screening.horizon-millis` | `max(1000, ceil(threshold-millis * candidate-multiplier))` |
+| `instance-screening.confirmation-horizon-millis` | `min(horizon-millis, ceil(10 * threshold-millis))` |
 | `instance-screening.confirmation-runs` | 30 |
 | `instance-screening.fast-fraction` | 0.95 |
 | `instance-screening.warmup-repetitions` | 5 |

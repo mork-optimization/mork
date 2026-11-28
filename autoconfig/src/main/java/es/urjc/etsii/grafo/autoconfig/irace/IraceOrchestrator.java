@@ -67,6 +67,7 @@ public class IraceOrchestrator<S extends Solution<S, I>, I extends Instance> ext
     private static final String INITIAL_CONFIGURATIONS_FILE = "autoconfig-initial-configurations.txt";
 
     public static final int DEFAULT_IRACE_EXPERIMENTS = 10_000;
+    private final IraceTargetEvaluator<S,I> evaluator;
     private final SolverConfig solverConfig;
     private final BlockConfig blockConfig;
     private final InstanceConfiguration instanceConfiguration;
@@ -111,8 +112,9 @@ public class IraceOrchestrator<S extends Solution<S, I>, I extends Instance> ext
             ExecutionLifecycleCoordinator lifecycleCoordinator,
             ResultsSerializerListener<S, I> resultsSerializer,
             AutoconfigRunState runState,
-            AutoconfigArtifactService artifactService
+            AutoconfigArtifactService artifactService, IraceTargetEvaluator<S,I> evaluator
     ) {
+        this.evaluator = evaluator;
         this.solverConfig = solverConfig;
         this.blockConfig = blockConfig;
         this.instanceConfiguration = instanceConfiguration;
@@ -154,10 +156,13 @@ public class IraceOrchestrator<S extends Solution<S, I>, I extends Instance> ext
         if (follower) {
             this.runState.prepareWorker(mode, metric);
             this.integrationKey = solverConfig.getIntegrationKey();
+            String directory = System.getProperty(IsolatedIraceWorker.FOLLOWER);
+            if (directory != null) evaluator.serveWorker(Path.of(directory));
             log.info("Mork is running in follower mode, waiting for commands...");
             return;
         }
 
+        if (IsolatedIraceWorker.enabled()) evaluator.configureWorker(args);
         String runId = this.runState.prepareCoordinator(mode, metric);
         ExecutionJournalUtil.write("readiness.json", Map.of("startedAtMillis", System.currentTimeMillis(), "runId", runId,
                 "port", environment.getProperty("local.server.port", Integer.class, 0), "pid", ProcessHandle.current().pid()));
@@ -174,6 +179,7 @@ public class IraceOrchestrator<S extends Solution<S, I>, I extends Instance> ext
             throw e;
         } finally {
             long totalExecutionTime = System.nanoTime() - startTime;
+            evaluator.closeWorker();
             ExecutionJournalUtil.write("tuning-status.json", this.runState.status());
             lifecycleCoordinator.complete(totalExecutionTime, runState.status().failure() == null
                     ? es.urjc.etsii.grafo.events.types.ExecutionEndedEvent.Outcome.SUCCEEDED

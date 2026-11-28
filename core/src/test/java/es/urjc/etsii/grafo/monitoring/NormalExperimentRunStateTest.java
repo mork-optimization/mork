@@ -7,6 +7,9 @@ import es.urjc.etsii.grafo.executors.WorkUnit;
 import es.urjc.etsii.grafo.executors.WorkUnitResult;
 import es.urjc.etsii.grafo.experiment.Experiment;
 import es.urjc.etsii.grafo.results.ResultStore;
+import es.urjc.etsii.grafo.util.ExecutionJournalUtil;
+import org.junit.jupiter.api.io.TempDir;
+import java.nio.file.Path;
 import es.urjc.etsii.grafo.testutil.TestInstance;
 import es.urjc.etsii.grafo.testutil.TestSolution;
 import org.junit.jupiter.api.Test;
@@ -50,6 +53,27 @@ class NormalExperimentRunStateTest {
         var detail = state.instance(run(), instanceId(), "Cost");
         assertEquals(2, detail.results().getFirst().ordinal()); assertEquals(101, detail.results().getFirst().seed());
     }
+    @Test void replacementPlansOnlyOutstandingRepetitions(@TempDir Path temp) {
+        var directory = ExecutionJournalUtil.DIRECTORY_PROPERTY;
+        var recovery = ExecutionJournalUtil.RECOVER_COMPARISON;
+        var oldDir = System.setProperty(directory, temp.toString());
+        var oldRecovery = System.setProperty(recovery, "true");
+        try {
+            ExecutionJournalUtil.write("completed-cases.json", List.of(
+                    new ExecutionJournalUtil.ComparisonCase("instance-0", "algorithm", 0, 100)));
+            prepare(1, 2);
+            assertNull(state.workId("experiment", "instance-0", "algorithm", 0));
+            assertEquals(1, state.status().counts().planned());
+            var remaining = unit("instance-0", 1);
+            state.started(remaining);
+            finish(remaining, true, 5);
+            assertEquals(Outcome.SUCCEEDED, state.finish(Outcome.SUCCEEDED));
+        } finally {
+            if (oldDir == null) System.clearProperty(directory); else System.setProperty(directory, oldDir);
+            if (oldRecovery == null) System.clearProperty(recovery); else System.setProperty(recovery, oldRecovery);
+        }
+    }
+
     @Test void failedResultsCountAsCompletedButDoNotEnterStatistics() {
         prepare(1, 2); var first = unit("instance-0", 0); var failed = unit("instance-0", 1);
         state.started(first); finish(first, true, 5); state.started(failed); finish(failed, false, 0);

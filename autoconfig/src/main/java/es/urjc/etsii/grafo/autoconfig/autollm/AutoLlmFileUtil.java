@@ -100,9 +100,16 @@ public final class AutoLlmFileUtil {
         Map<String,Map<String,Object>> remaining = read(active, new TypeReference<>() {});
         if (remaining.isEmpty()) return;
         var started = new HashMap<String,Map<String,Object>>();
-        for (var event : events(journal)) if ("evaluation-start".equals(event.get("kind"))) started.put((String) event.get("id"), event);
+        var committed = new HashSet<String>();
+        forEachEvent(journal, event -> {
+            String id = (String) event.get("id");
+            if (!remaining.containsKey(id)) return;
+            if ("evaluation-start".equals(event.get("kind"))) started.put(id, event);
+            if ("evaluation-result".equals(event.get("kind"))) committed.add(id);
+        });
         for (var entry : remaining.entrySet()) {
-            var row = new LinkedHashMap<String,Object>(started.getOrDefault(entry.getKey(), entry.getValue()));
+            if (committed.contains(entry.getKey())) continue;
+            var row = new LinkedHashMap<>(started.getOrDefault(entry.getKey(), entry.getValue()));
             row.put("id", entry.getKey()); row.put("kind", "evaluation-result"); row.put("state", state); row.put("failure", failure); row.put("timestamp", java.time.Instant.now().toString());
             append(journal, row);
         }

@@ -28,7 +28,7 @@ class ScreeningFileUtilTest {
     private String proposal() throws Exception {
         Path source = temp.resolve("source.txt"), second = temp.resolve("second.txt"), sota = temp.resolve("sota.json");
         Files.writeString(source, "input"); Files.writeString(second, "second input"); Files.writeString(sota, "{}");
-        var config = new InstanceScreeningConfig(sota.toString(), temp.toString(), null, null, null, null, null, null, null, null, null);
+        var config = new InstanceScreeningConfig(sota.toString(), temp.toString(), null, null, null, null, null, null, null, null, null, null);
         var manifest = new Manifest(1, "fingerprint", config, 1234, "Xoroshiro128PlusPlus", .15, "Cost", FMode.MINIMIZE,
                 ScreeningFileUtil.host(), List.of(new Input(source.toString(), AutoLlmFileUtil.inputHash(source.toString())),
                         new Input(second.toString(), AutoLlmFileUtil.inputHash(second.toString()))), AutoLlmFileUtil.hash(sota), "jar", List.of(), "QUALIFIED_SERVER_POOL");

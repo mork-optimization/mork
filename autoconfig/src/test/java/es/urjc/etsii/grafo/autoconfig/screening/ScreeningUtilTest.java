@@ -8,7 +8,7 @@ import static es.urjc.etsii.grafo.autoconfig.screening.ScreeningData.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ScreeningUtilTest {
-    private final InstanceScreeningConfig config = new InstanceScreeningConfig(null, null, null, null, null, null, null, null, null, null, null);
+    private final InstanceScreeningConfig config = new InstanceScreeningConfig(null, null, null, null, null, null, null, null, null, null, null, 100L);
     private Run run(long seed, double value, long nanos) {
         return new Run("frozen", "instance", seed, true, value, config.horizonNanos(), List.of(new TimeValue(nanos, value)), null);
     }
@@ -71,7 +71,7 @@ class ScreeningUtilTest {
         assertEquals(0, decision.fastHits());
     }
     @Test void earlyRetentionUsesTheConfiguredStrictFractionWithoutRoundingItsProduct() {
-        var settings = new InstanceScreeningConfig(null, null, null, null, null, 50, .58, null, null, null, null);
+        var settings = new InstanceScreeningConfig(null, null, null, null, null, 50, .58, null, null, null, null, 100L);
         var runs = new ArrayList<Run>();
         for (int i = 1; i <= 20; i++) runs.add(run(i, 10, 20_000_000));
         assertEquals("INCONCLUSIVE", ScreeningUtil.classify(run(0, 10, 1_000), runs, settings, FMode.MINIMIZE).classification());
@@ -129,11 +129,46 @@ class ScreeningUtilTest {
         var tooShort = new Run("frozen", "instance", 0, true, 10.0, 1_000, List.of(new TimeValue(1, 10)), null);
         assertEquals("INCONCLUSIVE", ScreeningUtil.classify(tooShort, List.of(), config, FMode.MINIMIZE).classification());
     }
-    @Test void targetTimeIsFirstAttainmentAndPostHorizonObservationsDoNotCount() {
+    @Test void targetTimeIsFirstAttainmentAndPointsBeyondActualRuntimeAreInvalid() {
         var r = new Run("frozen", "instance", 0, true, 10.0, config.horizonNanos() + 5,
                 List.of(new TimeValue(1, 20), new TimeValue(2, 10), new TimeValue(3, 10)), null);
         assertEquals(2, ScreeningUtil.firstAttainment(r, 10, FMode.MINIMIZE, config.horizonNanos()));
         assertNull(ScreeningUtil.firstAttainment(run(0, 10, config.horizonNanos() + 1), 10, FMode.MINIMIZE, config.horizonNanos()));
+    }
+    @Test void confirmationEndingBeforeItsBudgetIsInconclusive() {
+        var runs = confirmations(30, 1, 1);
+        runs.set(0, new Run("frozen", "instance", 1, true, 10.0, 99_999_999L, List.of(new TimeValue(1, 10)), null));
+        assertEquals("INCONCLUSIVE", ScreeningUtil.classify(run(0, 10, 1), runs, config, FMode.MINIMIZE).classification());
+    }
+    @Test void initialConstructionFinishingAtThreeSecondsIsRetainedWithoutConfirmations() {
+        long threeSeconds = 3_000_000_000L;
+        var initial = new Run("frozen", "instance", 0, true, 10.0, threeSeconds + 1, List.of(new TimeValue(threeSeconds, 10)), null);
+        assertFalse(ScreeningUtil.candidate(initial, config, FMode.MINIMIZE));
+        var decision = ScreeningUtil.classify(initial, List.of(), config, FMode.MINIMIZE);
+        assertEquals("RETAINED", decision.classification());
+        assertEquals(threeSeconds, decision.firstPassTtbNanos());
+        assertEquals(0, decision.failures());
+    }
+    @Test void lateConfirmationSetsTheCommonTargetAndCountsAsOneMiss() {
+        long threeSeconds = 3_000_000_000L;
+        var initial = run(0, 11, 1);
+        var late = new Run("frozen", "instance", 1, true, 10.0, threeSeconds + 1,
+                List.of(new TimeValue(1, 11), new TimeValue(threeSeconds, 10)), null);
+        var runs = confirmations(30, 1, 1);
+        runs.set(0, late);
+        var decision = ScreeningUtil.classify(initial, runs, config, FMode.MINIMIZE);
+        assertEquals("TRIVIAL", decision.classification());
+        assertEquals(10.0, decision.bestObserved());
+        assertEquals(29, decision.fastHits());
+        assertEquals(0, decision.failures());
+        var summary = ScreeningUtil.summarize(runs, decision.bestObserved(), FMode.MINIMIZE, config.confirmationHorizonNanos());
+        assertEquals(30, summary.attained());
+        assertEquals(threeSeconds, summary.maxNanos());
+
+        var stopped = ScreeningUtil.classify(initial, List.of(run(2, 11, 1), late), config, FMode.MINIMIZE);
+        assertEquals("RETAINED", stopped.classification());
+        assertEquals(0, stopped.fastHits());
+        assertEquals(0, stopped.failures());
     }
     @Test void ttbSummariesExposeUnreachedTargetsSeparately() {
         var runs = List.of(run(1, 10, 2), run(2, 10, 4), run(3, 11, 1));

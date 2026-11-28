@@ -19,12 +19,14 @@ class ScreeningJobServiceTest {
         var config = new AutoLlmConfig(new AutoLlmConfig.Project(repo.toString(), "HEAD", List.of("./mvnw", "verify"), "target/app.jar", null), temp.resolve("workspace").toString(), null, null, null,
                 "sota.json", null, null, null, null, null, null, null, new AutoLlmConfig.Execution(32, null, null, null, null, null, null, null, null, null, null));
         campaigns = spy(new AutoLlmCampaignStore(config)); service = new ScreeningJobService(campaigns, mock(AutoLlmProcessRunner.class));
-        request = new ScreeningJobService.Request(config, new InstanceScreeningConfig(null, null, null, null, null, null, null, null, null, null, null), "pool.index", null);
+        request = new ScreeningJobService.Request(config, new InstanceScreeningConfig(null, null, null, null, null, null, null, null, null, null, null, null), "pool.index", null);
     }
     @AfterEach void close() { service.close(); }
     @Test void creationSavesDraftWithOwnedOutputAndPreservesWorkerOverride() {
         var job = service.create(request); assertEquals("DRAFT", job.status.name()); assertNull(service.active());
         var saved = service.load(job.id); assertEquals(32, saved.request.config().execution().workers()); assertEquals(0.15, saved.request.trainingFraction());
+        assertEquals(1_000, saved.request.settings().horizonMillis());
+        assertEquals(100, saved.request.settings().confirmationHorizonMillis());
         assertTrue(Path.of(saved.request.settings().output()).startsWith(campaigns.root().resolve("screenings").resolve(job.id)));
         assertEquals(job.id, service.list().getFirst().id);
     }

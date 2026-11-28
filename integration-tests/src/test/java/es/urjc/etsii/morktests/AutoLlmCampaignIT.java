@@ -75,7 +75,7 @@ class AutoLlmCampaignIT {
             assertEquals(1, suppliedProposal.path("training").size()); assertEquals(1, suppliedProposal.path("testing").size());
             assertFalse(Files.exists(workspace.resolve("screenings")));
             String python = remote ? ssh.ssh.screeningServer().environment().get("MORK_SELECTOR_PYTHON") : Path.of("../example-tsptw/venv/bin/python3").toAbsolutePath().normalize().toString();
-            var screening = new InstanceScreeningConfig(repo.resolve("sota.json").toString(), null, 0.000001, 3.0, 1000L, 1, 0.95, python, 1, 1000L, null);
+            var screening = new InstanceScreeningConfig(repo.resolve("sota.json").toString(), null, 0.000001, 3.0, 1000L, 1, 0.95, python, 1, 1000L, null, 100L);
             var screeningRequest = new ScreeningJobService.Request(settings, screening, repo.resolve("training.index").toString(), 0.15);
             String screeningId = request(client, base + "/screenings", AutoLlmFileUtil.JSON.writeValueAsString(screeningRequest)).path("id").asString();
             assertEquals("DRAFT", get(client, base + "/screenings/" + screeningId).path("status").asString());
@@ -87,6 +87,8 @@ class AutoLlmCampaignIT {
             assertEquals(2, selection.path("progress").path("initialTotal").asInt());
             assertEquals(2, selection.path("progress").path("initialCompleted").asInt());
             Path mirror = Path.of(selection.path("mirror").asString());
+            var manifest = AutoLlmFileUtil.read(mirror.resolve("proposal/manifest.json"), ScreeningData.Manifest.class);
+            assertEquals(100, manifest.settings().confirmationHorizonMillis());
             assertFalse(Files.exists(mirror.resolve("proposal/approved.json")), "Preparation must not approve automatically");
             var review = get(client, base + "/screenings/" + screeningId + "/review");
             assertEquals(1, review.path("proposal").path("trainingCount").asInt()); assertEquals(2, review.path("proposal").path("testingCount").asInt());
@@ -181,6 +183,10 @@ class AutoLlmCampaignIT {
             int measured = 0;
             for (var event : AutoLlmFileUtil.events(root.resolve(trial.outputDirectory(AutoLlmCampaign.Stage.COMPARISON)).resolve("execution/events.jsonl"))) if ("evaluation-result".equals(event.get("kind")) && Boolean.TRUE.equals(event.get("measured"))) { measured++; assertEquals("SUCCEEDED", event.get("state")); }
             assertEquals(8, measured);
+            Path tuning = root.resolve(trial.outputDirectory(AutoLlmCampaign.Stage.TUNING));
+            try (var workers = Files.list(tuning.resolve("execution/solver-workers"))) {
+                assertEquals(1, workers.count(), "Healthy tuning should reuse one parallel solver JVM");
+            }
             assertTrue(AutoLlmFileUtil.ownedFiles(root.resolve(trial.directory), "events.csv").isEmpty(), "Detailed component timing must be opt-in");
             var compact = get(client, base + "/campaigns/" + id + "/observation");
             var detailed = get(client, base + "/campaigns/" + id + "/status");

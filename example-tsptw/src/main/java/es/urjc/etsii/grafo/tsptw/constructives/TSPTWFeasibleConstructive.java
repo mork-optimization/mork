@@ -7,6 +7,7 @@ import es.urjc.etsii.grafo.tsptw.model.TSPTWSolution;
 import es.urjc.etsii.grafo.tsptw.model.TSPTWUtil;
 import es.urjc.etsii.grafo.tsptw.repair.TSPTWFeasibilityRepair;
 import es.urjc.etsii.grafo.tsptw.shake.TSPTWUnrestrictedInsertShake;
+import es.urjc.etsii.grafo.util.DoubleComparator;
 import es.urjc.etsii.grafo.util.TimeControl;
 
 import java.util.Objects;
@@ -44,7 +45,8 @@ public class TSPTWFeasibleConstructive extends Constructive<TSPTWSolution, TSPTW
             while (solution.constraint_violations() > 0 && level < levelMax && !TimeControl.isTimeUp()) {
                 candidate = perturbation.shake(candidate, level);
                 repair.repair(candidate);
-                if (candidate.infeasibility() < solution.infeasibility()) {
+                if (candidate.constraint_violations() == 0
+                        || DoubleComparator.isLess(candidate.infeasibility(), solution.infeasibility())) {
                     solution = candidate.cloneSolution();
                     level = 1;
                 } else {

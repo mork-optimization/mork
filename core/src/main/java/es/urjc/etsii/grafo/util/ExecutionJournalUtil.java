@@ -21,6 +21,30 @@ public final class ExecutionJournalUtil {
     public static boolean enabled() { return System.getProperty(DIRECTORY_PROPERTY) != null; }
     public static Path directory() { return Path.of(System.getProperty(DIRECTORY_PROPERTY)); }
 
+    /** Stable across solver JVM replacements, unlike a per-attempt result UUID. */
+    public record ComparisonCase(String instance, String algorithm, int iteration, long seed) {}
+    public static final String RECOVER_COMPARISON = "mork.execution.recover-comparison";
+
+    public static java.util.Set<ComparisonCase> completedComparisonCases() {
+        if (!Boolean.getBoolean(RECOVER_COMPARISON)) return java.util.Set.of();
+        Path file = directory().resolve("completed-cases.json");
+        if (!Files.exists(file)) return java.util.Set.of();
+        try {
+            return JSON.readValue(Files.readAllBytes(file), new tools.jackson.core.type.TypeReference<>() {});
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    /** Leave queued work unstarted while the supervisor collects the active evaluations. */
+    public static void awaitComparisonAdmission() {
+        if (!Boolean.getBoolean(RECOVER_COMPARISON)) return;
+        try {
+            while (Files.exists(directory().resolve("drain"))) Thread.sleep(50);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new java.util.concurrent.CancellationException("Interrupted while draining comparison");
+        }
+    }
+
     public static synchronized void append(String kind, Map<String, ?> values) {
         if (!enabled()) return;
         var event = new LinkedHashMap<String, Object>(values);

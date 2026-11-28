@@ -58,6 +58,34 @@ class TSPTWComponentsTest {
     }
 
     @Test
+    void repairIgnoresRoundoffSizedImprovements() {
+        double next = 1.0 + 4 * Math.ulp(1.0);
+        var instance = new TSPTWInstance("near-tie", 4,
+                new double[][]{{0, next, 1, 1}, {next, 0, 1, 1}, {1, 1, 0, next}, {1, 1, next, 0}},
+                new double[4], new double[]{100, 100, 100, 1.5});
+        var solution = tour(instance, 1, 2, 3);
+        var candidate = solution.cloneSolution();
+        candidate.swap(1);
+        assertTrue(candidate.infeasibility() < solution.infeasibility());
+        new TSPTWBackwardNonviolated().repair(solution);
+        assertArrayEquals(new int[]{0, 1, 2, 3, 0}, solution.getTour());
+        assertConsistent(solution);
+    }
+
+    @Test
+    void repairAcceptsAFeasibleTourEvenWhenTheLatenessDifferenceIsWithinTolerance() {
+        double next = 1.0 + 4 * Math.ulp(1.0);
+        var instance = new TSPTWInstance("near-feasible", 4,
+                new double[][]{{0, next, 1, 1}, {next, 0, 1, 1}, {1, 1, 0, next}, {1, 1, next, 0}},
+                new double[4], new double[]{100, 100, 100, 3});
+        var solution = tour(instance, 1, 2, 3);
+        assertEquals(1, solution.constraint_violations());
+        new TSPTWBackwardNonviolated().repair(solution);
+        assertEquals(0, solution.constraint_violations());
+        assertConsistent(solution);
+    }
+
+    @Test
     void repairCanIncreaseCostAndDoesNotPublishInfeasibleObjectiveValues() {
         var instance = new TSPTWInstance("cost-vs-feasibility", 4,
                 new double[][]{{0, 10, 1, 1}, {10, 0, 1, 1}, {1, 1, 0, 1}, {1, 1, 1, 0}},

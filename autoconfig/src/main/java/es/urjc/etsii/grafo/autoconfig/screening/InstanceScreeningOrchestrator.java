@@ -54,7 +54,7 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
                 Path output = Path.of(settings.output()).toAbsolutePath().normalize(); Files.createDirectories(output);
                 try (var channel = FileChannel.open(output.resolve(".screening.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE); var lock = channel.tryLock()) {
                     if (lock == null) throw new IllegalStateException("Screening output is already in use");
-                    new RemoteScreeningService(processes, update -> {}, () -> Thread.currentThread().isInterrupted()).run(limits, settings, inputs, solver, arguments.containsOption("instance-screening-approve"),
+                    new RemoteScreeningService(processes, update -> {}, () -> Thread.currentThread().isInterrupted()).run(limits, settings, settings.defaultConfirmationMillis(), inputs, solver, arguments.containsOption("instance-screening-approve"),
                             environment.getProperty("instance-screening.review-sha256"), List.of(arguments.getSourceArgs()));
                 }
                 return;
@@ -85,9 +85,10 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
         if (settings.sotaFile() == null) throw new IllegalArgumentException("Provide --instance-screening.sota-file=<fixed SOTA JSON>");
         String python = settings.python();
         if (python.contains("/") || python.contains("\\")) python = Path.of(python).toAbsolutePath().normalize().toString();
-        var config = new InstanceScreeningConfig(Path.of(settings.sotaFile()).toAbsolutePath().normalize().toString(), output.toString(),
-                settings.thresholdMillis(), settings.candidateMultiplier(), settings.horizonMillis(), settings.confirmationRuns(),
-                settings.fastFraction(), python, settings.warmupRepetitions(), settings.warmupMillis(), null);
+        Path manifestFile = output.resolve("manifest.json");
+        Manifest previous = Files.exists(manifestFile) ? AutoLlmFileUtil.read(manifestFile, Manifest.class) : null;
+        var config = settings.freeze(Path.of(settings.sotaFile()).toAbsolutePath().normalize().toString(), output.toString(),
+                python, previous == null ? null : previous.settings(), settings.defaultConfirmationMillis());
         String sota = Files.readString(Path.of(config.sotaFile()));
         algorithms.buildAlgorithmFromJson(sota);
         double fraction = inputs.getPreliminarPercentage();
@@ -114,9 +115,7 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
         String sourceHash = sourceMetadata == null ? "" : AutoLlmFileUtil.hash(Path.of(sourceMetadata));
         String fingerprint = ScreeningFileUtil.digest(List.of(config, solver.getSeed(), solver.getRandomType(), fraction, objective, mode, host, all, sotaHash, artifact, runArguments, sourceHash));
         var manifest = new Manifest(3, fingerprint, config, solver.getSeed(), solver.getRandomType().name(), fraction, objective, mode, host, all, sotaHash, artifact, runArguments, "QUALIFIED_SERVER_POOL");
-        Path manifestFile = output.resolve("manifest.json");
-        if (Files.exists(manifestFile)) {
-            Manifest previous = AutoLlmFileUtil.read(manifestFile, Manifest.class);
+        if (previous != null) {
             if (!previous.equals(manifest)) throw new IllegalStateException("Screening inputs, SOTA, executable, host or settings changed; use a new directory");
         } else {
             try (var files = Files.list(output)) {
@@ -132,7 +131,8 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
                 output, output.resolve("python-check"), 30_000, 0, 0, () -> Thread.currentThread().isInterrupted(), false, 0);
         if (preflight.exitCode() != 0) throw new IllegalStateException("Selector Python dependencies are unavailable; see " + output.resolve("python-check/stderr.log") + "; configure --instance-screening.python=<prepared interpreter>");
         var decisions = new ArrayList<Decision>();
-        System.out.println("Screening " + all.size() + " instances with fixed SOTA; threshold=" + config.thresholdMillis() + " ms, horizon=" + config.horizonMillis() + " ms");
+        System.out.println("Screening " + all.size() + " instances with fixed SOTA; threshold=" + config.thresholdMillis() + " ms, initial="
+                + config.horizonMillis() + " ms, confirmation=" + config.recordedConfirmationMillis() + " ms");
         runJob(manifest, output);
         ScreeningProgressUtil.update(output, "SELECTION", Map.of());
         for (Input input : all) {
@@ -221,25 +221,26 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
             for (int i = 0; i < decisions.size(); i++) {
                 Decision d = decisions.get(i);
                 var runs = ScreeningFileUtil.readConfirmations(output, manifest, manifest.inputs().get(i));
-                var ttb = ScreeningUtil.summarize(runs, d.bestObserved(), manifest.mode(), manifest.settings().horizonNanos());
+                var ttb = ScreeningUtil.summarize(runs, d.bestObserved(), manifest.mode(), manifest.settings().confirmationHorizonNanos());
                 InstanceSelectionUtil.writeRow(writer, Arrays.asList(d.instance(), d.classification(), d.bestObserved(), d.firstPassTtbNanos(),
                         d.confirmations(), d.fastHits(), d.failures(), ttb.attained(), ttb.medianNanos(), ttb.p95Nanos(), ttb.maxNanos(), d.reason()));
             }
         }
         String report = "# Instance screening: PENDING REVIEW\n\n"
-                + "Fixed SOTA; " + manifest.settings().horizonMillis() + " ms observation horizon; fast threshold " + manifest.settings().thresholdMillis() + " ms.\n\n"
+                + "Fixed SOTA with a " + manifest.settings().horizonMillis() + " ms initial run and " + manifest.settings().recordedConfirmationMillis() + " ms confirmations. Fast threshold " + manifest.settings().thresholdMillis() + " ms.\n\n"
                 + "One assertions-disabled worker JVM is reused across the initial pass and all confirmations, with a single warm-up sequence. Seeds, metrics and time limits reset before every run.\n\n"
                 + "| Input | Trivial/excluded | Retained (including inconclusive) | Inconclusive | Training | Testing |\n| ---: | ---: | ---: | ---: | ---: | ---: |\n"
                 + "| " + decisions.size() + " | " + trivial + " | " + retained.size() + " | " + inconclusive + " | " + training.size() + " | " + testing.size() + " |\n\n"
                 + "Exclude only when the first-pass TTB is at most " + manifest.settings().candidateMultiplier() + " times the fast threshold and strictly more than "
                 + manifest.settings().fastFraction() * 100 + "% of " + manifest.settings().confirmationRuns() + " fresh valid runs reach the common observed best before the threshold.\n\n"
+                + "A valid improvement during a time overrun sets the observed best at its actual timestamp. Timing summaries include these late attainments.\n\n"
                 + "Confirmations stop early and retain the instance when even all remaining runs reaching the current common target before the threshold cannot meet that fraction. The common target and completed fast hits are recomputed after every run. Counts and timing summaries include only completed confirmations; early stopping is recorded in the decision reason.\n\n"
                 + "All decisions, reasons and confirmation TTB summaries: [instances.csv](instances.csv). Summaries include only runs attaining the common target; the attainment count shows how many reached it. Raw objective curves and seeds: runs/. Failed or inconsistent evidence is retained as inconclusive.\n\n"
                 + "SOTA SHA-256: `" + manifest.sotaSha256() + "`. Executable SHA-256: `" + manifest.artifactSha256() + "`.\n\n"
                 + "Reuse scope: QUALIFIED_SERVER_POOL. This proposal permits the same frozen selection on qualified execution servers. Measurements and exclusion timing remain evidence from the screening host only.\n\n"
                 + "Objective: " + manifest.objective() + " (" + manifest.mode() + "). Host: " + manifest.host() + ".\n\n"
                 + (splitFailure == null ? "Testing contains every retained instance, including all selected training instances. The training/testing overlap is intentional.\n\n" : "Split failure: " + splitFailure + ". No approved indexes can be published.\n\n")
-                + "This is an empirical criterion for this SOTA/host within this observation horizon; it is not an optimality or statistical-confidence claim.\n\n"
+                + "This is an empirical criterion for this SOTA/host over the completed runs; it is not an optimality or statistical-confidence claim.\n\n"
                 + "Show this report and the detailed lists to the user and obtain explicit agreement before approval or campaign configuration. Original instances and indexes are untouched.\n";
         ScreeningFileUtil.writeText(output.resolve("report.md"), report);
         String sourceMetadata = environment.getProperty("instance-screening.provenance-file");

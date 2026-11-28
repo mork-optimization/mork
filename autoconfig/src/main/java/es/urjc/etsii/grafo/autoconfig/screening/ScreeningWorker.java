@@ -107,8 +107,10 @@ final class ScreeningWorker<S extends Solution<S,I>, I extends Instance> {
             phase = previous;
         }
         int remaining = pending.size();
+        var settings = job.manifest().settings();
+        long millis = confirming ? settings.recordedConfirmationMillis() : settings.horizonMillis();
         for (long seed : pending) {
-            Run result = measure(job.manifest(), input, instance, sota, seed, job.manifest().settings().horizonMillis());
+            Run result = measure(job.manifest(), input, instance, sota, seed, millis);
             ScreeningFileUtil.writeRun(output, result);
             remaining--;
             if (confirming) {

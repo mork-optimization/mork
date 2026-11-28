@@ -95,7 +95,8 @@ public class ScreeningJobService {
         new OwnershipManifest(campaigns.root()).directory(campaigns.root(), "workspace", campaigns.root().toString());
         new OwnershipManifest(campaigns.root()).directory(directory(job.id), "screening", directory(job.id).toString());
         var selected = request.settings();
-        var settings = new InstanceScreeningConfig(repo.resolve(sota).toString(), directory(job.id).resolve("evidence").toString(), selected.thresholdMillis(), selected.candidateMultiplier(), selected.horizonMillis(), selected.confirmationRuns(), selected.fastFraction(), selected.python(), selected.warmupRepetitions(), selected.warmupMillis(), null);
+        var settings = selected.freeze(repo.resolve(sota).toString(), directory(job.id).resolve("evidence").toString(),
+                selected.python(), null, selected.defaultConfirmationMillis());
         job.request = new Request(config, settings, repo.resolve(request.inputPath()).toString(), fraction);
         job.executionConfig = config.execution().target() == AutoLlmConfig.Target.SSH ? config.forServer(config.execution().ssh().screeningServer()) : config;
         save(job); return job;
@@ -118,7 +119,8 @@ public class ScreeningJobService {
                         if (state.get("remote") instanceof Map<?,?> remote) job.status = ScreeningStatus.remoteProgress(remote.get("status"));
                         save(job);
                     }, () -> cancelled || Thread.currentThread().isInterrupted());
-                    service.run(job.executionConfig, job.request.settings(), inputs, solver, false, null, List.of("api-screening", id));
+                    var settings = job.request.settings();
+                    service.run(job.executionConfig, settings, settings.recordedConfirmationMillis(), inputs, solver, false, null, List.of("api-screening", id));
                     job.status = ScreeningStatus.READY_FOR_REVIEW;
                 } catch (CancellationException e) { job.status = cancelled ? ScreeningStatus.CANCELLED : ScreeningStatus.INTERRUPTED; }
                 catch (IOException | RuntimeException e) {

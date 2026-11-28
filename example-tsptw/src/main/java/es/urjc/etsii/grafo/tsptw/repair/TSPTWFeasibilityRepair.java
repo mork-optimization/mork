@@ -6,6 +6,7 @@ import es.urjc.etsii.grafo.annotations.ComponentParam;
 import es.urjc.etsii.grafo.aop.TimeStats;
 import es.urjc.etsii.grafo.tsptw.model.TSPTWSolution;
 import es.urjc.etsii.grafo.tsptw.model.TSPTWUtil;
+import es.urjc.etsii.grafo.util.DoubleComparator;
 
 import java.util.List;
 
@@ -32,7 +33,7 @@ public class TSPTWFeasibilityRepair {
                 if (solution.constraint_violations() == 0) return;
                 phase.repair(solution);
             }
-        } while (solution.infeasibility() < before);
+        } while (DoubleComparator.isLess(solution.infeasibility(), before));
     }
 
     @Override

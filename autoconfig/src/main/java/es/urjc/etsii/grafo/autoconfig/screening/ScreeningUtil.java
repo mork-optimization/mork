@@ -10,10 +10,10 @@ public final class ScreeningUtil {
     private ScreeningUtil() {}
     /** Nearest-rank summaries of confirmations that attained the common target. Unreached targets are omitted. */
     public record TtbSummary(int attained, Long medianNanos, Long p95Nanos, Long maxNanos) {}
-    public static TtbSummary summarize(List<Run> confirmations, Double target, FMode mode, long horizon) {
+    public static TtbSummary summarize(List<Run> confirmations, Double target, FMode mode, long minimumRuntimeNanos) {
         var times = new java.util.ArrayList<Long>();
         if (target != null) for (Run run : confirmations) {
-            Long time = firstAttainment(run, target, mode, horizon);
+            Long time = firstAttainment(run, target, mode, minimumRuntimeNanos);
             if (time != null) times.add(time);
         }
         times.sort(Long::compare);
@@ -24,9 +24,9 @@ public final class ScreeningUtil {
     private static boolean equal(FMode mode, double a, double b) {
         return mode.isBetterOrEqual(a, b) && mode.isBetterOrEqual(b, a);
     }
-    public static Long firstAttainment(Run run, double target, FMode mode, long horizon) {
+    public static Long firstAttainment(Run run, double target, FMode mode, long minimumRuntimeNanos) {
         if (!run.success() || run.objective() == null || !Double.isFinite(run.objective())
-                || run.runtimeNanos() < horizon || run.curve() == null || run.curve().isEmpty()) return null;
+                || run.runtimeNanos() < minimumRuntimeNanos || run.curve() == null || run.curve().isEmpty()) return null;
         long previousTime = -1;
         Double previousValue = null;
         Long first = null;
@@ -35,7 +35,7 @@ public final class ScreeningUtil {
                     || !Double.isFinite(point.value())
                     || previousValue != null && mode.isBetter(previousValue, point.value())) return null;
             previousTime = point.instant(); previousValue = point.value();
-            if (point.instant() <= horizon && equal(mode, point.value(), target) && first == null) first = point.instant();
+            if (first == null && equal(mode, point.value(), target)) first = point.instant();
         }
         if (!equal(mode, previousValue, run.objective())) return null;
         return first;
@@ -60,9 +60,9 @@ public final class ScreeningUtil {
         for (Run run : confirmations) {
             if (run == null || !run.instance().equals(initial.instance()) || !run.fingerprint().equals(initial.fingerprint())
                     || run.seed() == initial.seed() || !seeds.add(run.seed())) { failures++; continue; }
-            Long ownTtb = run.objective() == null ? null : firstAttainment(run, run.objective(), mode, config.horizonNanos());
+            Long ownTtb = run.objective() == null ? null : firstAttainment(run, run.objective(), mode, config.confirmationHorizonNanos());
             if (ownTtb == null) { failures++; continue; }
-            Long targetTtb = firstAttainment(run, target, mode, config.horizonNanos());
+            Long targetTtb = firstAttainment(run, target, mode, config.confirmationHorizonNanos());
             if (targetTtb != null && targetTtb < config.thresholdNanos()) hits++;
         }
         if (confirmations.size() > config.confirmationRuns() || failures != 0) {

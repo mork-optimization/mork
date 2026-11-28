@@ -4,6 +4,7 @@ import es.urjc.etsii.grafo.annotations.AlgorithmComponent;
 import es.urjc.etsii.grafo.aop.TimeStats;
 import es.urjc.etsii.grafo.tsptw.model.TSPTWSolution;
 import es.urjc.etsii.grafo.tsptw.model.TSPTWUtil;
+import es.urjc.etsii.grafo.util.DoubleComparator;
 
 /** In-place insertion repair, accepting reduced total lateness rather than reduced tour cost. */
 @AlgorithmComponent
@@ -31,12 +32,13 @@ public abstract class TSPTWRepairPhase {
             for (int d = firstSwap; d > 0 && d < n - 1; d += step) {
                 if (candidate.infeasible_move(d, d + 1)) break;
                 candidate.swap(d);
-                if (candidate.infeasibility() < solution.infeasibility()) {
+                if (candidate.constraint_violations() == 0
+                        || DoubleComparator.isLess(candidate.infeasibility(), solution.infeasibility())) {
                     solution.copy_from(candidate);
                     solution.notifyUpdate();
                     solution.assert_solution();
                     moved = true;
-                    if (solution.infeasibility() == 0) return;
+                    if (solution.constraint_violations() == 0) return;
                 }
             }
             if (moved) positions = TSPTWUtil.shuffledPositions(solution, violated);

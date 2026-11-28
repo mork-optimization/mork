@@ -26,6 +26,7 @@ import es.urjc.etsii.grafo.util.ExecutionJournalUtil;
 import es.urjc.etsii.grafo.util.ExceptionUtil;
 import es.urjc.etsii.grafo.util.TimeControl;
 import es.urjc.etsii.grafo.util.TimeUtil;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -58,6 +59,12 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
     private final Optional<SolutionValidator<S, I>> validator;
     private final Optional<TimeLimitCalculator<S, I>> timeLimitCalculator;
     private final AutoconfigRunState runState;
+    private IsolatedIraceWorker isolatedWorker;
+
+    void configureWorker(String[] args) {
+        var applicationArgs = List.of(args);
+        isolatedWorker = new IsolatedIraceWorker(directory -> IsolatedIraceWorker.followerCommand(directory, applicationArgs));
+    }
     private final ThreadLocal<String> journalId = new ThreadLocal<>();
 
     public IraceTargetEvaluator(
@@ -87,6 +94,7 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
      * @return results in request order
      */
     public List<ExecuteResponse> evaluateBatch(List<IraceExecuteConfig> configurations) {
+        if (isolatedWorker != null) return isolatedBatch(configurations, false);
         boolean automaticMode = runState.isAutomaticMode();
         return executeBatch(
                 configurations,
@@ -105,11 +113,71 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
     }
 
     public List<ExecuteResponse> preflightBatch(List<IraceExecuteConfig> configurations, Long deadlineMillis) {
+        if (isolatedWorker != null && deadlineMillis == null) return isolatedBatch(configurations, true);
         boolean automaticMode = runState.isAutomaticMode();
         return executeBatch(
                 configurations,
                 config -> evaluateAndRecord(new IraceRuntimeConfiguration(config), automaticMode, false, deadlineMillis)
         );
+    }
+
+    @PreDestroy
+    public void closeWorker() {
+        if (isolatedWorker != null) isolatedWorker.close();
+    }
+
+    void serveWorker(java.nio.file.Path directory) {
+        IsolatedIraceWorker.serve(directory, solverConfig.getnWorkers(), task ->
+                evaluateAndRecord(new IraceRuntimeConfiguration(task.configuration()), runState.isAutomaticMode(),
+                        !task.preflight(), null, task.id()));
+    }
+
+    private synchronized List<ExecuteResponse> isolatedBatch(List<IraceExecuteConfig> configurations, boolean preflight) {
+        var tasks = new ArrayList<IsolatedIraceWorker.Task>();
+        for (var request : configurations)
+            tasks.add(new IsolatedIraceWorker.Task(java.util.UUID.randomUUID().toString(), request, preflight));
+        var revisions = new java.util.HashMap<String,Long>();
+        var starts = new java.util.HashMap<String,java.util.Map<String,Object>>();
+        var replies = new java.util.HashMap<String,ExecuteResponse>();
+        int slots = solverConfig.isParallelExecutor() ? solverConfig.getnWorkers() : 1;
+        try {
+            isolatedWorker.run(tasks, slots, task -> {
+                var config = new IraceRuntimeConfiguration(task.configuration());
+                var metadata = requestMetadata(config, task.id(), preflight);
+                starts.put(task.id(), metadata);
+                ExecutionJournalUtil.append("evaluation-start", metadata);
+                ExecutionJournalUtil.phase(task.id(), "IN_SOLVER", 0, metadata);
+                if (!preflight) revisions.put(task.id(), runState.evaluationStarted(config));
+            }, row -> {
+                var id = (String) row.get("id");
+                var result = starts.get(id);
+                result.putAll(row);
+                boolean rejected = "REJECTED".equals(result.get("state"));
+                long overrun = ((Number) result.getOrDefault("slowOverrunMillis", 0)).longValue();
+                var response = rejected ? new ExecuteResponse() : new ExecuteResponse(
+                        ((Number) result.get("cost")).doubleValue(), ((Number) result.get("seconds")).doubleValue());
+                ExecutionJournalUtil.finished(id, result);
+                if (!preflight) {
+                    long revision = revisions.remove(id);
+                    if (rejected) runState.evaluationRejected(revision, (String) result.get("rejectionCode"),
+                            (String) result.get("rejectionMessage"), overrun);
+                    else runState.evaluationSucceeded(revision, response.getCost(), response.getTime(), overrun);
+                }
+                replies.put(id, response);
+                starts.remove(id);
+            });
+        } catch (RuntimeException e) {
+            for (var entry : starts.entrySet()) {
+                entry.getValue().put("state", "FAILED");
+                entry.getValue().put("failure", e.toString());
+                ExecutionJournalUtil.finished(entry.getKey(), entry.getValue());
+                if (!preflight && revisions.containsKey(entry.getKey())) runState.evaluationFailed(revisions.get(entry.getKey()), e);
+            }
+            throw e;
+        }
+        var responses = new ArrayList<ExecuteResponse>(tasks.size());
+        for (var task : tasks) responses.add(replies.get(task.id()));
+        return responses;
     }
 
     private List<ExecuteResponse> executeBatch(
@@ -138,29 +206,38 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
     }
 
     private ExecuteResponse evaluateAndRecord(IraceRuntimeConfiguration config, boolean automaticMode, boolean tuning, Long deadlineMillis) {
-        long evaluationId = tuning ? runState.evaluationStarted(config) : -1;
-        String id = java.util.UUID.randomUUID().toString();
-        journalId.set(id);
+        return evaluateAndRecord(config, automaticMode, tuning, deadlineMillis, java.util.UUID.randomUUID().toString());
+    }
+
+    private java.util.Map<String,Object> requestMetadata(IraceRuntimeConfiguration config, String id, boolean preflight) {
         var metadata = new java.util.LinkedHashMap<String, Object>();
         metadata.put("id", id);
         metadata.put("configurationId", config.getCandidateConfiguration());
         metadata.put("parameters", config.getAlgorithmConfig().getConfig());
         metadata.put("instance", config.getInstanceName());
         metadata.put("seed", config.getSeed());
-        metadata.put("preflight", !tuning);
+        metadata.put("preflight", preflight);
+        return metadata;
+    }
+
+    private ExecuteResponse evaluateAndRecord(IraceRuntimeConfiguration config, boolean automaticMode, boolean tuning, Long deadlineMillis, String id) {
+        boolean account = tuning && System.getProperty(IsolatedIraceWorker.FOLLOWER) == null;
+        long evaluationId = account ? runState.evaluationStarted(config) : -1;
+        journalId.set(id);
+        var metadata = requestMetadata(config, id, !tuning);
         if (deadlineMillis != null) metadata.put("timeLimitMillis", deadlineMillis);
         ExecutionJournalUtil.append("evaluation-start", metadata);
         phase("LOADING", Long.getLong("mork.execution.phase-timeout", 300_000L));
         try {
             var result = evaluate(config, automaticMode, deadlineMillis);
-            if (tuning && result.rejectionCode() != null) {
+            if (account && result.rejectionCode() != null) {
                 runState.evaluationRejected(
                         evaluationId,
                         result.rejectionCode(),
                         result.rejectionMessage(),
                         result.slowOverrunMillis()
                 );
-            } else if (tuning) {
+            } else if (account) {
                 runState.evaluationSucceeded(
                         evaluationId,
                         result.response().getCost(),
@@ -179,10 +256,11 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
                 for (var entry : Metrics.getCurrentThreadMetrics().getMetrics().entrySet()) curves.put(entry.getKey(), entry.getValue().getValues());
                 metadata.put("curves", curves);
             }
+            if (System.getProperty(IsolatedIraceWorker.FOLLOWER) != null) ExecutionJournalUtil.write(id + ".result", metadata);
             ExecutionJournalUtil.finished(id, metadata);
             return result.response();
         } catch (RuntimeException e) {
-            if (tuning) runState.evaluationFailed(evaluationId, e);
+            if (account) runState.evaluationFailed(evaluationId, e);
             metadata.put("state", "FAILED");
             metadata.put("failure", ExceptionUtil.stacktrace(e));
             ExecutionJournalUtil.finished(id, metadata);
@@ -239,6 +317,7 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
                 limit = timeLimitCalculator.orElseThrow(() -> new IllegalStateException("irace.timecontrol requires a time limit calculator"))
                         .timeLimitInMillis(instance, algorithm);
             }
+            phase("RUNNING", limit != null ? limit : Long.getLong("mork.execution.phase-timeout", 300_000L));
             if (limit != null) {
                 TimeControl.setMaxExecutionTime(limit, MILLISECONDS);
                 TimeControl.start();
@@ -250,20 +329,19 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
             }
 
             long startTime = System.nanoTime();
-            long duration = TimeControl.isEnabled() ? Math.max(1, NANOSECONDS.toMillis(TimeControl.remaining())) : Long.getLong("mork.execution.phase-timeout", 300_000L);
-            phase("RUNNING", duration);
             S solution;
             try { solution = algorithm.algorithm(instance); }
             catch (RuntimeException | AssertionError e) { return candidateFailure(e); }
             long endTime = System.nanoTime();
+            long remaining = limit == null ? 0 : TimeControl.remaining();
             phase("VALIDATING", Long.getLong("mork.execution.phase-timeout", 300_000L));
 
             double score;
             long slowOverrunMillis = 0;
             Objective<?, S, I> mainObj = Context.getMainObjective();
             if (limit != null) {
-                slowOverrunMillis = checkExecutionTime(algorithm, instance);
-                if (iraceConfig.isRejectExecutionErrors() && NANOSECONDS.toMillis(-TimeControl.remaining()) > Long.getLong("mork.execution.watchdog-grace", 30_000L)) {
+                slowOverrunMillis = checkExecutionTime(algorithm, instance, remaining);
+                if (iraceConfig.isRejectExecutionErrors() && NANOSECONDS.toMillis(-remaining) > Long.getLong("mork.execution.watchdog-grace", 30_000L)) {
                     return new ExecutionResult(new ExecuteResponse(), slowOverrunMillis, "TIME_LIMIT_EXCEEDED", "Algorithm returned after its deadline and watchdog grace");
                 }
             }
@@ -368,8 +446,7 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
         return algorithm;
     }
 
-    private long checkExecutionTime(Algorithm<S, I> algorithm, I instance) {
-        long remaining = TimeControl.remaining();
+    private long checkExecutionTime(Algorithm<S, I> algorithm, I instance, long remaining) {
         if (remaining < -TimeUtil.secsToNanos(Executor.EXTRA_SECS_BEFORE_WARNING)) {
             log.warn(
                     "Algorithm takes too long to stop after time is up in instance {}. Algorithm::toString {}",
