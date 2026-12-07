@@ -74,7 +74,9 @@ targetRunnerParallel <- function(experiments, exec_target_runner, scenario, targ
     preflight = isTRUE(getOption("mork.irace.preflight", FALSE))
   )
 
-  response <- POST(url, timeout(24*3600), body = data, encode = "json")
+  # The worker sends its first response bytes only after the whole batch finishes.
+  response <- POST(url, timeout(24*3600), config(low_speed_limit = 0L, low_speed_time = 0L),
+                   body = data, encode = "json")
   if (http_error(response)) {
     stop(paste(
       "Middleware error:",
