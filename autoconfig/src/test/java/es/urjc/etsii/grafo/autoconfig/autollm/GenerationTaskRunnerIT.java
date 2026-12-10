@@ -55,6 +55,10 @@ class GenerationTaskRunnerIT {
         if (config.generation().model() != null) assertEquals(config.generation().model(), command.get(command.indexOf("--model") + 1));
         assertFalse(ProcessHandle.of(((Number) owner.get("pid")).longValue()).map(ProcessHandle::isAlive).orElse(false));
         if (outcome.equals("success")) {
+            assertNotNull(runner.recoveredResult(output, evidence.sessionId()));
+            Files.writeString(output.resolve("manifest.json"), "{}");
+            assertNull(runner.recoveredResult(output, evidence.sessionId()));
+            assertEquals("{}", Files.readString(output.resolve("manifest.json")));
             Path resumed = temp.resolve("resumed-attempt");
             var result = runner.run(config, checkout, resumed, "custom continuation", evidence.sessionId(), () -> false);
             assertEquals(evidence.sessionId(), result.sessionId());
