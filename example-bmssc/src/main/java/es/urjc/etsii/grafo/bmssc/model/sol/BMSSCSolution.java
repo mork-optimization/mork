@@ -10,6 +10,9 @@ import java.util.Set;
 
 import static es.urjc.etsii.grafo.bmssc.util.BMSSCUtil.contribution;
 
+// TODO replace the sizes array with clusters[c].size(),
+// which now runs in O(1). Update BMSSCSolutionValidator to count members during traversal
+// so it can still check cluster sizes independently.
 public class BMSSCSolution extends Solution<BMSSCSolution, BMSSCInstance> {
     private final BitSet[] clusters;
     private final BitSet unassigned;

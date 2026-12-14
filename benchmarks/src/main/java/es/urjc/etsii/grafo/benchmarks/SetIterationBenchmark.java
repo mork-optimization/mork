@@ -28,4 +28,14 @@ public class SetIterationBenchmark {
         }
         return sum;
     }
+
+    @Benchmark
+    public long bitSetPrimitive(BenchmarkData data) {
+        long sum = 0;
+        var it = data.bitSet.intIterator();
+        while (it.hasNext()) {
+            sum += it.nextInt();
+        }
+        return sum;
+    }
 }

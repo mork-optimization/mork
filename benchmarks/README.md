@@ -12,6 +12,11 @@ The benchmark data is deterministic. For every `(universeSize, fillRatio)` pair,
 the input elements are sampled without replacement, so the configured fill ratio
 matches the actual set cardinality.
 
+`SetIterationBenchmark` also measures unboxed traversal with `intIterator()`.
+`BitSetBenchmark` measures `size()`, `isEmpty()`, `addAll`, `removeAll` and
+`retainAll`. Each bulk operation starts from a copy of the even indexes in the
+universe. Timings include copying the target and consuming the change flag.
+
 ### Moocore Pareto algorithms
 
 `MoocoreBenchmark` covers Pareto filtering, early dominated-point detection,
