@@ -25,20 +25,24 @@ public final class AutoLlmFinalScope {
 
     /** The caller supplies the same local identities that were included in the proposal digest. */
     public static Counts counts(Object screening, List<String> testing) {
-        if (!(screening instanceof Map<?, ?> data)) return UNKNOWN;
+        return countMembers(decisions(screening), testing);
+    }
+
+    static Map<String, ScreeningData.Decision> decisions(Object screening) {
+        if (!(screening instanceof Map<?, ?> data)) return Map.of();
         if (data.get("screening") instanceof Map<?, ?> nested) data = nested;
-        if (!(data.get("decisions") instanceof List<?> decisions) || decisions.isEmpty()) return UNKNOWN;
+        if (!(data.get("decisions") instanceof List<?> decisions) || decisions.isEmpty()) return Map.of();
         var inputs = new HashMap<String, ScreeningData.Decision>();
         for (var item : decisions) {
             var decision = item instanceof ScreeningData.Decision d ? d : AutoLlmFileUtil.JSON.convertValue(item, ScreeningData.Decision.class);
-            if (decision == null || inputs.put(decision.instance(), decision) != null) return UNKNOWN;
+            if (decision == null || inputs.put(decision.instance(), decision) != null) return Map.of();
         }
-        return countMembers(inputs, testing);
+        return inputs;
     }
 
     private static Counts countMembers(Map<String, ScreeningData.Decision> decisions, List<String> testing) {
         var members = new HashSet<>(testing);
-        if (!decisions.keySet().containsAll(members)) return UNKNOWN;
+        if (decisions.isEmpty() || !decisions.keySet().containsAll(members)) return UNKNOWN;
         int trivial = 0, inconclusive = 0, included = 0;
         for (var entry : decisions.entrySet()) {
             switch (entry.getValue().classification()) {

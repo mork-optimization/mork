@@ -25,7 +25,7 @@ public final class AutoLlmPortableReport {
                         String exclusion, List<String> warnings, List<String> evidence) {}
     public record Snapshot(AutoLlmCampaign campaign, String at, Selection selection, Map<String,FMode> objectives,
                            Long elapsed, String durationBasis, long attemptMillis, Map<String,Integer> statuses, Map<String,Integer> datasetSizes, JsonNode datasetOrigin,
-                           int includedTrials, int wins, int ties, int losses, List<Trial> trials, List<String> warnings) {}
+                           int includedTrials, int wins, int ties, int losses, List<Trial> trials, AutoLlmPairCoverage.Report coverage, List<String> warnings) {}
     private record Transition(String stage, Long at) {}
 
     static JsonNode read(Path file, List<String> warnings) {
@@ -79,11 +79,12 @@ public final class AutoLlmPortableReport {
         var warnings = new ArrayList<String>();
         var transitions = transitions(root, warnings);
         var cache = new AutoLlmComparisonUtil.Cache();
+        var coverage = new AutoLlmPairCoverage(c, root, selection.objective());
         var trials = new ArrayList<Trial>(); var statuses = new TreeMap<String,Integer>();
         int included = 0, wins = 0, ties = 0, losses = 0; long effort = 0;
         Long first = null, last = null;
         for (var trial : c.trials) {
-            var report = trial(c, trial, root, selection, at, transitions, cache);
+            var report = trial(c, trial, root, selection, at, transitions, cache, coverage);
             trials.add(report); statuses.merge(trial.status.name(), 1, Integer::sum); effort += report.attemptMillis();
             for (var attempt : trial.attempts) { first = min(first, instant(attempt.startedAt)); last = max(last, instant(attempt.finishedAt)); }
             if (report.comparison() != null) { included++; wins += report.comparison().wins(); ties += report.comparison().ties(); losses += report.comparison().losses(); }
@@ -100,7 +101,7 @@ public final class AutoLlmPortableReport {
         return new Snapshot(c, at.toString(), selection, objectives(c, root), duration(start, end),
                 approximate ? "Approximate span of recorded trial attempts; setup and unrecorded waits may be missing"
                         : "Campaign execution wall clock, including waits and pauses; excludes earlier screening and draft preparation",
-                effort, statuses, datasetSizes(c, root), read(root.resolve("control/dataset-origin.json"), warnings), included, wins, ties, losses, trials, warnings);
+                effort, statuses, datasetSizes(c, root), read(root.resolve("control/dataset-origin.json"), warnings), included, wins, ties, losses, trials, coverage.report(), warnings);
     }
 
     private static Map<String,Integer> datasetSizes(AutoLlmCampaign c, Path root) {
@@ -124,7 +125,7 @@ public final class AutoLlmPortableReport {
     }
 
     private static Trial trial(AutoLlmCampaign c, AutoLlmCampaign.Trial t, Path root, Selection selection, Instant at,
-                               Map<String,List<Transition>> transitions, AutoLlmComparisonUtil.Cache cache) {
+                               Map<String,List<Transition>> transitions, AutoLlmComparisonUtil.Cache cache, AutoLlmPairCoverage coverage) {
         var warnings = new ArrayList<String>(); var evidence = new ArrayList<String>(); var attempts = new ArrayList<Attempt>();
         var stageTimes = new LinkedHashMap<String,Long>(); var unknownStages = new HashSet<String>();
         long sum = 0; int unknown = 0; Long first = null, last = null;
@@ -158,7 +159,7 @@ public final class AutoLlmPortableReport {
         String winnerDir = t.outputDirectory(AutoLlmCampaign.Stage.WINNER_EXPORT);
         if (winner == null && winnerDir != null) winner = read(path(root, winnerDir + "/execution/winner.json"), warnings);
         var components = components(t, root, manifest, winner, warnings);
-        var result = AutoLlmComparisonReport.evaluate(c, root, t, selection.objective(), selection.mode(), cache);
+        var result = AutoLlmComparisonReport.evaluate(c, root, t, selection.objective(), selection.mode(), cache, coverage);
         if (result.journal() != null) {
             Path journal = path(root, result.journal());
             if (AutoLlmEvidenceFiles.exists(journal)) evidence.add(AutoLlmEvidenceFiles.archived(journal)

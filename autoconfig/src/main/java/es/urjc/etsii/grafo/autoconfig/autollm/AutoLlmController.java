@@ -411,16 +411,19 @@ public class AutoLlmController {
     @GetMapping("/campaigns/{id}/comparison") public Object compare(@PathVariable String id, @RequestParam String objective,
             @RequestParam(defaultValue = "MINIMIZE") es.urjc.etsii.grafo.algorithms.FMode mode,
             @RequestParam(defaultValue = "NONE") AutoLlmComparisonReport.Ranking ranking,
-            @RequestParam(required = false) Set<Integer> trials) {
+            @RequestParam(required = false) Set<Integer> trials,
+            @RequestParam(defaultValue = "true") boolean includeInstances) {
         var c = store.load(id); var included = new ArrayList<AutoLlmComparisonReport.Run>(); var excluded = new LinkedHashMap<Integer,String>();
+        var coverage = new AutoLlmPairCoverage(c, store.directory(id), objective);
         for (var trial : c.trials) {
             if (trials != null && !trials.contains(trial.number)) continue;
-            var result = AutoLlmComparisonReport.evaluate(c, store.directory(id), trial, objective, mode, comparisons);
+            var result = AutoLlmComparisonReport.evaluate(c, store.directory(id), trial, objective, mode, comparisons, coverage);
             if (result.run() != null) included.add(result.run());
             else excluded.put(trial.number, result.exclusion());
         }
         return Map.of("campaignId", id, "objective", objective, "mode", mode, "checkedAt", java.time.Instant.now().toString(),
-                "reference", "Each trial's host-matched SOTA; equal instance weights; relative/absolute tie tolerance 1e-9", "trials", included, "excluded", excluded,
+                "reference", "Each trial's host-matched SOTA; equal instance weights; relative/absolute tie tolerance 1e-9", "trials", includeInstances ? included : AutoLlmComparisonReport.summaries(included),
+                "excluded", excluded, "coverage", coverage.report(),
                 "ranking", ranking == AutoLlmComparisonReport.Ranking.NONE ? List.of() : AutoLlmComparisonReport.rank(included, mode),
                 "rankingMethod", ranking == AutoLlmComparisonReport.Ranking.NONE ? "NONE" : "Mean improvement versus per-instance mean SOTA across the included runs; equal instance weights");
     }

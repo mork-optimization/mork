@@ -85,6 +85,13 @@ public final class AutoLlmReportHtml {
         paragraph(out, "Objective: " + Objects.toString(report.selection().objective(), "not selected") + " · Direction: " + Objects.toString(report.selection().mode(), "unavailable"));
         out.append("<div class=cards>"); card(out, "Instance wins", report.wins()); card(out, "Instance ties", report.ties()); card(out, "Instance losses", report.losses()); out.append("</div>");
         paragraph(out, "Counts are trial–instance comparisons, not trial outcomes. Each instance uses the mean across repetitions. Gap is 100 × (proposal − SOTA) / |SOTA| for minimization, with reversed numerator for maximization. Negative means better. Instances have equal weight; zero references make percentage gap undefined. Tie tolerance: 1e-9 × max(1, |SOTA|, |proposal|). No cross-host ranking is implied.");
+        if (!report.coverage().totals().isEmpty()) {
+            out.append("<h3>Paired measurements</h3>");
+            paragraph(out, "Includes excluded trials. Returned pairs have both outcomes for the same instance, repetition and seed. "
+                    + "Means weight each mutually valid pair equally. Outside training overlaps the screening subsets. "
+                    + "Unavailable subsets lack frozen membership or classification evidence.");
+            coverage(out, report.coverage().totals());
+        }
         for (String warning : report.warnings()) paragraph(out, warning);
         out.append("<h3>Campaign token usage</h3>"); usage(out, AutoLlmFileUtil.JSON.valueToTree(c.generationUsage)); out.append("</section>");
         out.append("<section id=trials><h2>Trial summary</h2>");
@@ -123,7 +130,7 @@ public final class AutoLlmReportHtml {
         }
         endTable(out); out.append("</section>");
         failures(out, report.trials());
-        for (var trial : report.trials()) trial(out, trial);
+        for (var trial : report.trials()) trial(out, trial, report.coverage().byTrial().get(trial.saved().number));
         out.append("<section id=evidence><h2>Configuration and evidence</h2>");
         if (report.datasetOrigin() != null && !report.datasetOrigin().isEmpty()) {
             paragraph(out, "Dataset selection provenance. Screening measurements below are historical and refer to their original baseline and host.");
@@ -173,7 +180,13 @@ public final class AutoLlmReportHtml {
         }
         endTable(out); out.append("</section>");
     }
-    private static void trial(StringBuilder out, AutoLlmPortableReport.Trial trial) {
+    private static void coverage(StringBuilder out, List<AutoLlmPairCoverage.Row> rows) {
+        table(out, "Subset", "Scheduled", "Returned", "Mutually valid", "Invalid", "Missing", "Matched SOTA mean", "Matched proposal mean");
+        for (var r : rows) row(out, r.subset(), r.scheduled(), r.returned(), r.valid(), r.invalid(), r.missing(), number(r.sotaMean()), number(r.proposalMean()));
+        endTable(out);
+    }
+
+    private static void trial(StringBuilder out, AutoLlmPortableReport.Trial trial, List<AutoLlmPairCoverage.Row> pairs) {
         var t = trial.saved(); out.append("<section class=trial id=trial-").append(t.number).append("><div class=eyebrow>Trial ").append(t.number).append("</div><h2>").append(escape(t.status)).append("</h2>");
         paragraph(out, "Host: " + Objects.toString(t.targetId,"Unassigned") + " · assignment: " + Objects.toString(t.activeAssignmentId,"Unavailable") + " · repairs: " + t.repairTurns + " · infrastructure retries: " + t.infrastructureRetries);
         paragraph(out, "Pilot seed: " + t.pilotSeed + " · tuning seed: " + t.tuningSeed + " · comparison seed: " + t.comparisonSeed);
@@ -193,6 +206,10 @@ public final class AutoLlmReportHtml {
         }
         out.append("<h3>Winner composition and tuned parameters</h3>"); paragraph(out, approach(trial.winner())); json(out, trial.winner());
         out.append("<h3>").append(trial.comparison() == null ? "Partial comparison evidence" : "Complete comparison").append("</h3>");
+        if (pairs != null) {
+            coverage(out, pairs);
+            paragraph(out, "The instance table below describes each algorithm’s successful runs separately.");
+        }
         table(out, "Instance", "SOTA mean", "Proposal mean", "Mean SOTA time (ms)", "Mean proposal time (ms)", "SOTA gap %", "Outcome", "Successful repetitions (SOTA / proposal)", "Evaluation outcomes");
         for (var instance : trial.partial()) {
             var sota = instance.algorithms().get("SOTA"); var proposal = instance.algorithms().get("IraceProposal");

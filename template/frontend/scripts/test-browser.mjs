@@ -518,9 +518,30 @@ if (!process.env.MORK_MONITOR_URL) {
           executionTimeMillis: { mean: 1000 },
           timeToOwnBestMillis: { mean: 500 },
         });
+        const full = {
+          subset: 'All final',
+          scheduled: 60,
+          returned: 60,
+          valid: 60,
+          invalid: 0,
+          missing: 0,
+          sotaMean: 100,
+          proposalMean: 95,
+        };
+        const partial = { ...full, returned: 59, valid: 57, invalid: 2, missing: 1 };
         body = {
           campaignId: comparisonCampaign.id,
           objective: url.searchParams.get('objective'),
+          coverage: {
+            objective: url.searchParams.get('objective'),
+            totals: [
+              { ...full, scheduled: 120, returned: 119, valid: 117, invalid: 2, missing: 1 },
+              { subset: 'Retained', scheduled: null },
+              { subset: 'Trivial', scheduled: null },
+              { ...full, subset: 'Outside training' },
+            ],
+            byTrial: { 1: [full], 2: [partial] },
+          },
           mode: url.searchParams.get('mode'),
           checkedAt: new Date().toISOString(),
           reference: 'Host-matched SOTA; equal instance weights',
@@ -1164,6 +1185,7 @@ try {
     await waitFor(
       `document.querySelector('.comparison-controls') && document.querySelectorAll('.highcharts-series-group .highcharts-graph').length === 60`,
     );
+    await waitFor(`document.querySelector('.trial-inspector .pair-coverage')`);
     const controls = `document.querySelectorAll('.comparison-controls select')`;
     assert.deepEqual(
       await evaluate(`Array.from(${controls}[0].options).map(option => option.textContent.trim())`),
@@ -1442,6 +1464,16 @@ try {
     await clickText('button', 'Back to campaign');
     await clickText('main > mat-tab-group > mat-tab-header [role=tab]', 'Results');
     await waitFor(`document.querySelector('main > mat-tab-group').textContent.includes('5%')`);
+    assert.deepEqual(
+      await evaluate(
+        `Array.from(document.querySelectorAll('.pair-coverage tbody tr:first-child td'), el => el.textContent.trim())`,
+      ),
+      ['120', '119', '117', '2', '1', '100', '95'],
+    );
+    assert.match(
+      await evaluate(`document.querySelector('.pair-coverage').textContent`),
+      /classification unavailable/,
+    );
     await writeFile(
       join(artifacts, 'autollm-results.png'),
       Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),

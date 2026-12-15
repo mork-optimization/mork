@@ -517,6 +517,34 @@ Polling uses `status.json`, which omits prompts, stack traces, winner payloads, 
 
 Cancel stops owned processes and confirms remote evidence collection. Resume preserves completed work, rejoins unresolved SSH jobs, and uses fresh attempts for interrupted work that needs restarting. Completed failed trials stay failed. Campaigns, screening and baseline checks share workspace ownership. Full target qualification, including requalification, refreshes every prerequisite result. Routine trial resume checks the saved host identity and allocation without replacing prerequisite evidence. The SSH preflight deadline covers the sum of all sequential check deadlines, their termination grace, and dispatch/identity overhead.
 
+## Paired comparison coverage
+
+Open **Results** for the campaign or a trial. The **Paired measurements** table shows coverage for all selected trials, including partial and failed trials. Use the same summary from the terminal or export the full breakdown to CSV.
+
+```bash
+python3 .agents/skills/mork-autollm/scripts/mork_autollm.py --workspace WORKSPACE \
+  compare --campaign ID --objective Cost --format markdown
+python3 .agents/skills/mork-autollm/scripts/mork_autollm.py --workspace WORKSPACE \
+  compare --campaign ID --objective Cost --coverage --format csv > coverage.csv
+```
+
+Add repeated `--trial N` options to restrict both the totals and the trial rows. Use `--mode MAXIMIZE` for a maximization objective. The default text and Markdown views include the totals by subset and one coverage row per trial. Use `--coverage` for every trial and subset, or `--instances` for individual instances in complete comparisons. For a large full response, use `--format json --output comparison.json`.
+
+| Column | Meaning |
+|---|---|
+| Scheduled | Approved final instances in the subset × repetitions, summed over the selected trials. |
+| Returned | Both SOTA and IraceProposal recorded a measured outcome for the same trial, frozen instance, repetition and expected seed. This includes failed outcomes. |
+| Mutually valid | Both succeeded exactly once and supplied a finite value of the selected objective. |
+| Invalid | Returned pairs that fail the validity check, including failures, timeouts, duplicate results and missing objective values. |
+| Missing | Scheduled pairs without both matching outcomes in the collected journals. This includes pending work, one-sided results and seed mismatches. |
+| SOTA and proposal means | Each mean uses the same mutually valid pairs, weighted equally. Empty samples have no mean. |
+
+**All final** covers the selected comparison population. **Retained** includes inconclusive cases kept by screening. **Trivial** counts only screened-out trivial cases actually included in the final selection. **Outside training** excludes every training instance and can overlap either screening subset. Do not add these overlapping rows together. For a published selection with a single saved screening, Mork matches historical classifications to the approved input hashes. Ambiguous matches, missing membership or missing screening evidence leave the affected rows unavailable. A known empty subset has zero scheduled pairs.
+
+The counts satisfy `scheduled = returned + missing` and `returned = valid + invalid`. For example, if the proposal fails on one of 30 repetitions, both matched means use the other 29. The trial remains excluded from headline statistics and rankings. Those continue to weight instances equally and require a complete, successful comparison. The raw per-algorithm summaries may include successful runs whose partner failed.
+
+The comparison API exposes `coverage.totals` and `coverage.byTrial`. Generating a portable report also writes the same objective and tables to `reports/pair-coverage.json`. These summaries use the saved journals and require no new solver runs.
+
 ## Portable campaign report
 
 The campaign dashboard's **Portable campaign report** section generates and downloads `reports/report.html`. It is a self-contained HTML document that opens without a running backend or external assets. Use the browser's Print command to save a PDF; the print layout includes every trial and attempt.
@@ -591,7 +619,7 @@ All paths below are relative to `/api/autollm`; endpoints are registered when th
 | `POST /campaigns/{id}/approve` | Accept a full proposal digest and return a compact receipt |
 | `PUT /campaigns/{id}/draft`, `/dataset` | Revise settings or exact dataset membership before launch |
 | `GET /objectives` | Ordered objective names and minimize/maximize directions; the dashboard selects the first and loads comparisons automatically |
-| `GET /campaigns/{id}/comparison?objective=Cost&ranking=NONE` | Host-matched aggregate tables without curve arrays; explicit optional ranking |
+| `GET /campaigns/{id}/comparison?objective=Cost&ranking=NONE` | Host-matched results and paired coverage. Use `includeInstances=false` for a compact response. Ranking is optional. |
 | `GET /campaigns/{id}/trials/{number}/remote-inspection` | Observe remote process/job evidence without reconciling it |
 | `POST /campaigns/{id}/recover` | Recover explicitly selected trials; per-trial outcomes |
 | `POST /campaigns/{id}/baseline-check` | Baseline build/reproducibility/metadata checks without tuning |

@@ -943,6 +943,33 @@ def backend_status(args):
     return result
 
 
+def comparison_table(rows, output_format):
+    if output_format == "csv":
+        import csv
+        csv.writer(sys.stdout).writerows(rows)
+        return
+    for i, row in enumerate(rows):
+        print(" | ".join("—" if c is None else str(c) for c in row))
+        if i == 0 and output_format == "markdown":
+            print(" | ".join("---" for _ in row))
+
+
+def pair_coverage(coverage, output_format, detailed):
+    rows = [["Trial", "Subset", "Scheduled", "Returned", "Mutually valid", "Invalid", "Missing", "SOTA mean", "Proposal mean"]]
+    for trial, subsets in [("Total", coverage["totals"]), *coverage["byTrial"].items()]:
+        for row in subsets:
+            if trial != "Total" and not detailed and row["subset"] != "All final":
+                continue
+            means = [row["sotaMean"], row["proposalMean"]]
+            if output_format != "csv":
+                means = [f"{v:.6g}" if v is not None else None for v in means]
+            rows.append([trial, row["subset"], row["scheduled"], row["returned"], row["valid"], row["invalid"], row["missing"], *means])
+    if output_format != "csv":
+        print("\nPaired measurements include excluded trials. Means use only mutually valid pairs.")
+        print("Outside training can overlap either screening subset. A dash means unavailable.\n")
+    comparison_table(rows, output_format)
+
+
 def operator(args, base):
     root = "/campaigns/" + quote(args.campaign, safe="")
     if args.command == "source":
@@ -982,8 +1009,13 @@ def operator(args, base):
     if args.command == "recover": return request(base, root + "/recover", {"trials": args.trial}, timeout=args.timeout)
     query = {"objective": args.objective, "mode": args.mode, "ranking": args.ranking}
     if args.trial: query["trials"] = ",".join(map(str, args.trial))
+    if args.coverage or (args.format != "json" and not args.instances):
+        query["includeInstances"] = "false"
     value = request(base, root + "/comparison?" + urlencode(query), timeout=args.timeout, output=getattr(args, "response_output", None) if args.format == "json" else None)
     if args.format == "json": return value
+    if args.coverage:
+        pair_coverage(value["coverage"], args.format, True)
+        return None
     rows = [["Trial", "Server", "Mean improvement %", "Wins", "Ties", "Losses", "Undefined percentages"]]
     if args.instances:
         rows = [["Trial", "Server", "Instance", "SOTA mean", "Proposal mean", "Proposal best", "Improvement %", "Repetitions", "SOTA ms", "Proposal ms", "Proposal time to own best ms"]]
@@ -994,14 +1026,12 @@ def operator(args, base):
             for instance in trial["instances"]:
                 sota, proposal = instance["sota"], instance["proposal"]
                 rows.append([trial["trial"], trial["targetId"], instance["instance"], sota["objective"]["mean"], proposal["objective"]["mean"], proposal["objective"]["best"], instance["improvementPercent"], f'{proposal["objective"]["count"]}/{trial["repetitions"]}', sota["executionTimeMillis"]["mean"], proposal["executionTimeMillis"]["mean"], proposal["timeToOwnBestMillis"]["mean"]])
-    if args.format == "csv":
-        import csv
-        csv.writer(sys.stdout).writerows(rows)
-    else:
-        print("Reference: " + value["reference"])
-        for i, row in enumerate(rows):
-            print(" | ".join(str(c) for c in row))
-            if i == 0 and args.format == "markdown": print(" | ".join("---" for _ in row))
+    if args.format != "csv":
+        print("Reference: " + value["reference"] + "\n")
+    comparison_table(rows, args.format)
+    if args.format != "csv":
+        pair_coverage(value["coverage"], args.format, False)
+        print()
         for trial, reason in value["excluded"].items(): print(f"Excluded trial {trial}: {reason}")
         if value.get("ranking"):
             print(value["rankingMethod"])
@@ -1172,7 +1202,9 @@ def main(argv=None):
             assignments.add_argument("--assignment")
             assignments.add_argument("--all-assignments", action="store_true")
         if name == "compare":
-            action.add_argument("--instances", action="store_true", help="Include per-instance measurements")
+            view = action.add_mutually_exclusive_group()
+            view.add_argument("--instances", action="store_true", help="Include per-instance measurements")
+            view.add_argument("--coverage", action="store_true", help="Show matched pair counts and means for every trial and subset, including excluded trials")
             action.add_argument("--ranking", choices=("NONE", "COMMON_SOTA"), default="NONE")
             action.add_argument("--objective", required=True)
             action.add_argument("--mode", choices=("MINIMIZE", "MAXIMIZE"), default="MINIMIZE")

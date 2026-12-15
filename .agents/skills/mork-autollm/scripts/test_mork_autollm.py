@@ -324,6 +324,31 @@ class OperatorClientTest(unittest.TestCase):
         for expected in ("PARTIAL STATUS", "2,500/10,000 (25.0%)", "1h 0m", "worker unavailable"):
             self.assertIn(expected, output.getvalue())
 
+    def test_comparison_keeps_partial_pairs_separate_from_headline_trials(self):
+        self.root = "/work"
+        row = dict(subset="All final", scheduled=4, returned=3, valid=2, invalid=1, missing=1, sotaMean=100, proposalMean=90)
+        unknown = dict.fromkeys(row)
+        unknown["subset"] = "Trivial"
+        result = {"reference": "SOTA", "trials": [], "excluded": {"2": "Blocked"},
+                  "coverage": {"totals": [row, unknown], "byTrial": {"2": [row, unknown]}}}
+        args = ["compare", "--campaign", "saved", "--objective", "Cost", "--trial", "2"]
+        for fmt in ("markdown", "text"):
+            _, output, request = self.cli([*args, "--format", fmt], [result])
+            self.assertIn("trials=2", request.call_args.args[1])
+            self.assertIn("includeInstances=false", request.call_args.args[1])
+            self.assertIn("Excluded trial 2: Blocked", output)
+            self.assertIn("2 | All final | 4 | 3 | 2 | 1 | 1 | 100 | 90", output)
+            self.assertIn("Total | Trivial | —", output)
+        _, output, _ = self.cli([*args, "--coverage", "--format", "csv"], [result])
+        self.assertIn("2,All final,4,3,2,1,1,100,90", output)
+        self.assertIn("2,Trivial,,,,,,,", output)
+        self.assertNotIn("Excluded", output)
+        _, output, request = self.cli([*args, "--format", "json"], [result])
+        self.assertNotIn("includeInstances", request.call_args.args[1])
+        self.assertEqual(result, json.loads(output))
+        _, _, request = self.cli([*args, "--instances"], [result])
+        self.assertNotIn("includeInstances", request.call_args.args[1])
+
     def test_trial_recovery_and_requalification_send_only_explicit_saved_ids(self):
         self.root = "/work"
         _, _, request = self.cli(["trial", "actions", "--campaign", "saved", "--number", "9"], [{"trials": {"9": {"fail": {"allowed": True}}}}])

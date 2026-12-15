@@ -52,6 +52,8 @@ final class AutoLlmReportFixture {
     /** Varied evidence and more than one dashboard page, for actual browser and print checks. */
     static AutoLlmCampaign chartCampaign(Path root) {
         var c = campaign(root); var first = c.trials.getFirst();
+        AutoLlmFileUtil.write(root.resolve("data/comparison-manifest.json"), Map.of("/gone/a", Map.of(), "/gone/b", Map.of()));
+        AutoLlmFileUtil.write(root.resolve("data/training-manifest.json"), Map.of("/gone/a", Map.of()));
         var generation = first.attempts.getFirst(); var preparation = first.attempts.get(1); var comparison = first.attempts.getLast();
         var nested = chartAttempt(first, 2, AutoLlmCampaign.AttemptStage.LOCAL_PREPARATION, "00:01:10", "00:01:20");
         preparation.number = 3; preparation.status = AutoLlmCampaign.AttemptStatus.FAILED;
@@ -87,7 +89,7 @@ final class AutoLlmReportFixture {
     static void result(Path root, AutoLlmCampaign.Trial trial, String instance, String role, int repetition, String state, double cost) {
         var row = new LinkedHashMap<String,Object>();
         row.put("id", UUID.randomUUID().toString()); row.put("kind", "evaluation-result"); row.put("measured", true); row.put("state", state);
-        row.put("instance", "/gone/"+instance); row.put("instanceId", instance); row.put("algorithm", role); row.put("iteration", "rep-"+repetition); row.put("seed", repetition);
+        row.put("instance", "/gone/"+instance); row.put("instanceId", instance); row.put("algorithm", role); row.put("iteration", Integer.toString(repetition)); row.put("seed", trial.comparisonSeed + repetition);
         row.put("objectives", Map.of("cost", cost, "quality", cost)); row.put("executionTimeNanos", 1000000000); row.put("timeToBestNanos", 500000000); row.put("properties", Map.of());
         AutoLlmFileUtil.append(root.resolve(trial.latestDirectory(AutoLlmCampaign.Stage.COMPARISON) + "/execution/events.jsonl"), row);
     }

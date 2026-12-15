@@ -44,6 +44,7 @@ public final class AutoLlmHtmlReports {
             requireAvailable(root);
             String immutable = "reports/report-" + queued.requestId() + ".html";
             Files.copy(temporary, root.resolve(immutable));
+            AutoLlmFileUtil.write(root.resolve("reports/pair-coverage.json"), snapshot.coverage());
             try { Files.move(temporary, root.resolve("reports/report.html"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temporary, root.resolve("reports/report.html"), StandardCopyOption.REPLACE_EXISTING); }
             result = new Status(queued.requestId(), "SUCCEEDED", queued.snapshotAt(), Instant.now().toString(), queued.selection(), queued.objectives(), immutable, null, exportFailure);

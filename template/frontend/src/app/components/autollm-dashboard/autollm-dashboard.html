@@ -1309,8 +1309,8 @@
               ><mat-card-content
                 ><h2>Proposal versus SOTA</h2>
                 <p>
-                  Each proposal is compared with SOTA measured on the same server; instances have
-                  equal weight. Trials with incomplete comparisons are excluded.
+                  Each proposal is compared with SOTA on the same server. Only complete trials count
+                  toward headline results, with equal weight per instance.
                 </p>
                 <div class="filters">
                   <mat-form-field appearance="outline" subscriptSizing="dynamic"
@@ -1359,6 +1359,13 @@
                     {{ results.trials.length }}/{{ campaign.trials.length }} complete comparisons ·
                     Updated {{ results.checkedAt | date: 'mediumTime' }}
                   </p>
+                  <ng-container
+                    *ngTemplateOutlet="
+                      pairCoverage;
+                      context: { $implicit: results.coverage.totals }
+                    "
+                  />
+                  <h3>Complete comparisons</h3>
                   <div class="table-scroll">
                     <table>
                       <thead>
@@ -1799,6 +1806,51 @@
     >
   }
 </main>
+<ng-template #pairCoverage let-rows>
+  <h3>Paired measurements · {{ store.results()?.objective }}</h3>
+  <p class="muted">
+    Includes excluded trials. A pair is returned when both solvers report an outcome for the same
+    instance, repetition and seed. Means use only mutually valid pairs, weighted equally. Outside
+    training can overlap either screening subset.
+  </p>
+  <div class="table-scroll">
+    <table class="pair-coverage">
+      <thead>
+        <tr>
+          <th>Subset</th>
+          <th>Scheduled</th>
+          <th>Returned</th>
+          <th>Mutually valid</th>
+          <th>Invalid</th>
+          <th>Missing</th>
+          <th>SOTA mean</th>
+          <th>Proposal mean</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (row of rows; track row.subset) {
+          <tr>
+            <th scope="row">{{ row.subset }}</th>
+            @if (row.scheduled === null) {
+              <td colspan="7" class="muted">Membership or classification unavailable</td>
+            } @else {
+              <td>{{ row.scheduled | number }}</td>
+              <td>{{ row.returned | number }}</td>
+              <td>
+                <strong>{{ row.valid | number }}</strong>
+              </td>
+              <td>{{ row.invalid | number }}</td>
+              <td>{{ row.missing | number }}</td>
+              <td>{{ (row.sotaMean | number: '1.0-3') ?? '—' }}</td>
+              <td>{{ (row.proposalMean | number: '1.0-3') ?? '—' }}</td>
+            }
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+</ng-template>
+
 <ng-template #inspector>
   @if (store.trial(); as trial) {
     <mat-card appearance="outlined" class="trial-inspector"
@@ -2059,6 +2111,14 @@
           >
           <mat-tab label="Results"
             ><ng-template matTabContent>
+              @if (store.results(); as results) {
+                @if (results.coverage.byTrial[trial.number]; as pairs) {
+                  <ng-container *ngTemplateOutlet="pairCoverage; context: { $implicit: pairs }" />
+                }
+                @if (results.excluded[trial.number]; as reason) {
+                  <p class="muted">Excluded from headline results · {{ reason }}</p>
+                }
+              }
               @if (selectedResult(); as run) {
                 <h3>{{ store.results()?.objective }} · {{ label(store.results()?.mode) }}</h3>
                 <p>
@@ -2123,7 +2183,7 @@
                   (page)="resultInstancePage.set($event.pageIndex)"
                   aria-label="Comparison instance pages"
                 />
-              } @else {
+              } @else if (!store.results()) {
                 <p>
                   Comparison statistics load automatically when objective definitions are available.
                   View campaign Results to change the objective.

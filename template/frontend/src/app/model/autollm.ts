@@ -494,7 +494,22 @@ export interface CampaignComparisonRun {
   undefinedPercentages: number;
   meanImprovementPercent: number | null;
 }
+export interface PairCoverage {
+  subset: string;
+  scheduled: number | null;
+  returned: number | null;
+  valid: number | null;
+  invalid: number | null;
+  missing: number | null;
+  sotaMean: number | null;
+  proposalMean: number | null;
+}
 export interface CampaignComparison {
+  coverage: {
+    objective: string;
+    totals: PairCoverage[];
+    byTrial: Record<string, PairCoverage[]>;
+  };
   campaignId: string;
   objective: string;
   mode: 'MINIMIZE' | 'MAXIMIZE';

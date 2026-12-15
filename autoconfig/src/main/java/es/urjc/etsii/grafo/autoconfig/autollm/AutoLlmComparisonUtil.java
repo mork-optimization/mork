@@ -61,10 +61,6 @@ public final class AutoLlmComparisonUtil {
             return progress;
         }
 
-        public synchronized int omittedEvents(Path file) {
-            try { return refresh(file).omitted; }
-            catch (IOException e) { throw new UncheckedIOException(e); }
-        }
         public synchronized Object summary(Path file) {
             try {
                 var progress = refresh(file);
@@ -93,10 +89,11 @@ public final class AutoLlmComparisonUtil {
                         "instances", instances, "omittedEvents", progress.omitted);
             } catch (IOException e) { throw new UncheckedIOException(e); }
         }
-        public synchronized List<MeasuredInstance> measured(Path file, String objective, FMode mode) {
+        synchronized Measurements measured(Path file, String objective, FMode mode, long seed, int repetitions) {
             try {
                 var result = new ArrayList<MeasuredInstance>();
-                for (var entry : refresh(file).instances.entrySet()) {
+                var progress = refresh(file);
+                for (var entry : progress.instances.entrySet()) {
                     var instance = entry.getValue(); var algorithms = new TreeMap<String,Measured>();
                     for (var a : instance.scores.entrySet()) {
                         var score = a.getValue().get(objective);
@@ -104,7 +101,8 @@ public final class AutoLlmComparisonUtil {
                     }
                     result.add(new MeasuredInstance(entry.getKey(), instance.path, instance.counts, algorithms));
                 }
-                return result;
+                var pairs = progress.pairs.summarize(seed, repetitions, objective);
+                return new Measurements(result, pairs, progress.omitted);
             } catch (IOException e) { throw new UncheckedIOException(e); }
         }
         public synchronized Object curves(Path file, String instanceId) {
@@ -123,6 +121,7 @@ public final class AutoLlmComparisonUtil {
             } catch (IOException e) { throw new UncheckedIOException(e); }
         }
     }
+    record Measurements(List<MeasuredInstance> instances, AutoLlmPairCoverage.Observations pairs, int omitted) {}
     public record Measured(StatisticsUtil.Summary objective, StatisticsUtil.Summary executionTimeMillis, StatisticsUtil.Summary timeToOwnBestMillis) {}
     public record MeasuredInstance(String instanceId, String instance, Map<String,Map<String,Integer>> counts, Map<String,Measured> algorithms) {}
     private static final class InstanceProgress {
@@ -135,6 +134,7 @@ public final class AutoLlmComparisonUtil {
     }
     private static final class Progress {
         final Object fileKey;
+        final AutoLlmPairCoverage.Index pairs = new AutoLlmPairCoverage.Index();
         long cursor, size; int omitted;
         java.nio.file.attribute.FileTime modified;
         final Map<String,InstanceProgress> instances = new LinkedHashMap<>();
@@ -144,11 +144,21 @@ public final class AutoLlmComparisonUtil {
         Progress(Object fileKey) { this.fileKey = fileKey; }
         void accept(Map<String,Object> event, Location location) {
             if (!"evaluation-result".equals(event.get("kind")) || !Boolean.TRUE.equals(event.get("measured"))) return;
-            String algorithm = (String)event.get("algorithm");
+            if (!(event.get("algorithm") instanceof String algorithm) || !(event.get("state") instanceof String)
+                    || !(event.get("instance") instanceof String path)) {
+                omitted++;
+                return;
+            }
+            pairs.accept(path, algorithm, event);
             counts.computeIfAbsent(algorithm, _ -> new TreeMap<>()).merge((String)event.get("state"), 1, Integer::sum);
-            var instance = instances.computeIfAbsent((String)event.get("instanceId"), _ -> new InstanceProgress((String)event.get("instance")));
+            var instance = instances.computeIfAbsent(Objects.toString(event.get("instanceId"), path), _ -> new InstanceProgress(path));
             instance.counts.computeIfAbsent(algorithm, _ -> new TreeMap<>()).merge((String)event.get("state"), 1, Integer::sum);
             if (!"SUCCEEDED".equals(event.get("state"))) return;
+            if (!(event.get("executionTimeNanos") instanceof Number) || !(event.get("timeToBestNanos") instanceof Number)
+                    || !(event.get("objectives") instanceof Map<?,?>)) {
+                omitted++;
+                return;
+            }
             instance.curves.add(location);
             instance.timing.computeIfAbsent(algorithm, _ -> new StatisticsUtil.OnlineAccumulator()).add(((Number)event.get("executionTimeNanos")).doubleValue() / 1_000_000);
             instance.bestTime.computeIfAbsent(algorithm, _ -> new StatisticsUtil.OnlineAccumulator()).add(((Number)event.get("timeToBestNanos")).doubleValue() / 1_000_000);

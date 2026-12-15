@@ -24,7 +24,7 @@ class AutoLlmPortableReportTest {
         var api = new AutoLlmController(null, store, null, null);
         for (String journal : List.of(complete + "{broken\n", complete.replace("/gone/a", "/gone/z"))) {
             Files.writeString(file, journal);
-            var result = (Map<?,?>) api.compare(c.id, "cost", FMode.MINIMIZE, AutoLlmComparisonReport.Ranking.NONE, Set.of(trial.number));
+            var result = (Map<?,?>) api.compare(c.id, "cost", FMode.MINIMIZE, AutoLlmComparisonReport.Ranking.NONE, Set.of(trial.number), true);
             assertTrue(((List<?>) result.get("trials")).isEmpty());
             assertEquals(report(c).trials().getFirst().exclusion(), ((Map<?,?>) result.get("excluded")).get(trial.number));
         }

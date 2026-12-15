@@ -9,22 +9,31 @@ import tools.jackson.databind.JsonNode;
 public final class AutoLlmComparisonReport {
     private AutoLlmComparisonReport() {}
     record Result(Run run, List<AutoLlmComparisonUtil.MeasuredInstance> rows, String exclusion, String journal) {}
-    static Result evaluate(AutoLlmCampaign c, Path root, AutoLlmCampaign.Trial t, String objective, FMode mode, AutoLlmComparisonUtil.Cache cache) {
+    static Result evaluate(AutoLlmCampaign c, Path root, AutoLlmCampaign.Trial t, String objective, FMode mode,
+                           AutoLlmComparisonUtil.Cache cache, AutoLlmPairCoverage coverage) {
         var partial = new ArrayList<AutoLlmComparisonUtil.MeasuredInstance>();
         AutoLlmComparisonReport.Run comparison = null; String exclusion = null;
         String relative = null;
         String comparisonDir = t.latestDirectory(AutoLlmCampaign.Stage.COMPARISON);
         if (objective == null) exclusion = "Objective and direction are not selected";
-        else if (comparisonDir == null) exclusion = "Comparison has not started";
-        else {
+        else if (comparisonDir == null) {
+            coverage.missing(t.number);
+            exclusion = "Comparison has not started";
+        } else {
             relative = comparisonDir + "/execution/events.jsonl"; Path journal = AutoLlmFileUtil.inside(root, relative);
             try {
-                if (!AutoLlmEvidenceFiles.exists(journal)) throw new IllegalStateException("Comparison evidence is not collected");
-                partial.addAll(cache.measured(journal, objective, mode));
-                if (cache.omittedEvents(journal) != 0) throw new IllegalStateException("Comparison journal contains omitted or malformed events");
-                if (t.status != AutoLlmCampaign.TrialStatus.SUCCEEDED) throw new IllegalStateException("Trial is " + t.status + "; partial results excluded from headline statistics");
+                if (!AutoLlmEvidenceFiles.exists(journal)) {
+                    coverage.missing(t.number);
+                    return new Result(null, partial, "Comparison evidence is not collected", relative);
+                }
+                var measurements = cache.measured(journal, objective, mode, t.comparisonSeed, c.config.comparison().repetitions());
+                partial.addAll(measurements.instances());
                 var expected = expectedInstances(root, t);
                 var local = AutoLlmPoolUtil.localInstances(c, root, t);
+                String pairError = coverage.add(t, measurements.pairs(), expected, local);
+                if (measurements.omitted() != 0) throw new IllegalStateException("Comparison journal contains omitted or malformed events");
+                if (t.status != AutoLlmCampaign.TrialStatus.SUCCEEDED) throw new IllegalStateException("Trial is " + t.status + "; partial results excluded from headline statistics");
+                if (pairError != null) throw new IllegalStateException(pairError);
                 var seen = new HashSet<String>();
                 for (var row : partial) {
                     String identity = expected.get(local.apply(row.instance()));
@@ -33,7 +42,10 @@ public final class AutoLlmComparisonReport {
                 var identities = new HashSet<>(expected.values());
                 if (!seen.equals(identities)) throw new IllegalStateException("Missing approved comparison instances");
                 comparison = AutoLlmComparisonReport.run(t.number, t.targetId, c.config.comparison().repetitions(), identities.size(), relative, partial, mode);
-            } catch (RuntimeException e) { exclusion = e.getMessage(); }
+            } catch (RuntimeException e) {
+                coverage.unavailable(t.number);
+                exclusion = e.getMessage();
+            }
         }
         return new Result(comparison, partial, exclusion, relative);
     }
@@ -58,6 +70,18 @@ public final class AutoLlmComparisonReport {
     public record Run(int trial, String targetId, int repetitions, String journal, List<Row> instances,
                       int wins, int ties, int losses, int undefinedPercentages, Double meanImprovementPercent) {}
     public record Ranked(int trial, double meanImprovementPercent) {}
+
+    record Summary(int trial, String targetId, int repetitions, int instanceCount, int wins, int ties, int losses,
+                   int undefinedPercentages, Double meanImprovementPercent) {}
+
+    static List<Summary> summaries(List<Run> runs) {
+        var summaries = new ArrayList<Summary>();
+        for (var run : runs) {
+            summaries.add(new Summary(run.trial(), run.targetId(), run.repetitions(), run.instances().size(),
+                    run.wins(), run.ties(), run.losses(), run.undefinedPercentages(), run.meanImprovementPercent()));
+        }
+        return summaries;
+    }
 
     public static Run run(int trial, String target, int repetitions, int expectedInstances, String journal,
                           List<AutoLlmComparisonUtil.MeasuredInstance> instances, FMode mode) {
