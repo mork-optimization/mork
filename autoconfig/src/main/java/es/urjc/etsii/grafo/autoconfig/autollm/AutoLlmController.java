@@ -300,10 +300,10 @@ public class AutoLlmController {
             if (Files.isRegularFile(directory.resolve("model-selection.json"))) progress.put("modelSelection", AutoLlmFileUtil.read(directory.resolve("model-selection.json"), Object.class));
             progress.put("elapsedMillis", java.time.Duration.between(java.time.Instant.parse(attempt.startedAt), attempt.finishedAt == null ? java.time.Instant.now() : java.time.Instant.parse(attempt.finishedAt)).toMillis());
             Path remote = directory.resolve("remote-status.json");
-            if (attempt.substage != null) remote = directory.resolve(switch (attempt.substage) { case BUILD -> "build"; case METADATA -> "check"; case PROBES -> Files.isRegularFile(directory.resolve("probe/remote-status.json")) ? "probe" : "check"; case PILOT -> "pilot"; default -> ""; }).resolve("remote-status.json");
+            if (attempt.substage != null) remote = directory.resolve(switch (attempt.substage) { case BUILD -> "build"; case METADATA -> "check"; case PROBES -> Files.isRegularFile(directory.resolve("probe/remote-status.json")) ? "probe" : "check"; case SEED_REPLAY -> "seed-replay"; case PILOT -> "pilot"; default -> ""; }).resolve("remote-status.json");
             if (Files.exists(remote)) progress.put("remote", AutoLlmFileUtil.read(remote, Object.class));
             if (attempt.stage.generation()) progress.put("generation", GenerationProgressUtil.refresh(directory));
-            for (String name : List.of("execution/tuning-progress.json", "pilot/execution/tuning-progress.json", "execution/tuning-status.json", "check/execution/probes.json", "probe/execution/probes.json")) {
+            for (String name : List.of("execution/tuning-progress.json", "pilot/execution/tuning-progress.json", "execution/tuning-status.json", "seed-replay/execution/deadline-probes.json", "seed-replay/execution/probes.json", "check/execution/probes.json", "probe/execution/probes.json")) {
                 if (Files.exists(directory.resolve(name))) {
                     var value = AutoLlmFileUtil.read(directory.resolve(name), tools.jackson.databind.JsonNode.class);
                     var observed = EvaluationProgress.observe(directory.resolve(name), value);

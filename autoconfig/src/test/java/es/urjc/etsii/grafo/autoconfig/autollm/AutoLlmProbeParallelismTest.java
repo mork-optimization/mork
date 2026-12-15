@@ -60,6 +60,8 @@ class AutoLlmProbeParallelismTest {
     private AutoconfigRunState state;
     private SolutionValidator<TestSolution, TestInstance> validator;
     private AutoLlmCheckOrchestrator<TestSolution, TestInstance> orchestrator;
+    private MockEnvironment environment;
+    private long secondSeedDelayNanos;
     private IntConsumer evaluate = score -> {};
     private String previousDirectory;
 
@@ -99,7 +101,7 @@ class AutoLlmProbeParallelismTest {
                     var metric = Metrics.get("Test");
                     assertTrue(metric.getValues().isEmpty(), "Each probe needs fresh metrics, including when reusing a worker");
                     evaluate.accept(score);
-                    metric.add(metric.getReferenceNanoTime(), score);
+                    metric.add(metric.getReferenceNanoTime() + (score == 2 ? secondSeedDelayNanos : 0), score);
                     return new TestSolution(instance, score);
                 }
             };
@@ -127,7 +129,7 @@ class AutoLlmProbeParallelismTest {
         AutoLlmFileUtil.write(baseline, List.of());
         Path config = temp.resolve("config.json");
         AutoLlmFileUtil.write(config, AutoLlmConfig.defaults());
-        var environment = new MockEnvironment().withProperty("autollm.child.config-file", config.toString())
+        environment = new MockEnvironment().withProperty("autollm.child.config-file", config.toString())
                 .withProperty("autollm.child.baseline-components-file", baseline.toString())
                 .withProperty("advanced.scan-pkgs", "probefixtures");
         orchestrator = new AutoLlmCheckOrchestrator<>(environment, space, builder, instances, evaluator, state,
@@ -217,13 +219,60 @@ class AutoLlmProbeParallelismTest {
         else {
             var error = assertThrows(AutoLlmFailureUtil.StageException.class, () -> orchestrator.run("--autollm-probe"));
             assertEquals(failure.equals("seed") ? "SEED_PROBE" : "COMPONENT_PROBE", error.failure().code());
-            assertEquals(AutoLlmFailureUtil.Category.COMPONENT, error.failure().category());
+            assertEquals(failure.equals("seed") ? AutoLlmFailureUtil.Category.UNKNOWN : AutoLlmFailureUtil.Category.COMPONENT,
+                    error.failure().category());
         }
         var outcomes = outcomes();
         assertEquals(3, outcomes.size(), "Keep every completed seed and component result even when one is rejected");
         assertEquals("Inf 0", outcomes.get(failure.equals("seed") ? "seed-0" : "ProbeNew"));
         assertEquals(3, results().size());
         assertEquals(0, state.status().budget().used());
+    }
+
+    @Test void lateFirstCostReplaysOnlyTheRejectedSeedWithItsOriginalIndex() throws Exception {
+        solver.setIgnoreInitialMillis(1000);
+        solver.setIntervalDurationMillis(9000);
+        solver.setSeed(7123);
+        secondSeedDelayNanos = 1_814_325_796L;
+        var error = assertThrows(AutoLlmFailureUtil.StageException.class, () -> orchestrator.run("--autollm-probe"));
+        assertTrue(error.getMessage().contains("INVALID_AUC"), error.getMessage());
+        var file = temp.resolve("failed-seeds.json");
+        var request = AutoLlmFileUtil.read(file, AutoLlmCheckOrchestrator.SeedProbe.class);
+        assertEquals(new AutoLlmCheckOrchestrator.SeedProbe(List.of(1), "instance.dat", 7123, 1000, 9000, false, null), request);
+
+        Path replay = Files.createDirectory(temp.resolve("replay"));
+        System.setProperty(ExecutionJournalUtil.DIRECTORY_PROPERTY, replay.toString());
+        environment.setProperty("autollm.child.failed-seeds-file", file.toString());
+        orchestrator.run("--autollm-seed-replay");
+        var result = AutoLlmFileUtil.read(replay.resolve("seed-replay.json"), AutoLlmCheckOrchestrator.SeedReplay.class);
+        assertEquals(request, result.probe());
+        assertTrue(result.failures().get("seed-1").contains("INVALID_AUC"));
+        var rows = new ArrayList<Map<String, Object>>();
+        for (var event : AutoLlmFileUtil.events(replay.resolve("events.jsonl")))
+            if ("evaluation-result".equals(event.get("kind"))) rows.add(event);
+        assertEquals(1, rows.size());
+        assertEquals("seed-1", rows.getFirst().get("configurationId"));
+        assertEquals(7123, rows.getFirst().get("seed"));
+        assertEquals(0, state.status().budget().used());
+    }
+
+    @Test void multipleRejectedSeedsTakePrecedenceOverComponentFailures() {
+        evaluate = score -> { if (score == 3) throw new IllegalStateException("Component failure"); };
+        when(validator.validate(any())).thenReturn(ValidationResult.fail("Invalid frozen solution"));
+        var error = assertThrows(AutoLlmFailureUtil.StageException.class, () -> orchestrator.run("--autollm-probe"));
+        assertEquals("SEED_PROBE", error.failure().code());
+        var request = AutoLlmFileUtil.read(temp.resolve("failed-seeds.json"), AutoLlmCheckOrchestrator.SeedProbe.class);
+        assertEquals(List.of(0, 1), request.indexes());
+    }
+
+    @Test void replayRefusesDifferentScoringSettings() {
+        Path file = temp.resolve("failed-seeds.json");
+        AutoLlmFileUtil.write(file, new AutoLlmCheckOrchestrator.SeedProbe(List.of(0), "instance.dat",
+                (int) solver.getSeed(), 1000, 9000, false, null));
+        environment.setProperty("autollm.child.failed-seeds-file", file.toString());
+        var error = assertThrows(AutoLlmFailureUtil.StageException.class, () -> orchestrator.run("--autollm-seed-replay"));
+        assertEquals("SEED_REPLAY_MISMATCH", error.failure().code());
+        assertTrue(results().isEmpty());
     }
 
     private void assertSuccessfulOutcomes() {

@@ -37,7 +37,7 @@ public class AutoLlmCampaign {
         public Stage committedStage() { return this == REPAIR ? Stage.GENERATION : Stage.valueOf(name()); }
         public TrialStatus trialStatus() { return TrialStatus.valueOf(name()); }
     }
-    public enum PreparationStage { BUILD, DEPENDENCIES, METADATA, PROBES, PILOT }
+    public enum PreparationStage { BUILD, DEPENDENCIES, METADATA, PROBES, SEED_REPLAY, PILOT }
     public int schemaVersion = SCHEMA_VERSION;
     public String id;
     public AutoLlmConfig config;

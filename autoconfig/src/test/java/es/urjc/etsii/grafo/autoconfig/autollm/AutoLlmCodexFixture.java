@@ -72,7 +72,7 @@ public class AutoLlmCodexFixture {
         String name = arguments.contains("mismatch-fixture") && !resume ? "fixture.MissingNew" : "fixture.GreedyNew";
         manifest.put("generatedComponents", readOnly || arguments.contains("empty-fixture") ? List.of() :
                 List.of(Map.of("className", name, "role", "constructive", "description", "Greedy fixture")));
-        manifest.put("blacklist", null);
+        manifest.put("blacklist", arguments.contains("seed-replay-fixture") ? "GeneratedFilter" : null);
         int position = Arrays.asList(args).indexOf("--output-last-message");
         AutoLlmFileUtil.write(Path.of(args[position + 1]), manifest);
         System.out.println("{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":10}}");

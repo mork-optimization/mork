@@ -41,6 +41,8 @@ Leave concurrency at its configured default unless requested otherwise. Generati
 
 Start with compact `status --campaign ID`. Use explicit `--json` or `campaign get` for needed detail, bounded `logs`/`diagnose` for evidence, and `watch` for generation activity. Watch starts at a recent tail and bounds activity to 4 KiB per event/256 KiB per invocation; use `--history` or `--unlimited-output` explicitly. Use `--output FILE` for large responses. Keep unavailable progress unknown; remote contact timestamps are not evaluation progress. Distinguish tuning finished, evidence collected and comparison finished; process existence alone is not progress.
 
+Mork replays rejected frozen seeds on the unchanged baseline before requesting repairs. For `BASELINE_SEED_PROBE`, report the seed, instance, failure and timing settings from `diagnose`. For `INVALID_AUC`, compare the first recorded cost with the scoring start. Keep the approved settings and repair budget intact.
+
 Use `remote --campaign ID --trial N` for stale, blocked or contradictory remote observations; add `--assignment ID` or `--all-assignments` for recorded historical owners. Use backend recovery eligibility and scoped `recover --campaign ID --trial N` (repeat for selected trials); resume a stopped campaign first. Rejoin saved jobs and retain seeds/assignments. Infrastructure failures do not consume component repairs. Never mark a blocked trial failed merely for slowness.
 
 Do not replay a mutation after an uncertain response: inspect saved state first. WAITING_FOR_REMOTE does not establish failure; CANCELLATION_PENDING does not confirm termination. Reconcile and collect evidence before conflicting work. Repair collection/reporting without repeating completed experiments.

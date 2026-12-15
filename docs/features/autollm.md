@@ -460,6 +460,18 @@ Seed/component probes use the shared `instances.path.reference` override when co
 
 All supplied seeds and reachable component representatives are submitted as one preflight batch. Evaluations run concurrently in the execution host's existing worker pool, bounded by its resolved worker count; a single-worker target executes the same batch sequentially. Each evaluation keeps its own algorithm, random state, metrics and watchdog deadline, and writes its journal result as it finishes. Configuration construction, aggregate `probes.json` writes, and acceptance checks stay sequential. The aggregate outcomes are written in request order after the batch finishes; individual progress and failures remain available in the evaluation journal during execution. Probe evaluations do not consume the main tuning counter, and the pilot starts only after the existing seed/component acceptance checks pass.
 
+### Replaying rejected frozen seeds
+
+When a generated trial rejects a frozen seed during preparation, `SEED_REPLAY` runs the failed seeds from that batch against the unchanged baseline JAR on the same worker. It uses the original seed indexes and solver random seed, the same training instance and scoring window or explicit deadline, and the project's original filters. Mork encodes the seeds against the baseline's search space. Each replay has the same probe timeout. A successful trial batch, a failure confined to a generated component, or a stock control requires no replay.
+
+- If any replayed seed fails, `BASELINE_SEED_PROBE` blocks the trial in preparation without spending a repair. Review the baseline, host load and budget. For `INVALID_AUC`, check whether the first objective value arrived by the start of scoring. For example, a first cost at 1.814 seconds misses a one-second AUC start even with a ten-second total budget.
+- If every replayed seed passes, Mork sends the original failure and the replay result to the ordinary component repair process. A passing replay still allows for timing variability.
+- An interrupted replay can rejoin its saved work. Missing or inconsistent evidence blocks repair. A replay consumes no tuning evaluations and never changes the approved timing settings.
+
+The preparation attempt retains the original `check/execution/failed-seeds.json` and `failure.json`, plus `seed-replay/execution/seed-replay.json` and the replay evaluation journal. The helper includes the replay records in `diagnose`.
+
+### Generation and repair instructions
+
 Source instructions allow changing the existing project exploration filter to prune composition branches while keeping every supplied seed encodable and executable. Adding a second active exploration filter can make dependency injection ambiguous; add one only when the project has none. Inventory blacklists exclude entire component classes and cannot replace branch-specific exploration rules.
 
 Generation and repair instructions require measuring the actual emitted irace parameter declaration count before submitting a proposal. Metadata-only search-space checks are permitted; agents must not run their own pilot, tuning, or comparison. If the space exceeds the configured cap, prune and recheck while preserving every supplied seed. Overlapping composition wrappers are a useful first target: for example, exclude `SequentialImprover` when `VND` is enabled and no seed requires it, or prune nested wrappers. This is a search-budget choice; the wrappers have different execution semantics. The controller independently enforces the cap before probes and tuning, and returns failures as repair feedback.

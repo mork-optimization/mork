@@ -455,9 +455,7 @@ public final class AutoLlmTrialRunner {
                 String localPreparation = t.outputDirectory(LOCAL_PREPARATION);
                 List<String> expected = localPreparation == null ? List.of() : List.of("--autollm.child.expected-space=" +
                         AutoLlmFileUtil.canonicalHash(AutoLlmFileUtil.read(model.path(localPreparation).resolve("check/execution/search-space.json"), Object.class)));
-                substage(c, a, PreparationStage.PROBES);
-                child(c, t, jar, dir.resolve("check"), "--autollm-probe", 0, c.config.execution().searchSpaceTimeoutMillis()
-                        + c.config.preparation().probeDurationMillis() + c.config.execution().startupTimeoutMillis(), expected);
+                trialProbes(c, t, a, jar, dir, expected);
                 verifyPortfolio(c, t, dir);
                 publishProbeResults(dir);
                 substage(c, a, PreparationStage.PILOT);
@@ -516,6 +514,58 @@ public final class AutoLlmTrialRunner {
             return null;
         });
     }
+    private void trialProbes(AutoLlmExecutionContext c, AutoLlmCampaign.Trial trial, AutoLlmCampaign.Attempt attempt,
+                             Path jar, Path dir, List<String> expected) {
+        long timeout = c.config.execution().searchSpaceTimeoutMillis() + c.config.preparation().probeDurationMillis()
+                + c.config.execution().startupTimeoutMillis();
+        Path check = dir.resolve("check");
+        Path failed = check.resolve("execution/failed-seeds.json");
+        substage(c, attempt, PreparationStage.PROBES);
+        try {
+            // Rejoining an interrupted replay must not replace the original failing batch.
+            if (Files.isRegularFile(failed) && Files.isRegularFile(check.resolve("collection-completed.json")))
+                throw childFailure(check, "Missing original seed failure");
+            child(c, trial, jar, check, "--autollm-probe", 0, timeout, expected);
+        } catch (AutoLlmFailureUtil.StageException original) {
+            if (!"SEED_PROBE".equals(original.failure().code())) throw original;
+            if (c.config.generation().stockControl())
+                throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.BASELINE, "BASELINE_SEED_PROBE",
+                        "Stock control failed. " + original.getMessage(), check);
+            if (!Files.isRegularFile(failed))
+                throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "SEED_REPLAY_UNVERIFIED",
+                        "Cannot identify the failed seed and input for baseline replay. " + original.getMessage(), check);
+            substage(c, attempt, PreparationStage.SEED_REPLAY);
+            verifyBaselineSeeds(c, trial, failed, dir.resolve("seed-replay"), timeout);
+            throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.COMPONENT, "SEED_PROBE",
+                    original.getMessage() + ". The same seeds passed on the unchanged baseline. Inspect trial changes and timing variability.", dir);
+        }
+    }
+
+    private void verifyBaselineSeeds(AutoLlmExecutionContext c, AutoLlmCampaign.Trial trial, Path failed, Path replay, long timeout) {
+        var request = AutoLlmFileUtil.read(failed, AutoLlmCheckOrchestrator.SeedProbe.class);
+        try {
+            child(c, trial, baselineArtifact(c), replay, "--autollm-seed-replay", 0, timeout,
+                    List.of("--autollm.child.failed-seeds-file=" + failed));
+        } catch (AutoLlmFailureUtil.StageException error) {
+            if (error.failure().category() != AutoLlmFailureUtil.Category.COMPONENT) throw error;
+            throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.BASELINE, "BASELINE_REPLAY_FAILED",
+                    "The unchanged baseline could not complete the seed replay. " + error.getMessage(), replay);
+        }
+        Path result = replay.resolve("execution/seed-replay.json");
+        var outcome = Files.isRegularFile(result) ? AutoLlmFileUtil.read(result, AutoLlmCheckOrchestrator.SeedReplay.class) : null;
+        if (outcome == null || outcome.failures() == null || !request.equals(outcome.probe()))
+            throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "SEED_REPLAY_UNVERIFIED",
+                    "Missing or mismatched baseline seed replay evidence. Inspect the failed probe and replay logs.", replay);
+        if (!outcome.failures().isEmpty()) {
+            String budget = request.deadlineMillis() == null
+                    ? "AUC scoring starts at " + request.ignoreInitialMillis() + " ms and lasts " + request.intervalDurationMillis() + " ms."
+                    : "Deadline " + request.deadlineMillis() + " ms.";
+            throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.BASELINE, "BASELINE_SEED_PROBE",
+                    "Unchanged baseline also rejected frozen seeds on " + request.instance() + " " + outcome.failures()
+                            + ". " + budget + " Review the baseline and timing settings before resuming.", result);
+        }
+    }
+
     @FunctionalInterface private interface StageOperation {
         String run(AutoLlmCampaign.Attempt attempt, Path directory) throws IOException;
     }
@@ -592,7 +642,8 @@ public final class AutoLlmTrialRunner {
         if (t != null && t.artifact() != null && !artifactHash.equals(AutoLlmFileUtil.read(root.resolve("frozen/artifact.json"), Map.class).get("sha256"))) throw new IllegalStateException("Frozen artifact was modified");
         long seed = t == null ? c.config.seed() : mode.equals("--default") ? t.comparisonSeed : mode.equals("--autoconfig") && pilotMillis == 0 ? t.tuningSeed : t.pilotSeed;
         int workers = workloads.workers(c.config, root);
-        boolean validation = mode.equals("--autollm-probe") || mode.equals("--autoconfig") && pilotMillis > 0;
+        boolean replay = mode.equals("--autollm-seed-replay");
+        boolean validation = replay || mode.equals("--autollm-probe") || mode.equals("--autoconfig") && pilotMillis > 0;
         var args = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin/java").toString(), validation ? "-ea" : "-da", "-Xmx" + c.config.execution().heap(),
                 "-Dmork.execution.directory=" + output.resolve("execution"), "-Dmork.execution.expected-workers=" + workers, "-Dmork.execution.phase-timeout=" + c.config.execution().phaseTimeoutMillis(), "-Dmork.execution.watchdog-grace=" + c.config.execution().watchdogGraceMillis(),
                 "-jar", jar.toString(), mode, "--server.address=127.0.0.1", "--server.port=0", "--event.webserver.stop-on-execution-end=true",
@@ -614,8 +665,9 @@ public final class AutoLlmTrialRunner {
             }
         }
         if (t != null) args.addAll(3, List.of("-Dmork.execution.assignment=" + t.activeAssignmentId, "-Dmork.execution.target=" + t.targetId, "-Dmork.execution.pool-revision=" + t.targetRevision, "-Dmork.execution.campaign=" + c.id, "-Dmork.execution.trial=" + t.number, "-Dmork.execution.tuning-seed=" + t.tuningSeed, "-Dmork.execution.artifact-sha256=" + artifactHash));
-        if (t != null) { args.add("--autollm.child.baseline-components-file=" + executionRoot.resolve("baseline/components.json")); if (t.blacklist != null && !t.blacklist.isBlank()) args.add("--blacklist=" + t.blacklist); }
-        boolean newFilter = t != null && t.blacklist != null && !t.blacklist.isBlank();
+        boolean newFilter = t != null && !replay && t.blacklist != null && !t.blacklist.isBlank();
+        if (t != null && !replay) args.add("--autollm.child.baseline-components-file=" + executionRoot.resolve("baseline/components.json"));
+        if (newFilter) args.add("--blacklist=" + t.blacklist);
         boolean detailedTiming = false;
         for (String argument : c.config.project().runArguments()) {
             if (argument.split("=", 2)[0].replace("-", "").replace("_", "").equalsIgnoreCase("solver.timestats")) { detailedTiming = Boolean.parseBoolean(argument.split("=", 2)[1]); continue; }

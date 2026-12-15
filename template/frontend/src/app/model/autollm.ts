@@ -49,7 +49,7 @@ export type AutoLlmAttemptStage =
   | 'TUNING'
   | 'WINNER_EXPORT'
   | 'COMPARISON';
-export type AutoLlmPreparationStage = 'BUILD' | 'DEPENDENCIES' | 'METADATA' | 'PROBES' | 'PILOT';
+export type AutoLlmPreparationStage = 'BUILD' | 'DEPENDENCIES' | 'METADATA' | 'PROBES' | 'SEED_REPLAY' | 'PILOT';
 export type ScreeningStatus =
   | 'DRAFT'
   | 'RUNNING'

@@ -51,8 +51,17 @@ class AutoLlmLifecycleIT {
         assertFalse(ProcessHandle.of(((Number) owner.get("pid")).longValue()).map(ProcessHandle::isAlive).orElse(false));
         for (var event : AutoLlmFileUtil.events(directory.resolve("execution/events.jsonl"))) if ("evaluation-result".equals(event.get("kind"))) assertEquals("INTERRUPTED", event.get("state"));
     }
+    @ParameterizedTest @ValueSource(strings = {"seed-replay", "seed-replay-incomplete"})
+    void onlyVerifiedBaselineSuccessAllowsSeedRepair(String mode) throws Exception {
+        runTwoTrials(mode);
+    }
+
     @ParameterizedTest @ValueSource(strings = {"stock", "partial", "readonly", "blocked", "empty", "mismatch", "component", "archive", "baseline", "framework", "transient", "persistent", "quota-generation", "quota-repair", "quota-repeat", "capacity-generation", "capacity-repair", "capacity-repeat"})
     void twoTrialsRetainIndependentDataAndContinueAfterFailure(String mode) throws Exception {
+        runTwoTrials(mode);
+    }
+
+    private void runTwoTrials(String mode) throws Exception {
         boolean archiveFailure = mode.equals("archive");
         Path repo = temp.resolve("baseline"); Files.createDirectories(repo.resolve("src/main/java")); Files.writeString(repo.resolve("src/main/java/Original.java"), "// original\n");
         for (var entry : AutoLlmCodexFixture.BASELINE_SOURCES.entrySet()) Files.writeString(repo.resolve(entry.getKey()), entry.getValue());
@@ -71,11 +80,13 @@ class AutoLlmLifecycleIT {
         String generatorModel = switch (mode) {
             case "stock" -> null;
             case "partial", "readonly", "blocked", "empty", "mismatch" -> mode + "-fixture";
+            case "seed-replay", "seed-replay-incomplete" -> "seed-replay-fixture";
             case "archive" -> "missing-archive-fixture";
             case "framework" -> "fixture-model";
             default -> mode.startsWith("quota-") || mode.startsWith("capacity-") ? mode + "-fixture" : "repair-fixture";
         };
-        var settings = new AutoLlmConfig(new AutoLlmConfig.Project(repo.toString(), "HEAD", buildCommand, "target/project.jar", null), temp.resolve("campaigns").toString(), 2, 1234L, 299,
+        var runArguments = mode.startsWith("seed-replay") ? List.of("--fixture.seed-replay=" + mode, "--whitelist=OriginalFilter") : null;
+        var settings = new AutoLlmConfig(new AutoLlmConfig.Project(repo.toString(), "HEAD", buildCommand, "target/project.jar", runArguments), temp.resolve("campaigns").toString(), 2, 1234L, 299,
                 "sota.json", null, "train.index", "comparison.index", new AutoLlmConfig.Generation(null, cli.toString(), null, null, generatorModel, null, null, mode.equals("stock")), new AutoLlmConfig.Preparation(5000L, 5000L, 1, null, null, null, null, null),
                 new AutoLlmConfig.Tuning(100, 2L, 20L, false), new AutoLlmConfig.Comparison(2, 20L), new AutoLlmConfig.Execution(2, 50L, 5000L, 5000L, 5000L, 5000L, 5000L, 10000L, "128m", null, null));
         var failures = new java.util.concurrent.atomic.AtomicInteger(mode.equals("transient") ? 2 : mode.equals("persistent") ? 3 : 0);
@@ -138,6 +149,41 @@ class AutoLlmLifecycleIT {
             assertEquals(1, prerequisiteChecks.get(), "Qualification must check R dependencies once, including relocation and all trials");
             assertEquals("fake-r-version", campaign.targets.get("local").versions.get("r-packages"));
             Path campaignRoot = store.directory(created.id);
+            if (mode.equals("seed-replay-incomplete")) {
+                for (var trial : campaign.trials) {
+                    assertEquals(AutoLlmCampaign.TrialStatus.BLOCKED, trial.status, trial.failure);
+                    assertEquals("SEED_REPLAY_UNVERIFIED", trial.problem.code(), trial.failure);
+                    assertEquals(0, trial.repairTurns);
+                    assertNull(trial.outputDirectory(AutoLlmCampaign.Stage.TUNING));
+                }
+                assertEquals(2, generations.get());
+                return;
+            }
+            if (mode.equals("seed-replay")) {
+                var first = campaign.trials.getFirst();
+                assertEquals(AutoLlmCampaign.TrialStatus.BLOCKED, first.status, first.failure);
+                assertEquals("BASELINE_SEED_PROBE", first.problem.code(), first.failure);
+                assertEquals(AutoLlmFailureUtil.Category.BASELINE, first.problem.category());
+                assertTrue(first.problem.message().contains("INVALID_AUC"));
+                assertTrue(first.problem.message().contains("2 ms"));
+                assertEquals(0, first.repairTurns);
+                assertEquals(AutoLlmCampaign.Stage.PREPARATION, first.nextStage);
+                assertEquals(AutoLlmCampaign.PreparationStage.SEED_REPLAY, first.attempts.getLast().substage);
+                Path attempt = campaignRoot.resolve(first.attempts.getLast().directory);
+                assertFalse(Files.exists(attempt.resolve("pilot")));
+                assertNull(first.outputDirectory(AutoLlmCampaign.Stage.TUNING));
+                assertTrue(Files.isRegularFile(attempt.resolve("check/execution/failed-seeds.json")));
+                assertTrue(Files.isRegularFile(attempt.resolve("seed-replay/execution/seed-replay.json")));
+                var second = campaign.trials.get(1);
+                assertEquals(AutoLlmCampaign.TrialStatus.SUCCEEDED, second.status, second.failure);
+                assertEquals(1, second.repairTurns);
+                assertEquals(3, generations.get());
+                var original = second.attempts.get(2);
+                assertEquals("SEED_PROBE", original.problem.code());
+                assertTrue(original.problem.message().contains("passed on the unchanged baseline"));
+                assertEquals(2, second.assignments.size());
+                return;
+            }
             for (var completed : campaign.trials) {
                 Path directory = campaignRoot.resolve(completed.executionDirectory());
                 if (!completed.status.terminal() || !Files.exists(directory.resolve("frozen/executable-fingerprint.json"))) continue;

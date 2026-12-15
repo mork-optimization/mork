@@ -45,8 +45,9 @@ class AutoLlmProbeInstanceTest {
 
     @SuppressWarnings("unchecked")
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void probesUseTheSharedReferenceInsteadOfTheFirstTrainingInstance(boolean explicit) throws Exception {
+    @ValueSource(strings = {"automatic", "explicit", "deadline-replay"})
+    void probesUseTheSharedReferenceInsteadOfTheFirstTrainingInstance(String scenario) throws Exception {
+        boolean explicit = !scenario.equals("automatic");
         Path slow = Files.writeString(temp.resolve("A-slow.txt"), "slow");
         Path fast = Files.writeString(temp.resolve("Z-fast.txt"), "fast");
         Path index = Files.writeString(temp.resolve("training.index"), slow.getFileName() + "\n" + fast.getFileName());
@@ -96,6 +97,21 @@ class AutoLlmProbeInstanceTest {
         try {
             Context.Configurator.setObjectives(Objective.of("Test", FMode.MINIMIZE,
                     TestSolution::getScore, TestMove::getScoreChange));
+            if (scenario.equals("deadline-replay")) {
+                var request = new AutoLlmCheckOrchestrator.SeedProbe(List.of(0), slow.toString(), (int) solver.getSeed(),
+                        solver.getIgnoreInitialMillis(), solver.getIntervalDurationMillis(), solver.isLogScaleArea(), 50L);
+                var failed = temp.resolve("failed-seeds.json");
+                AutoLlmFileUtil.write(failed, request);
+                environment.setProperty("autollm.child.failed-seeds-file", failed.toString());
+                orchestrator.run("--autollm-seed-replay");
+                verify(evaluator, never()).preflightBatch(anyList());
+                verify(evaluator).preflightBatch(argThat(requests -> requests.size() == 1
+                        && requests.getFirst().getName().equals("deadline-seed-0")
+                        && requests.getFirst().getInstance().equals(slow.toString())), eq(50L));
+                var result = AutoLlmFileUtil.read(temp.resolve("execution/seed-replay.json"), AutoLlmCheckOrchestrator.SeedReplay.class);
+                assertEquals(new AutoLlmCheckOrchestrator.SeedReplay(request, Map.of()), result);
+                return;
+            }
             orchestrator.run("--autollm-probe");
             verify(evaluator).preflightBatch(anyList());
             if (explicit) {

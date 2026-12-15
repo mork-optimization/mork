@@ -785,7 +785,7 @@ def diagnose(args, base):
     output = Path(args.output).resolve(); output.parent.mkdir(parents=True, exist_ok=True)
     total, included, evidence, log_tails, omitted = 0, 0, 0, 0, 0
     errors = {}
-    evidence_names = {"write-check.json", "generation-verification.json", "build-diagnostics.json", "failure.json", "dependency-differences.json", "dependencies.json", "probes.json", "check.json", "remote-status.json", "remote-job.json", "generation-progress.json", "terminal.json"}
+    evidence_names = {"write-check.json", "generation-verification.json", "build-diagnostics.json", "failure.json", "dependency-differences.json", "dependencies.json", "probes.json", "deadline-probes.json", "failed-seeds.json", "seed-replay.json", "check.json", "remote-status.json", "remote-job.json", "generation-progress.json", "terminal.json"}
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         def save(name, data):
             nonlocal total
