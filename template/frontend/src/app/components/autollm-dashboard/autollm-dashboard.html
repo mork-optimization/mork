@@ -94,27 +94,34 @@
                       [value]="config.project.artifact"
                       (change)="update('project.artifact', $event)"
                   /></mat-form-field>
-                  <mat-form-field appearance="outline" subscriptSizing="dynamic">
-                    <mat-label>Generation agent</mat-label>
-                    <mat-select [value]="config.generation.agent" (selectionChange)="generationAgent($event.value)">
-                      <mat-option value="CODEX">Codex</mat-option>
-                      <mat-option value="CLAUDE_CODE">Claude Code</mat-option>
-                    </mat-select>
-                  </mat-form-field>
-                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                    ><mat-label>Generation model</mat-label
-                    ><input
-                      matInput
-                      [value]="config.generation.model ?? ''"
-                      (change)="update('generation.model', $event)"
-                  /></mat-form-field>
-                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                    ><mat-label>Reasoning effort (blank uses agent default)</mat-label
-                    ><input
-                      matInput
-                      [value]="config.generation.reasoningEffort ?? ''"
-                      (change)="update('generation.reasoningEffort', $event)"
-                  /></mat-form-field>
+                  <label>
+                    <input type="checkbox" [checked]="!!config.generation.stockControl"
+                      (change)="stockControl($any($event.target).checked)" />
+                    Stock control · Tune the existing components without generation or repairs
+                  </label>
+                  @if (!config.generation.stockControl) {
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+                      <mat-label>Generation agent</mat-label>
+                      <mat-select [value]="config.generation.agent" (selectionChange)="generationAgent($event.value)">
+                        <mat-option value="CODEX">Codex</mat-option>
+                        <mat-option value="CLAUDE_CODE">Claude Code</mat-option>
+                      </mat-select>
+                    </mat-form-field>
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                      ><mat-label>Generation model</mat-label
+                      ><input
+                        matInput
+                        [value]="config.generation.model ?? ''"
+                        (change)="update('generation.model', $event)"
+                    /></mat-form-field>
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                      ><mat-label>Reasoning effort (blank uses agent default)</mat-label
+                      ><input
+                        matInput
+                        [value]="config.generation.reasoningEffort ?? ''"
+                        (change)="update('generation.reasoningEffort', $event)"
+                    /></mat-form-field>
+                  }
                   <details>
                     <summary>Build and prompt options</summary>
                     <mat-form-field appearance="outline" subscriptSizing="dynamic"
@@ -124,22 +131,24 @@
                         [value]="config.project.buildCommand | json"
                         (change)="buildCommand($event)"
                     /></mat-form-field>
-                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                      ><mat-label>Custom prompt file (optional)</mat-label
-                      ><input
-                        matInput
-                        [value]="config.generation.promptFile ?? ''"
-                        (change)="update('generation.promptFile', $event)"
-                    /></mat-form-field>
-                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                      ><mat-label>Prompt override (optional)</mat-label
-                      ><textarea
-                        matInput
-                        rows="6"
-                        [value]="config.generation.prompt ?? ''"
-                        (change)="update('generation.prompt', $event)"
-                      ></textarea>
-                    </mat-form-field>
+                    @if (!config.generation.stockControl) {
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Custom prompt file (optional)</mat-label
+                        ><input
+                          matInput
+                          [value]="config.generation.promptFile ?? ''"
+                          (change)="update('generation.promptFile', $event)"
+                      /></mat-form-field>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Prompt override (optional)</mat-label
+                        ><textarea
+                          matInput
+                          rows="6"
+                          [value]="config.generation.prompt ?? ''"
+                          (change)="update('generation.prompt', $event)"
+                        ></textarea>
+                      </mat-form-field>
+                    }
                   </details>
                 </div>
                 <div class="actions">
@@ -390,15 +399,17 @@
                           [value]="config.maxParameters"
                           (change)="update('maxParameters', $event, true)"
                       /></mat-form-field>
-                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                        ><mat-label>Repair turns</mat-label
-                        ><input
-                          matInput
-                          type="number"
-                          min="0"
-                          [value]="config.preparation.maxRepairs"
-                          (change)="update('preparation.maxRepairs', $event, true)"
-                      /></mat-form-field>
+                      @if (!config.generation.stockControl) {
+                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                          ><mat-label>Repair turns</mat-label
+                          ><input
+                            matInput
+                            type="number"
+                            min="0"
+                            [value]="config.preparation.maxRepairs"
+                            (change)="update('preparation.maxRepairs', $event, true)"
+                        /></mat-form-field>
+                      }
                     </div>
                   </details>
                 </div>
@@ -530,15 +541,17 @@
                           [value]="config.preparation.localHeap ?? '2g'"
                           (change)="update('preparation.localHeap', $event)"
                       /></mat-form-field>
-                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
-                        ><mat-label>Concurrent generation sessions</mat-label
-                        ><input
-                          matInput
-                          type="number"
-                          min="1"
-                          [value]="config.generation.maxConcurrentSessions"
-                          (change)="update('generation.maxConcurrentSessions', $event, true)"
-                      /></mat-form-field>
+                      @if (!config.generation.stockControl) {
+                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                          ><mat-label>Concurrent generation sessions</mat-label
+                          ><input
+                            matInput
+                            type="number"
+                            min="1"
+                            [value]="config.generation.maxConcurrentSessions"
+                            (change)="update('generation.maxConcurrentSessions', $event, true)"
+                        /></mat-form-field>
+                      }
                     </div>
                   </details>
                   <button
@@ -567,7 +580,7 @@
                     <dt>Trials</dt>
                     <dd>{{ config.trials }}</dd>
                     <dt>Generation model</dt>
-                    <dd>{{ config.generation.model || 'Choose a model before approval' }}</dd>
+                    <dd>{{ config.generation.stockControl ? 'Stock control · no generation' : config.generation.model || 'Choose a model before approval' }}</dd>
                     <dt>Tuning</dt>
                     <dd>
                       {{ config.tuning.evaluations | number }} evaluations per trial ·
@@ -1800,6 +1813,14 @@
               ><span aria-current="page">Trial {{ trial.number }}</span>
             </nav>
             <h2 tabindex="-1">Trial {{ trial.number }} · {{ label(trial.status) }}</h2>
+            @if (trial.portfolio; as portfolio) {
+              @if (portfolio.status === 'STOCK_CONTROL') {
+                <p>Stock control · no generated components</p>
+              } @else {
+                <p>{{ portfolio.status === 'PARTIAL' ? 'Partial' : 'Complete' }} portfolio ·
+                  {{ portfolio.count }} verified {{ portfolio.count === 1 ? 'addition' : 'additions' }}</p>
+              }
+            }
           </div>
           <div class="actions">
             <button mat-button [disabled]="trialPosition() <= 0" (click)="adjacentTrial(-1)">

@@ -17,7 +17,7 @@ class ClaudeCodeBackendTest {
         Files.writeString(cli, "#!/bin/sh\nexec '" + Path.of(System.getProperty("java.home"), "bin/java") + "' -cp '" + System.getProperty("java.class.path").replace("'", "'\\''") + "' " + AutoLlmClaudeFixture.class.getName() + " \"$@\"\n");
         assertTrue(cli.toFile().setExecutable(true));
         var config = new AutoLlmConfig(null, null, null, null, null, null, null, null, null,
-                new AutoLlmConfig.Generation(AutoLlmConfig.Agent.CLAUDE_CODE, cli.toString(), null, null, mode, null, 1), null, null, null,
+                new AutoLlmConfig.Generation(AutoLlmConfig.Agent.CLAUDE_CODE, cli.toString(), null, null, mode, null, 1, false), null, null, null,
                 new AutoLlmConfig.Execution(1, 100L, 2000L, 5000L, 5000L, 5000L, 5000L, 5000L, "128m", null, null));
         var runner = new GenerationTaskRunner(new AutoLlmProcessRunner(), new MockEnvironment().withProperty("CLAUDE_CONFIG_DIR", home.toString()));
         if (mode.equals("success")) {

@@ -34,6 +34,17 @@ class OperatorClientTest(unittest.TestCase):
                     client.configuration(args, "http://localhost")
                 self.assertEqual(request.call_args.args[2]["generation"], dict(expected, maxConcurrentSessions=3))
 
+    def test_stock_control_cannot_be_silently_discarded_by_an_older_controller(self):
+        with tempfile.TemporaryDirectory() as root:
+            overrides, output = Path(root) / "overrides.json", Path(root) / "config.json"
+            overrides.write_text(json.dumps({"generation": {"stockControl": True}}))
+            args = SimpleNamespace(agent="CODEX", overrides=str(overrides), workspace=root, output=str(output), spring=False)
+            default = {"workspace": root, "generation": {"model": "chosen"}}
+            with patch.object(client, "request", side_effect=[default, {"configuration": default}]):
+                with self.assertRaisesRegex(RuntimeError, "stockControl"):
+                    client.configuration(args, "http://localhost")
+            self.assertFalse(output.exists())
+
     def test_edit_uses_saved_proposal_configuration_without_loading_agent_defaults(self):
         with tempfile.TemporaryDirectory() as self.root:
             proposal = Path(self.root) / "proposal.json"
@@ -777,6 +788,18 @@ class CampaignV8OutputTest(unittest.TestCase):
                  "progress": {"1": {"capacityWait": {"retries": 2, "nextRetryAt": "soon", "deadline": "later"}, "quotaRetryAt": "tomorrow"}}, "partial": False, "errors": {}}
         self.assertIn("retry 2 at soon", client.status_table(value))
         self.assertIn("tomorrow", client.status_table(value))
+
+    def test_status_and_watch_distinguish_partial_and_stock_portfolios(self):
+        campaign = {"kind": "campaign", "id": "test", "status": "SUCCEEDED", "trials": [
+            {"number": 1, "status": "SUCCEEDED", "portfolio": {"status": "PARTIAL", "count": 2}},
+            {"number": 2, "status": "SUCCEEDED", "portfolio": {"status": "STOCK_CONTROL", "count": 0}}]}
+        table = client.status_table({"baseUrl": "localhost", "checkedAt": "now", "campaign": campaign,
+                                     "partial": False, "errors": {}})
+        self.assertIn("PARTIAL (2 new)", table)
+        self.assertIn("STOCK_CONTROL (0 new)", table)
+        line = client.watch_line(campaign)
+        self.assertIn("portfolio=PARTIAL additions=2", line)
+        self.assertIn("portfolio=STOCK_CONTROL additions=0", line)
 
     def test_cleanup_status_survives_controller_shutdown(self):
         with tempfile.TemporaryDirectory() as directory:

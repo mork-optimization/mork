@@ -56,6 +56,7 @@ autollm:
     agent: CODEX
     executable: codex
     max-concurrent-sessions: 2
+    stock-control: false
     # Optional: prompt-file, prompt, model, reasoning-effort.
   preparation:
     probe-duration-millis: 600000
@@ -179,7 +180,7 @@ Work       134,400 pairs, 268,800 final solver runs
 | Values | Source and meaning |
 |---|---|
 | `id`, `digest`, `approvedDigest`, `status`, `amendment` | Saved campaign, current canonical proposal and any recorded approval. A short SHA is for display only. `project`, `commit`, `reference` and `objective` identify the artifact, source and fixed comparison. Ambiguous objective metadata is reported as unknown. |
-| `generation`, session and repair limits | Effective agent, exact model and effort used for generation and repairs. Missing effort uses the agent default. Provider comes from the chosen CLI. Mork never switches models automatically. |
+| `generation`, session and repair limits | Effective agent, exact model and effort used for generation and repairs. Missing effort uses the agent default. Provider comes from the chosen CLI. Mork never switches models automatically. An explicit stock control shows zero sessions and repairs. |
 | `trials`, `previousTrials`, `remainingTrials`, `seed`, `tuning` | The proposed total includes already allocated trials. The tuning budget equals proposed trials × evaluations per trial. Each solver horizon adds the ignored and scored windows in milliseconds. |
 | `dataset`, `comparison`, `pairs`, `solverRuns` | Counts use the exact ordered indexes and recorded screening decisions. Unavailable classifications are null. Each trial compares its winner with the reference on the same host and seeds. Pairs equal trials × final cases × repetitions. Each pair takes two solver runs. |
 | `minLimitMillis`, `maxLimitMillis`, `tuningHours`, `comparisonHours` | Selected hosts must agree with the baseline fingerprint and cover every final input. Unresolved limits and comparison hours are null. Hours assume full solver horizons and exclude generation, builds, screening, repairs and scheduling. |
@@ -188,7 +189,7 @@ Work       134,400 pairs, 268,800 final solver runs
 
 ### Edit and compare revisions
 
-For example, save `{"trials":10,"comparison":{"repetitions":30,"timeLimitMillis":10000}}` as `CHANGES.json`. Use the downloaded proposal as the base to preserve the saved agent and other settings. Explicitly switching agents clears the previous executable, model and reasoning effort before applying overrides. Choose a model before approval.
+For example, save `{"trials":10,"comparison":{"repetitions":30,"timeLimitMillis":10000}}` as `CHANGES.json`. Use the downloaded proposal as the base to preserve the saved agent and other settings. Explicitly switching agents clears the previous executable, model and reasoning effort before applying overrides. Choose a model before approval for generated trials.
 
 ```text
 config --base DETAILS.json --overrides CHANGES.json --output EDITED.json
@@ -425,6 +426,8 @@ SSH integration tests create an isolated loopback `sshd` with temporary keys and
 
 ## Trial lifecycle
 
+By default, every trial must add at least one algorithm component. To tune the **unchanged baseline** as a control, explicitly select the stock control in the dashboard or include `{"generation":{"stockControl":true}}` in the overrides file passed to `config --overrides CHANGES.json --output EDITED.json`. Review the stock control label before approval. This choice applies to the whole campaign and changes its approval digest. It skips generation, agent checks and repairs, requires no model, and still runs preparation, tuning and comparison. Its compiled inventory must equal the baseline. A failed generation never switches modes.
+
 1. **Generate:** the selected backend (`codex exec --json` or `claude -p --output-format stream-json`) works in a fresh clone and returns a structured inventory/component/filter manifest. Shared source instructions are appended to every generation and repair turn, including custom prompts and resumed conversations. They preserve existing code with exceptions for the project's exploration filter and additive model support, described below. All newly discovered algorithm components must end in `New`; utility and supporting classes are exempt.
 2. **Prepare:** Mork independently runs the build/tests, checks dependency contents, constructs the actual search space, checks the parameter limit and seed encodings, executes seeds and targeted component probes, and runs a short real autoconfig pilot. Fingerprint version 2 ignores ZIP timestamps/order and only the generated root `builddef.lst` entry in `mork`/`mork-common` dependencies. All class files and other resources remain checked; raw JAR and excluded metadata hashes remain evidence. Mismatches list the exact changed archive entries. Generation/startup and individual evaluations have bounded deadlines and a configured heap.
 3. **Repair or pause:** positively attributed component failures return diagnostics through the selected backend’s exact-session resume command. Up to `max-repairs` completed repair turns are allowed. Infrastructure, integrity and unclassified failures pause in `NEEDS_ATTENTION` without charging component repairs. Transient infrastructure failures allow two retries, retaining each attempt and its diagnostics. A compiler failure naming a changed source can be attributed; a generic failed build or unchanged framework test is not sufficient evidence for component repair.
@@ -433,11 +436,21 @@ Explicit agent usage-limit responses enter `WAITING_FOR_QUOTA` and resume the sa
 
 Explicit model-capacity errors enter `WAITING_FOR_CAPACITY`, keeping the model and conversation unchanged. The checkpoint, progress API, operator and dashboard expose `capacityWait` with the first failure, retry count, diagnostic, next retry and deadline. Delays use equal jitter: 15–30 seconds initially, doubling to a 150–300 second range. The one-hour deadline survives controller restarts. Expiry pauses the trial with `CODEX_CAPACITY_EXHAUSTED`; explicit recovery starts a new budget while preserving prior attempts. Waiting releases the generation slot, remains cancellable and consumes neither component repairs nor infrastructure retries. An error before a conversation exists retries initiation; otherwise retries resume the exact conversation. Evidence-archive failures still block as integrity errors. No fallback models are selected automatically.
 
-Campaign approval requires an explicit `generation.model`; Mork does not choose a default model for the user. Draft creation, screening and baseline preparation may leave it unset. The proposal’s `generation` section and the dashboard/helper approval view show the model for generation and repairs, reasoning effort, provider policy and the absence of automatic model fallback. Blank reasoning effort is clearly labeled as an unpinned agent default. Provider selection comes from the selected CLI configuration on initial launch; resumed sessions retain their observed provider. Set `generation.reasoningEffort` too when a pinned effort is required. Model and reasoning settings are part of the reviewed digest, so changing either requires renewed approval. Approval and launch reject a missing model even through direct API calls.
+Campaigns that generate components require an explicit `generation.model` at approval. Draft creation, screening and baseline preparation may leave it unset. The proposal’s `generation` section and the dashboard/helper approval view show the model for generation and repairs, reasoning effort, provider policy and the absence of automatic model fallback. Blank reasoning effort is clearly labeled as an unpinned agent default. Provider selection comes from the selected CLI configuration on initial launch; resumed sessions retain their observed provider. Set `generation.reasoningEffort` too when a pinned effort is required. Model and reasoning settings are part of the reviewed digest, so changing either requires renewed approval. The same model requirement applies to direct API approvals and launches for generated trials.
 
 Each generation attempt retains `model-selection.json` with the requested model, launch selection and observed model/provider from the exact archived session. Missing observations remain explicitly unavailable or partial. When the model was implicit, resuming a known conversation supplies its observed model and provider instead of reselecting from changing defaults. These details are also available in trial progress and the dashboard.
 4. **Tune:** a verified component set, search space, and JAR are frozen. Main tuning starts in a fresh directory with the original seeds and the fixed evaluation budget. Pilot elites and racing state are not reused.
 5. **Compare:** a separate JVM runs exactly `SOTA` and `IraceProposal`, with paired repetition seeds and the same outer restart policy and per-instance time budgets. It uses the existing validator, metrics, Excel serializer, and customization hook.
+
+### Verifying a generated portfolio
+
+The agent runs the supplied Python 3 write check in the assigned checkout at the start of **every** generation and repair turn, including resumes. The check writes a temporary file in the checkout and leaves a unique receipt in `.mork-metadata`. The controller collects it and saves `write-check.json` in the attempt directory. A successful CLI exit or a receipt from an earlier turn cannot substitute for this check.
+
+The agent returns `generationStatus` in `manifest.json`. Use `COMPLETE` for finished work, `PARTIAL` for a usable, nonempty portfolio with outstanding work described in `limitations`, or `BLOCKED` when work cannot proceed. Every usable manifest must list the entire current set of additions in `generatedComponents` with qualified class names, roles and descriptions. Exclude helpers and removed additions.
+
+During local preparation and again on the assigned worker before the pilot, Mork compares the compiled, unfiltered algorithm inventory with that worker's baseline. The difference must exactly match the manifest, with no baseline components missing. See `check/execution/generation-verification.json` in the preparation attempt for added, missing, undeclared and removed classes. The trial's `portfolio` records `COMPLETE`, `PARTIAL` or `STOCK_CONTROL` and the number of additions independently of which components the tuned winner uses.
+
+Missing write evidence, a reported blocker, an empty or invalid manifest, or an inventory mismatch pauses the trial before tuning. Inspect the attempt diagnostics, correct permissions or the underlying issue and resume the campaign. A failed write check consumes no component repair. A local inventory mismatch sends the discrepancy back to the same conversation on resume.
 
 Java assertions are enabled for seed/component probes and the short preparation pilot. Main tuning and the final SOTA/proposal comparison explicitly disable assertions in their fresh JVMs, avoiding per-move debug validation during measured optimization. Metadata checks and winner export also disable assertions. Maven tests keep assertions enabled. Final solution validation still runs during tuning and comparison.
 
@@ -605,7 +618,7 @@ campaign from a different agent does not change the campaign's generation backen
 Use `generation.agent` (`CODEX` or `CLAUDE_CODE`), `generation.executable`,
 `generation.model`, `generation.reasoningEffort`, and
 `generation.maxConcurrentSessions`. The default backend is Codex; Claude defaults
-to executable `claude`. Select a model explicitly before reviewing the proposal.
+to executable `claude`. For generated trials, select a model explicitly before reviewing the proposal.
 Agent, model and effort changes require a revised proposal and approval. There is
 no automatic model or agent fallback. `execution.generationTimeoutMillis` controls
 the hard deadline for each generation attempt.

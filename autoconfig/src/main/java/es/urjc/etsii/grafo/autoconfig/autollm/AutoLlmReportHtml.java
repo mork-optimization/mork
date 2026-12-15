@@ -132,7 +132,8 @@ public final class AutoLlmReportHtml {
         paragraph(out, "Baseline commit: " + Objects.toString(c.baselineCommit, "Unavailable"));
         paragraph(out, "Campaign created: " + c.createdAt + " · execution started: " + Objects.toString(c.startedAt,"Unavailable") + " · stopped: " + Objects.toString(c.stoppedAt,"Unavailable"));
         if (c.config != null) {
-            paragraph(out, "Generation agent: " + c.config.generation().agent() + " · model: " + c.config.generation().model() + " · reasoning effort: " + Objects.toString(c.config.generation().reasoningEffort(), "agent default"));
+            if (c.config.generation().stockControl()) paragraph(out, "Stock control · no generation or repairs");
+            else paragraph(out, "Generation agent: " + c.config.generation().agent() + " · model: " + c.config.generation().model() + " · reasoning effort: " + Objects.toString(c.config.generation().reasoningEffort(), "agent default"));
             out.append("<h3>Budgets and execution settings</h3>");
             json(out, Map.of("tuning", c.config.tuning(), "comparison", c.config.comparison(), "preparation", c.config.preparation(), "execution", c.config.execution()));
         }
@@ -183,7 +184,8 @@ public final class AutoLlmReportHtml {
         for (var stage : trial.stages()) row(out, AutoLlmReportCharts.stageLabel(stage.name()), time(stage.millis())); endTable(out);
         paragraph(out, "Elapsed trial span: " + time(trial.elapsed()) + " · summed known attempts: " + time(trial.attemptMillis()));
         out.append("<h3>Generated components</h3>");
-        if (trial.components().isEmpty()) paragraph(out, "Structured component inventory unavailable. Saved generation notes appear below.");
+        if (t.portfolio != null) paragraph(out, "Verified portfolio · " + t.portfolio.status() + " · " + t.portfolio.count() + " additions");
+        else if (trial.components().isEmpty()) paragraph(out, "Structured component inventory unavailable. Saved generation notes appear below.");
         for (var component : trial.components()) {
             out.append("<div class=component><h4>").append(escape(component.name())).append("</h4>");
             paragraph(out, component.role() + " · " + (component.verified() ? "Verified final inventory" : "Manifest only; final verification unavailable") + (component.selected() ? " · Used by winner" : ""));

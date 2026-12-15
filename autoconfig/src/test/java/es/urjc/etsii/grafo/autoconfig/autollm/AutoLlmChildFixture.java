@@ -18,13 +18,16 @@ public class AutoLlmChildFixture {
         ExecutionJournalUtil.write("assertions.json", Map.of("application", assertions,
                 "moves", Move.class.desiredAssertionStatus(), "solutions", Solution.class.desiredAssertionStatus()));
         ExecutionJournalUtil.write("readiness.json", Map.of("startedAtMillis", System.currentTimeMillis(), "pid", ProcessHandle.current().pid()));
+        boolean generated = AutoLlmChildFixture.class.getResource("/FixtureUtil.class") != null;
+        var components = generated ? List.of("Dummy", "fixture.GreedyNew") : List.of("Dummy");
         if (Arrays.asList(args).contains("--autollm-inventory")) {
-            ExecutionJournalUtil.write("components.json", List.of("Dummy")); ExecutionJournalUtil.write("search-space.json", Map.of("parameters", 2));
+            ExecutionJournalUtil.write("components.json", components); ExecutionJournalUtil.write("search-space.json", Map.of("parameters", 2));
         } else if (Arrays.asList(args).contains("--autollm-check") || Arrays.asList(args).contains("--autollm-probe")) {
             var training = Files.readAllLines(Path.of(flags.get("--instances.path.irace")));
             var comparison = Files.readAllLines(Path.of(flags.get("--instances.path.autollm-comparison")));
-            ExecutionJournalUtil.write("components.json", List.of("Dummy")); ExecutionJournalUtil.write("search-space.json", Map.of("parameters", 2));
-            ExecutionJournalUtil.write("check.json", Map.of("training", training, "comparison", comparison, "parameters", 2, "added", List.of()));
+            ExecutionJournalUtil.write("components.json", components);
+            ExecutionJournalUtil.write("search-space.json", Map.of("parameters", 2));
+            ExecutionJournalUtil.write("check.json", Map.of("training", training, "comparison", comparison, "parameters", 2, "added", generated ? List.of("GreedyNew") : List.of()));
             var budgets = new LinkedHashMap<String,Long>(); for (String path : comparison) budgets.put(path, 20L);
             ExecutionJournalUtil.write("comparison-time-limits.json", budgets);
             if (Arrays.asList(args).contains("--autollm-probe")) {

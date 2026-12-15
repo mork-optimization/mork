@@ -14,6 +14,11 @@ public class AutoLlmBuildFixture {
         if (Files.exists(generated) && javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", "target", generated.toString()) != 0) {
             throw new IllegalStateException("Generated fixture component failed compilation");
         }
-        Files.copy(Path.of("template.jar"), Path.of("target/project.jar"), StandardCopyOption.REPLACE_EXISTING);
+        Path jar = Files.copy(Path.of("template.jar"), Path.of("target/project.jar"), StandardCopyOption.REPLACE_EXISTING);
+        if (Files.exists(generated)) {
+            try (var archive = FileSystems.newFileSystem(jar)) {
+                Files.copy(Path.of("target/FixtureUtil.class"), archive.getPath("/FixtureUtil.class"));
+            }
+        }
     }
 }

@@ -19,7 +19,7 @@ class GenerationTaskRunnerIT {
         Files.writeString(cli, "#!/bin/sh\nexport CODEX_HOME='" + home + "'\nexec '" + Path.of(System.getProperty("java.home"), "bin/java") + "' -cp '" + System.getProperty("java.class.path").replace("'", "'\\''") + "' " + AutoLlmCodexFixture.class.getName() + " \"$@\"\n");
         assertTrue(cli.toFile().setExecutable(true));
         var config = new AutoLlmConfig(null, null, null, null, null, null, null, null, null,
-                new AutoLlmConfig.Generation(null, cli.toString(), null, null, outcome.startsWith("capacity") ? "capacity-fixture" : outcome.startsWith("quota") ? "quota-fixture" : outcome.equals("failure") ? "fail-fixture" : outcome.equals("success") ? null : "hang-fixture", null, null), null, null, null,
+                new AutoLlmConfig.Generation(null, cli.toString(), null, null, outcome.startsWith("capacity") ? "capacity-fixture" : outcome.startsWith("quota") ? "quota-fixture" : outcome.equals("failure") ? "fail-fixture" : outcome.equals("success") ? null : "hang-fixture", null, null, false), null, null, null,
                 new AutoLlmConfig.Execution(1, 50L, 2000L, 5000L, 5000L, 5000L, 5000L, 5000L, "128m", null, null));
         var runner = spy(new GenerationTaskRunner(new AutoLlmProcessRunner(), new MockEnvironment().withProperty("CODEX_HOME", home.toString())));
         Runnable task = () -> runner.run(config, checkout, output, "custom fixture prompt", null, () -> {
@@ -46,8 +46,10 @@ class GenerationTaskRunnerIT {
         try (var input = getClass().getResourceAsStream("/autollm/source-instructions.txt")) {
             sourceInstructions = new String(java.util.Objects.requireNonNull(input).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         }
-        String expectedPrompt = "custom fixture prompt\n\n" + sourceInstructions;
-        assertEquals(expectedPrompt, Files.readString(output.resolve("prompt.txt")));
+        String expectedPrompt = Files.readString(output.resolve("prompt.txt"));
+        assertTrue(expectedPrompt.startsWith("custom fixture prompt"));
+        assertTrue(expectedPrompt.contains("write-check.py"));
+        assertTrue(expectedPrompt.endsWith(sourceInstructions));
         assertTrue(Files.readString(output.resolve(evidence.conversations().getFirst().path())).contains("custom fixture prompt"));
         var owner = AutoLlmFileUtil.read(output.resolve("owner.json"), java.util.Map.class);
         var command = assertInstanceOf(java.util.List.class, owner.get("command"));
@@ -62,16 +64,32 @@ class GenerationTaskRunnerIT {
             Path resumed = temp.resolve("resumed-attempt");
             var result = runner.run(config, checkout, resumed, "custom continuation", evidence.sessionId(), () -> false);
             assertEquals(evidence.sessionId(), result.sessionId());
-            String resumedPrompt = "custom continuation\n\n" + sourceInstructions;
-            assertEquals(resumedPrompt, Files.readString(resumed.resolve("prompt.txt")));
+            String resumedPrompt = Files.readString(resumed.resolve("prompt.txt"));
+            assertTrue(resumedPrompt.startsWith("custom continuation"));
+            assertTrue(resumedPrompt.contains(resumed.resolve("write-check.py").toString()));
+            assertTrue(resumedPrompt.endsWith(sourceInstructions));
             var resumedOwner = AutoLlmFileUtil.read(resumed.resolve("owner.json"), java.util.Map.class);
             var resumedCommand = assertInstanceOf(java.util.List.class, resumedOwner.get("command"));
+            assertEquals(java.util.List.of("exec", "--sandbox", "workspace-write", "resume"), resumedCommand.subList(1, 5));
+            assertTrue(GenerationWriteCheck.verified(resumed));
             assertEquals(evidence.sessionId(), resumedCommand.get(resumedCommand.indexOf("resume") + 1));
             assertEquals("fixture-model", resumedCommand.get(resumedCommand.indexOf("--model") + 1));
             var selection = AutoLlmFileUtil.read(resumed.resolve("model-selection.json"), java.util.Map.class);
             assertEquals("fixture-model", selection.get("resolvedModel")); assertNull(selection.get("resolvedProvider"));
             assertEquals("PARTIAL", selection.get("observation"));
             assertEquals(resumedPrompt, resumedCommand.getLast());
+
+            var readOnly = new AutoLlmConfig(null, null, null, null, null, null, null, null, null,
+                    new AutoLlmConfig.Generation(null, cli.toString(), null, null, "readonly-resume-fixture", null, null, false),
+                    null, null, null, config.execution());
+            Path blocked = temp.resolve("blocked-resume");
+            var failure = assertThrows(AutoLlmFailureUtil.StageException.class, () ->
+                    runner.run(readOnly, checkout, blocked, "another continuation", evidence.sessionId(), () -> false));
+            assertEquals("GENERATION_WRITE_UNVERIFIED", failure.failure().code());
+            assertFalse(GenerationWriteCheck.verified(blocked));
+            assertNull(runner.recoveredResult(blocked, evidence.sessionId()));
+            assertTrue(GenerationWriteCheck.verified(resumed));
+            assertTrue(Files.exists(blocked.resolve("evidence.json")));
         }
     }
 }

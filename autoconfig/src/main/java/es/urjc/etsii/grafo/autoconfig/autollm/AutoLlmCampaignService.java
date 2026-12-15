@@ -89,7 +89,7 @@ public class AutoLlmCampaignService {
             AutoLlmFileUtil.write(directory.resolve("control/seeds.json"), seedJson);
             c.config = new AutoLlmConfig(new AutoLlmConfig.Project(repo.toString(), requested.project().ref(), requested.project().buildCommand(), requested.project().artifact(), requested.project().runArguments()), requested.workspace(), requested.trials(), requested.seed(), requested.maxParameters(),
                     directory.resolve("control/sota.json").toString(), directory.resolve("control/seeds.json").toString(), resolve(repo, requested.trainingPath()).toString(), resolve(repo, requested.comparisonPath()).toString(), requested.generation(), requested.preparation(), requested.tuning(), requested.comparison(), requested.execution());
-            String prompt = requested.generation().prompt();
+            String prompt = requested.generation().stockControl() ? "Stock control" : requested.generation().prompt();
             if (prompt == null || prompt.isBlank()) {
                 if (requested.generation().promptFile() != null && !requested.generation().promptFile().isBlank()) prompt = Files.readString(resolve(repo, requested.generation().promptFile()));
                 else try (var input = getClass().getResourceAsStream("/autollm/prompt.txt")) { prompt = new String(Objects.requireNonNull(input).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); }
@@ -201,14 +201,16 @@ public class AutoLlmCampaignService {
         try { AutoLlmFileUtil.verifySources(root, AutoLlmFileUtil.read(root.resolve("control/canonical-hashes.json"), new TypeReference<>() {})); }
         catch (RuntimeException e) { throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "CANONICAL_INPUT_CHANGED", e.getMessage(), root.resolve("control/canonical-hashes.json")); }
     }
-    public record GenerationSettings(AutoLlmConfig.Agent agent, String model, String reasoningEffort, boolean ready, String approvalLine) {
+    public record GenerationSettings(AutoLlmConfig.Agent agent, String model, String reasoningEffort, boolean ready, String approvalLine, boolean stockControl) {
         public static GenerationSettings from(AutoLlmConfig config) {
+            if (config.generation().stockControl()) return new GenerationSettings(config.generation().agent(), null, null, true,
+                    "Stock control. Tune the unchanged baseline without generation or repairs.", true);
             String model = AutoLlmNormalization.optional(config.generation().model());
             String effort = AutoLlmNormalization.optional(config.generation().reasoningEffort());
             String line = "Generation and repairs: " + config.generation().agent() + "; " + (model == null ? "model NOT SELECTED; set generation.model before approval" : "model " + model + " (campaign setting)")
                     + "; reasoning effort " + (effort == null ? "agent default (not pinned)" : effort + " (campaign setting)")
                     + ". Provider comes from the selected CLI configuration; resumed sessions retain their observed provider. No automatic model fallback.";
-            return new GenerationSettings(config.generation().agent(), model, effort, model != null, line);
+            return new GenerationSettings(config.generation().agent(), model, effort, model != null, line, false);
         }
         public void requireReady() {
             if (!ready) throw new IllegalStateException("Set generation.model explicitly and review the revised proposal before approval or launch; the CLI default is not pinned by the campaign.");
@@ -303,6 +305,7 @@ public class AutoLlmCampaignService {
             do { tuning = random.nextLong(1, Integer.MAX_VALUE); } while (!used.add(tuning));
             if (number <= c.trials.size()) continue;
             var trial = new AutoLlmCampaign.Trial(); trial.number = number; trial.directory = "trials/%03d".formatted(number);
+            if (c.config.generation().stockControl()) trial.nextStage = AutoLlmCampaign.Stage.LOCAL_PREPARATION;
             trial.pilotSeed = pilot; trial.tuningSeed = tuning; trial.comparisonSeed = comparisonSeed; c.trials.add(trial);
         }
     }

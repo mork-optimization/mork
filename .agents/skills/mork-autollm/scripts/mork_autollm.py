@@ -216,6 +216,8 @@ def configuration(args, base):
     if args.spring and Path(args.output).suffix not in (".yml", ".yaml"):
         raise RuntimeError("Spring configuration output must end in .yml or .yaml")
     effective = request(base, "/effective-config", value)
+    if value.get("generation", {}).get("stockControl") is True and effective["configuration"].get("generation", {}).get("stockControl") is not True:
+        raise RuntimeError("The controller did not preserve generation.stockControl. Rebuild the controller before creating this control.")
     value = effective["configuration"]
     path = write_json(args.output, {"autollm": value} if args.spring else value)
     return {"configurationPath": path, "effective": effective}
@@ -457,7 +459,7 @@ def watch_snapshot(base, kind, identifier, deadline):
     sources = []
     for trial in selected:
         number = str(trial["number"])
-        snapshot["trials"].append({"number": trial["number"], "targetId": trial.get("targetId"), "status": trial["status"], "progress": trial.get("progress"), "progressError": progress_errors.get(number), "actions": recovery.get(number, {})})
+        snapshot["trials"].append({"number": trial["number"], "targetId": trial.get("targetId"), "status": trial["status"], "portfolio": trial.get("portfolio"), "progress": trial.get("progress"), "progressError": progress_errors.get(number), "actions": recovery.get(number, {})})
         generation = trial.get("generationAttempt")
         if generation:
             sources.append((trial["number"], generation))
@@ -495,6 +497,8 @@ def watch_line(snapshot):
             progress = trial.get("progress") or {}
             attempt = progress.get("attempt") or {}
             description = f"trial={trial['number']} target={trial.get('targetId')} {trial['status']}"
+            if trial.get("portfolio"):
+                description += f" portfolio={trial['portfolio']['status']} additions={trial['portfolio']['count']}"
             if attempt:
                 description += " " + "/".join(filter(None, (attempt.get("stage"), progress.get("substage"))))
             generation = progress.get("generation") or {}
@@ -688,6 +692,8 @@ def status_table(value):
         remote = progress.get("remote") or {}
         generation = progress.get("generation") or {}
         state = trial["status"]
+        if trial.get("portfolio"):
+            state += f" {trial['portfolio']['status']} ({trial['portfolio']['count']} new)"
         if progress.get("substage"):
             state += "/" + progress["substage"]
         if number in value.get("progressErrors", {}):
@@ -779,7 +785,7 @@ def diagnose(args, base):
     output = Path(args.output).resolve(); output.parent.mkdir(parents=True, exist_ok=True)
     total, included, evidence, log_tails, omitted = 0, 0, 0, 0, 0
     errors = {}
-    evidence_names = {"build-diagnostics.json", "failure.json", "dependency-differences.json", "dependencies.json", "probes.json", "check.json", "remote-status.json", "remote-job.json", "generation-progress.json", "terminal.json"}
+    evidence_names = {"write-check.json", "generation-verification.json", "build-diagnostics.json", "failure.json", "dependency-differences.json", "dependencies.json", "probes.json", "check.json", "remote-status.json", "remote-job.json", "generation-progress.json", "terminal.json"}
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
         def save(name, data):
             nonlocal total
@@ -1063,7 +1069,7 @@ def main(argv=None):
     start.add_argument("--port", type=int, default=18080)
     start.add_argument("--timeout", type=float, default=120)
     config = commands.add_parser("config", help="Resolve JSON overrides against defaults or a saved configuration")
-    config.add_argument("--overrides", help="JSON settings to merge, for example generation.model, generation.reasoningEffort, trials, tuning.evaluations, comparison.repetitions and comparison.timeLimitMillis. Use nested objects.")
+    config.add_argument("--overrides", help="JSON settings to merge, for example generation.model, generation.reasoningEffort, generation.stockControl (true skips generation and repairs), trials, tuning.evaluations, comparison.repetitions and comparison.timeLimitMillis. Use nested objects.")
     origin = config.add_mutually_exclusive_group()
     origin.add_argument("--base", dest="config", help="Start from the reviewed full proposal or existing configuration. Preserve its agent unless overridden.")
     origin.add_argument("--agent", choices=("CODEX", "CLAUDE_CODE"), help="Hosting agent for a new configuration. Explicit generation overrides take precedence.")

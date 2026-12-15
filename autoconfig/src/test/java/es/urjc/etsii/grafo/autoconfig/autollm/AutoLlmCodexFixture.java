@@ -14,7 +14,8 @@ public class AutoLlmCodexFixture {
         if (args[0].equals("login")) { System.err.println("Not logged in"); System.exit(1); }
         if (Arrays.asList(args).contains("--version")) { System.out.println("fake-codex-test"); return; }
         String thread = UUID.randomUUID().toString();
-        if (args.length > 2 && args[1].equals("resume")) thread = args[2];
+        boolean resume = Arrays.asList(args).contains("resume");
+        if (resume) thread = args[Arrays.asList(args).indexOf("resume") + 1];
         System.out.println("{\"type\":\"thread.started\",\"thread_id\":\"" + thread + "\"}");
         if (!(Arrays.asList(args).contains("missing-archive-fixture") && Path.of("").toAbsolutePath().toString().contains("trials/001/"))) {
             Path session = Path.of(System.getenv("CODEX_HOME"), "sessions", "rollout-" + thread + ".jsonl");
@@ -34,8 +35,8 @@ public class AutoLlmCodexFixture {
         int quotaCount = repeatedQuota && Files.exists(quotaMarker) ? Integer.parseInt(Files.readString(quotaMarker).strip()) : 0;
         boolean quotaFixture = arguments.contains("quota-fixture")
                 || repeatedQuota && quotaCount < 4
-                || (arguments.contains("quota-generation-fixture") && !args[1].equals("resume")
-                    || arguments.contains("quota-repair-fixture") && args[1].equals("resume"))
+                || (arguments.contains("quota-generation-fixture") && !resume
+                    || arguments.contains("quota-repair-fixture") && resume)
                     && Path.of("").toAbsolutePath().toString().contains("trials/001/") && !Files.exists(Path.of(".quota-emitted"));
         if (quotaFixture) {
             Files.writeString(quotaMarker, Integer.toString(quotaCount + 1));
@@ -50,19 +51,36 @@ public class AutoLlmCodexFixture {
         }
         if (Arrays.asList(args).contains("hang-fixture")) { System.out.flush(); Thread.sleep(60_000); }
         if (Arrays.asList(args).contains("fail-fixture")) System.exit(1);
-        Files.createDirectories(Path.of("src/main/java")); Files.writeString(Path.of("src/main/java/FixtureUtil.java"), "public final class FixtureUtil {}\n");
-        if ((arguments.contains("repair-fixture") || arguments.contains("quota-repair-fixture")) && !args[1].equals("resume")) {
-            Files.writeString(Path.of("src/main/java/FixtureUtil.java"), "public final class FixtureUtil { invalid }\n");
-        }
-        for (var entry : MODIFIED_SOURCES.entrySet()) {
-            if (Files.exists(Path.of(entry.getKey()))) Files.writeString(Path.of(entry.getKey()), entry.getValue());
+        Path output = Path.of(arguments.get(arguments.indexOf("--output-last-message") + 1)).getParent();
+        boolean readOnly = arguments.contains("readonly-fixture") || resume && arguments.contains("readonly-resume-fixture");
+        if (!readOnly) writeCheck(output);
+        if (!readOnly) {
+            Files.createDirectories(Path.of("src/main/java")); Files.writeString(Path.of("src/main/java/FixtureUtil.java"), "public final class FixtureUtil {}\n");
+            if ((arguments.contains("repair-fixture") || arguments.contains("quota-repair-fixture")) && !resume) {
+                Files.writeString(Path.of("src/main/java/FixtureUtil.java"), "public final class FixtureUtil { invalid }\n");
+            }
+            for (var entry : MODIFIED_SOURCES.entrySet()) {
+                if (Files.exists(Path.of(entry.getKey()))) Files.writeString(Path.of(entry.getKey()), entry.getValue());
+            }
         }
         var manifest = new LinkedHashMap<String,Object>();
         for (String field : List.of("inventory", "metaheuristics", "components", "tests", "limitations")) manifest.put(field, List.of());
-        manifest.put("generatedComponents", List.of());
+        boolean blocked = arguments.contains("blocked-fixture");
+        boolean partial = arguments.contains("partial-fixture");
+        if (blocked || partial || readOnly) manifest.put("limitations", List.of("Fixture limitation"));
+        manifest.put("generationStatus", blocked ? "BLOCKED" : partial ? "PARTIAL" : "COMPLETE");
+        String name = arguments.contains("mismatch-fixture") && !resume ? "fixture.MissingNew" : "fixture.GreedyNew";
+        manifest.put("generatedComponents", readOnly || arguments.contains("empty-fixture") ? List.of() :
+                List.of(Map.of("className", name, "role", "constructive", "description", "Greedy fixture")));
         manifest.put("blacklist", null);
         int position = Arrays.asList(args).indexOf("--output-last-message");
         AutoLlmFileUtil.write(Path.of(args[position + 1]), manifest);
         System.out.println("{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":10}}");
+    }
+
+    static void writeCheck(Path output) throws Exception {
+        Process process = new ProcessBuilder("python3", output.resolve("write-check.py").toString())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        if (process.waitFor() != 0) throw new IllegalStateException("Fixture write check failed");
     }
 }

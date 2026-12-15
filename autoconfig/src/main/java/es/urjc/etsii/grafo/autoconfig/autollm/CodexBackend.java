@@ -21,9 +21,9 @@ final class CodexBackend implements GenerationBackend {
             selection.put("resolvedModel", null); selection.put("resolvedProvider", null);
             selection.put("observation", "UNAVAILABLE");
             AutoLlmFileUtil.write(output.resolve("model-selection.json"), selection);
-            var args = new ArrayList<String>(List.of(config.generation().executable(), "exec"));
+            // --sandbox belongs to exec, before the optional resume subcommand.
+            var args = new ArrayList<String>(List.of(config.generation().executable(), "exec", "--sandbox", "workspace-write"));
             if (sessionId != null) { args.add("resume"); args.add(sessionId); }
-            else { args.add("--sandbox"); args.add("workspace-write"); }
             args.addAll(List.of("--json", "--output-schema", output.resolve("schema.json").toString(), "--output-last-message", output.resolve("manifest.json").toString()));
             if (launchModel != null && !launchModel.isBlank()) args.addAll(List.of("--model", launchModel));
             if (previousSelection.provider() != null) args.addAll(List.of("-c", "model_provider=" + AutoLlmFileUtil.JSON.writeValueAsString(previousSelection.provider())));

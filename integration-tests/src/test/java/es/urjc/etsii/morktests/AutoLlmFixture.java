@@ -15,10 +15,13 @@ public class AutoLlmFixture {
         if (args[0].equals("login")) { System.out.println("Authenticated fixture"); return; }
         if (args[0].equals("build")) { build(); return; }
         if (List.of(args).contains("--version")) { System.out.println("fixture-codex 1"); return; }
-        String thread = args.length > 2 && args[1].equals("resume") ? args[2] : UUID.randomUUID().toString();
+        int resume = List.of(args).indexOf("resume");
+        String thread = resume >= 0 ? args[resume + 1] : UUID.randomUUID().toString();
         var json = new JsonMapper();
         System.out.println(json.writeValueAsString(Map.of("type", "thread.started", "thread_id", thread)));
         System.out.println("{\"type\":\"turn.started\"}"); System.out.flush();
+        Path check = Path.of(args[List.of(args).indexOf("--output-last-message") + 1]).resolveSibling("write-check.py");
+        if (new ProcessBuilder("python3", check.toString()).start().waitFor() != 0) throw new IllegalStateException("Write check failed");
         Path source = Path.of("src/main/java/es/urjc/etsii/grafo/autoconfigtests/components/FasterInvertedConstructiveNew.java");
         Files.createDirectories(source.getParent()); Files.writeString(source, """
                 package es.urjc.etsii.grafo.autoconfigtests.components;
@@ -44,7 +47,7 @@ public class AutoLlmFixture {
             System.out.println(json.writeValueAsString(Map.of("type", "item.completed", "item", Map.of("type", "command_execution", "command", "metadata-check", "aggregated_output", Files.readString(log)))));
             if (process.exitValue() != 0) throw new IllegalStateException("Local preparation metadata helper failed");
         }
-        Files.writeString(Path.of(args[output + 1]), json.writeValueAsString(Map.of("inventory", List.of("SimpleAlgorithm"), "metaheuristics", List.of("SimpleAlgorithm"), "components", List.of("FasterInvertedConstructiveNew"), "blacklist", "", "tests", List.of("fixture build"), "limitations", List.of("Deterministic fixture"), "generatedComponents", List.of(Map.of("className", "es.urjc.etsii.grafo.autoconfigtests.create.FasterInvertedConstructiveNew", "role", "Constructive", "description", "Deterministic fixture constructor")))));
+        Files.writeString(Path.of(args[output + 1]), json.writeValueAsString(Map.of("inventory", List.of("SimpleAlgorithm"), "metaheuristics", List.of("SimpleAlgorithm"), "components", List.of("FasterInvertedConstructiveNew"), "blacklist", "", "tests", List.of("fixture build"), "limitations", List.of("Deterministic fixture"), "generationStatus", "COMPLETE", "generatedComponents", List.of(Map.of("className", "es.urjc.etsii.grafo.autoconfigtests.components.FasterInvertedConstructiveNew", "role", "Constructive", "description", "Deterministic fixture constructor")))));
         System.out.println("{\"type\":\"turn.completed\"}");
     }
     private static void build() throws Exception {

@@ -47,6 +47,10 @@ class PackagedBackendTest(unittest.TestCase):
                     "execution": {"workers": 32}, "sotaFile": str(sota), "trainingPath": str(instance), "comparisonPath": str(instance)}))
                 configuration = workspace / "configuration.yml"
                 run("config", "--overrides", str(overrides), "--spring", "--output", str(configuration))
+                stock = workspace / "stock.json"
+                overrides.write_text(json.dumps({"generation": {"stockControl": True}}))
+                run("config", "--base", str(configuration), "--overrides", str(overrides), "--output", str(stock))
+                self.assertTrue(json.loads(stock.read_text())["generation"]["stockControl"])
                 self.assertTrue(json.loads(run("campaign", "validate", "--config", str(configuration)))["valid"])
                 campaign = json.loads(run("campaign", "create", "--config", str(configuration)))
                 identifier = campaign["id"]

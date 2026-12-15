@@ -74,11 +74,13 @@ class AutoLlmPreparationBudgetTest {
         Files.copy(baseline, source.resolve("target/project.jar"));
         AutoLlmFileUtil.write(root.resolve("clone/clone-completed.json"), Map.of("commit", "fixed"));
         AutoLlmFileUtil.write(root.resolve("control/frozen-hashes.json"), Map.of());
+        AutoLlmFileUtil.write(root.resolve("baseline/components.json"), List.of("Dummy"));
 
         var config = new AutoLlmConfig(new AutoLlmConfig.Project(root.resolve("baseline/source").toString(), "fixed",
                 List.of("fixture-build"), "target/project.jar", null), root.toString(), 1, null, null,
                 root.resolve("control/sota.json").toString(), root.resolve("control/seeds.json").toString(),
-                root.resolve("training.index").toString(), root.resolve("testing.index").toString(), null,
+                root.resolve("training.index").toString(), root.resolve("testing.index").toString(),
+                new AutoLlmConfig.Generation(null, null, null, null, null, null, null, true),
                 new AutoLlmConfig.Preparation(probeMillis, pilotMillis, 0, null, null, null, null, null), null, null,
                 new AutoLlmConfig.Execution(1, 50L, null, null, startupMillis, null, 1000L, null, null, null, null));
         var campaign = new AutoLlmCampaign();

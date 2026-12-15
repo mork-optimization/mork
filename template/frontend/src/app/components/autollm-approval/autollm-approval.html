@@ -63,15 +63,19 @@
       <dl>
         <dt>Generation &amp; repairs</dt>
         <dd>
-          <strong>{{ review.generation.model || 'Choose a generation model' }}</strong>
-          · {{ review.generation.agent === 'CODEX' ? 'Codex' : 'Claude Code' }} ·
-          {{ review.generation.reasoningEffort || 'default (unpinned)' }} effort
-          <div class="muted">
-            Inherited provider · No automatic fallback ·
-            {{ review.maxConcurrentSessions }} concurrent
-            {{ review.maxConcurrentSessions === 1 ? 'session' : 'sessions' }} · Up to
-            {{ review.maxRepairs }} {{ review.maxRepairs === 1 ? 'repair' : 'repairs' }} per trial
-          </div>
+          @if (review.generation.stockControl) {
+            <strong>Stock control</strong> · Tune the unchanged baseline without generation or repairs.
+          } @else {
+            <strong>{{ review.generation.model || 'Choose a generation model' }}</strong>
+            · {{ review.generation.agent === 'CODEX' ? 'Codex' : 'Claude Code' }} ·
+            {{ review.generation.reasoningEffort || 'default (unpinned)' }} effort
+            <div class="muted">
+              Inherited provider · No automatic fallback ·
+              {{ review.maxConcurrentSessions }} concurrent
+              {{ review.maxConcurrentSessions === 1 ? 'session' : 'sessions' }} · Up to
+              {{ review.maxRepairs }} {{ review.maxRepairs === 1 ? 'repair' : 'repairs' }} per trial
+            </div>
+          }
         </dd>
         <dt>Tuning</dt>
         <dd>

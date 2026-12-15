@@ -15,7 +15,7 @@ public record AutoLlmConfig(Project project, String workspace, Integer trials, L
         trials = trials == null ? 10 : trials;
         seed = seed == null ? 1234L : seed;
         maxParameters = maxParameters == null ? 299 : maxParameters;
-        generation = generation == null ? new Generation(null, null, null, null, null, null, null) : generation;
+        generation = generation == null ? new Generation(null, null, null, null, null, null, null, false) : generation;
         preparation = preparation == null ? new Preparation(null, null, null, null, null, null, null, null) : preparation;
         tuning = tuning == null ? new Tuning(null, null, null, null) : tuning;
         comparison = comparison == null ? new Comparison(null, null) : comparison;
@@ -31,7 +31,7 @@ public record AutoLlmConfig(Project project, String workspace, Integer trials, L
         }
     }
     public enum Agent { CODEX, CLAUDE_CODE }
-    public record Generation(Agent agent, String executable, String promptFile, String prompt, String model, String reasoningEffort, Integer maxConcurrentSessions) {
+    public record Generation(Agent agent, String executable, String promptFile, String prompt, String model, String reasoningEffort, Integer maxConcurrentSessions, boolean stockControl) {
         public Generation { agent = agent == null ? Agent.CODEX : agent; executable = executable == null ? (agent == Agent.CODEX ? "codex" : "claude") : executable; maxConcurrentSessions = maxConcurrentSessions == null ? 2 : maxConcurrentSessions; }
     }
     /** One-based index in the approved training order, stable across SSH path relocation. */
@@ -41,7 +41,7 @@ public record AutoLlmConfig(Project project, String workspace, Integer trials, L
         }
     }
     public record Preparation(Long probeDurationMillis, Long pilotDurationMillis, Integer maxRepairs,
-                              Integer localBuilds, Integer readyQueueSize, Integer localWorkers, String localHeap, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) DeadlineProbe deadlineProbe) {
+                              Integer localBuilds, Integer readyQueueSize, Integer localWorkers, String localHeap, DeadlineProbe deadlineProbe) {
         public Preparation {
             probeDurationMillis = probeDurationMillis == null ? 600_000L : probeDurationMillis;
             pilotDurationMillis = pilotDurationMillis == null ? 600_000L : pilotDurationMillis;

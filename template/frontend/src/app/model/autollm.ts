@@ -108,6 +108,7 @@ export interface AutoLlmConfig {
   trainingPath: string | null;
   comparisonPath: string | null;
   generation: {
+    stockControl?: boolean;
     agent: 'CODEX' | 'CLAUDE_CODE';
     executable: string;
     promptFile: string | null;
@@ -193,6 +194,7 @@ export interface GenerationUsage {
   unavailableAttempts: number;
 }
 export interface AutoLlmTrial {
+  portfolio?: { status: 'COMPLETE' | 'PARTIAL' | 'STOCK_CONTROL'; count: number } | null;
   nextStage?:
     | 'GENERATION'
     | 'LOCAL_PREPARATION'
@@ -414,6 +416,7 @@ export interface ApprovalDifference {
   current: unknown;
 }
 export interface GenerationSettings {
+  stockControl?: boolean;
   agent: 'CODEX' | 'CLAUDE_CODE';
   model: string | null;
   reasoningEffort: string | null;

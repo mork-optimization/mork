@@ -190,7 +190,8 @@ public record AutoLlmApprovalReview(
         return new AutoLlmApprovalReview(c.id, p.digest(), p.approvedDigest(), blockers.isEmpty(), c.status.name(),
                 c.status != AutoLlmCampaign.CampaignStatus.DRAFT, config.project().artifact(), c.baselineCommit, reference,
                 objective, p.generation(), config.trials(), c.config.trials(), remaining, config.seed(),
-                config.generation().maxConcurrentSessions(), prep.maxRepairs(), prep.localBuilds(), prep.readyQueueSize(),
+                p.generation().stockControl() ? 0 : config.generation().maxConcurrentSessions(),
+                p.generation().stockControl() ? 0 : prep.maxRepairs(), prep.localBuilds(), prep.readyQueueSize(),
                 config.maxParameters(), review.checks().parameters(), config.tuning(), work.tuningMillis(), work.totalEvaluations(),
                 work.tuningHours(), dataset, config.comparison(), limits.isEmpty() ? null : Collections.min(limits.values()),
                 limits.isEmpty() ? null : Collections.max(limits.values()), work.pairs(), work.solverRuns(), work.comparisonHours(),
@@ -226,12 +227,16 @@ public record AutoLlmApprovalReview(
         lines.add(bounded(project) + " @ " + commit.substring(0, Math.min(12, commit.length())));
         lines.add("Reference  " + bounded(reference) + " · " + bounded(objective));
         for (var change : changes) lines.add("Change     " + change);
-        lines.add("Generate   " + generation.agent() + " / " + (generation.ready() ? bounded(generation.model()) : "MODEL REQUIRED") +
-                " / " + (generation.reasoningEffort() == null ? "default effort (unpinned)" : bounded(generation.reasoningEffort()) + " effort"));
-        lines.add("           Generation and repairs share the model. Provider inherited, no fallback.");
+        if (generation.stockControl()) lines.add("Generate   " + generation.approvalLine());
+        else {
+            lines.add("Generate   " + generation.agent() + " / " + (generation.ready() ? bounded(generation.model()) : "MODEL REQUIRED") +
+                    " / " + (generation.reasoningEffort() == null ? "default effort (unpinned)" : bounded(generation.reasoningEffort()) + " effort"));
+            lines.add("           Generation and repairs share the model. Provider inherited, no fallback.");
+        }
         lines.add("Study      " + quantity(trials, "independent trial") + ", seed " + seed);
         if (amendment && trials != previousTrials) lines.add("Amendment  " + previousTrials + " to " + trials + " trials (+" + (trials - previousTrials) + "), " + remainingTrials + " remaining");
-        lines.add("Limits     " + quantity(maxConcurrentSessions, "session") + ", " + quantity(maxRepairs, "repair") + "/trial, " + quantity(localBuilds, "build") + ", queue " + readyQueueSize);
+        String generatorLimits = generation.stockControl() ? "" : quantity(maxConcurrentSessions, "session") + ", " + quantity(maxRepairs, "repair") + "/trial, ";
+        lines.add("Limits     " + generatorLimits + quantity(localBuilds, "build") + ", queue " + readyQueueSize);
         lines.add("Tuning     " + number(tuning.evaluations()) + " irace evaluations/trial, " + number(totalEvaluations) + " total");
         lines.add("           " + seconds(tuningMillisPerEvaluation) + " each, skip " + seconds(tuning.ignoreInitialMillis()) +
                 ", score " + seconds(tuning.intervalDurationMillis()) + (tuning.logScaleArea() ? " (log AUC)" : " (linear AUC)"));

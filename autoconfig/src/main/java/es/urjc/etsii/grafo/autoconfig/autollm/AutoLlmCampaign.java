@@ -193,6 +193,7 @@ public class AutoLlmCampaign {
         public Map<String,Integer> connectionRetries = new java.util.LinkedHashMap<>();
         public String sessionId;
         public String blacklist;
+        public GenerationPortfolio portfolio;
         public Stage nextStage = Stage.GENERATION;
         public Map<Stage, StageOutput> outputs = new java.util.EnumMap<>(Stage.class);
         public boolean resumeTurn;
@@ -237,6 +238,7 @@ public class AutoLlmCampaign {
             result.connectionRetries.putAll(connectionRetries);
             result.sessionId = this.sessionId;
             result.blacklist = this.blacklist;
+            result.portfolio = this.portfolio;
             result.nextStage = this.nextStage;
             result.outputs.putAll(outputs);
             result.resumeTurn = this.resumeTurn;

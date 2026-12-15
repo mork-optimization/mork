@@ -48,7 +48,7 @@ class AutoLlmCampaignIT {
             var client = HttpClient.newHttpClient();
             // The 32-worker fixture can oversubscribe a development host; allow its first objective before scoring.
             var settings = new AutoLlmConfig(new AutoLlmConfig.Project(repo.toString(), "HEAD", List.of(java, "-cp", cp, AutoLlmFixture.class.getName(), "build"), "target/project.jar", List.of("--whitelist=ACITestWhitelist", "--solver.benchmark=false")), workspace.toString(), remote ? 2 : 1, 1234L, 299,
-                    "sota.json", null, "training.index", "training.index", new AutoLlmConfig.Generation(null, codex.toString(), null, null, "fixture-model", null, null), new AutoLlmConfig.Preparation(30_000L, 30_000L, 0, null, null, null, null, null), new AutoLlmConfig.Tuning(300, remote ? 1000L : 50L, remote ? 100L : 50L, false), new AutoLlmConfig.Comparison(2, 50L), new AutoLlmConfig.Execution(remote ? 32 : 1, 5000L, remote ? 600_000L : 30_000L, 30_000L, 30_000L, 30_000L, remote ? 300_000L : 30_000L, 180_000L, "256m", remote ? AutoLlmConfig.Target.SSH : AutoLlmConfig.Target.LOCAL, ssh == null ? null : ssh.ssh));
+                    "sota.json", null, "training.index", "training.index", new AutoLlmConfig.Generation(null, codex.toString(), null, null, "fixture-model", null, null, false), new AutoLlmConfig.Preparation(30_000L, 30_000L, 0, null, null, null, null, null), new AutoLlmConfig.Tuning(300, remote ? 1000L : 50L, remote ? 100L : 50L, false), new AutoLlmConfig.Comparison(2, 50L), new AutoLlmConfig.Execution(remote ? 32 : 1, 5000L, remote ? 600_000L : 30_000L, 30_000L, 30_000L, 30_000L, remote ? 300_000L : 30_000L, 180_000L, "256m", remote ? AutoLlmConfig.Target.SSH : AutoLlmConfig.Target.LOCAL, ssh == null ? null : ssh.ssh));
             if (remote) {
                 var firstServer = ssh.ssh.screeningServer(); var next = second.ssh.screeningServer();
                 var pool = new AutoLlmConfig.Ssh("server", ssh.ssh.runnerArtifact(), List.of(firstServer,
@@ -144,6 +144,7 @@ class AutoLlmCampaignIT {
             assertEquals("SUCCEEDED", campaign.status.name(), campaign.failure + "\n" + campaign.trials.getFirst().failure + "\n" + read(temp.resolve("parent.log")));
             var trial = campaign.trials.getFirst(); targetId = trial.targetId; Path root = workspace.resolve(id);
             assertEquals("SUCCEEDED", trial.status.name(), trial.failure);
+            assertEquals(new GenerationPortfolio(GenerationPortfolio.Status.COMPLETE, 1), trial.portfolio);
             Path trialRoot = root.resolve(trial.executionDirectory());
             var retention = AutoLlmFileUtil.read(trialRoot.resolve("storage/artifact-retention.json"), Map.class);
             assertEquals("RELEASED", retention.get("status"), retention.toString());
@@ -191,6 +192,7 @@ class AutoLlmCampaignIT {
             var compact = get(client, base + "/campaigns/" + id + "/observation");
             var detailed = get(client, base + "/campaigns/" + id + "/status");
             assertFalse(compact.has("config")); assertFalse(compact.path("trials").get(0).has("attempts"));
+            assertEquals("COMPLETE", compact.path("trials").get(0).path("portfolio").path("status").asString());
             assertTrue(compact.toString().length() < detailed.toString().length());
             System.out.println("AUTOLLM_OBSERVATION_BYTES remote=" + remote + " compact=" + compact.toString().length() + " detailed=" + detailed.toString().length());
             assertTrue(read(root.resolve(trial.outputDirectory(AutoLlmCampaign.Stage.TUNING)).resolve("runner.R")).contains("if (\"false\" == \"true\")"));

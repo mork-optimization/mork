@@ -509,6 +509,29 @@ describe('AutoLLM dashboard', () => {
     expect(fixture.nativeElement.querySelector('.scope button:last-child').disabled).toBe(true);
   });
 
+  it('labels stock controls explicitly and preserves the model when switching back', async () => {
+    const store = TestBed.inject(AutoLlmStore);
+    const config = configuration();
+    config.generation.model = 'saved-model';
+    store.config.set(config);
+    const fixture = TestBed.createComponent(AutoLlmDashboard);
+    fixture.componentInstance.stockControl(true);
+    expect(store.config()?.generation.stockControl).toBe(true);
+    const review = reviewFixture();
+    store.proposal.set({
+      ...review,
+      generation: { ...review.generation, stockControl: true, model: null },
+    });
+    await fixture.whenStable();
+    const text = fixture.nativeElement.querySelector('.proposal').textContent;
+    expect(text).toContain('Stock control');
+    expect(text).not.toContain('Choose a generation model');
+    expect(text).not.toContain('concurrent sessions');
+    fixture.componentInstance.stockControl(false);
+    expect(store.config()?.generation.model).toBe('saved-model');
+    expect(store.config()?.generation.stockControl).toBe(false);
+  });
+
   it('keeps a custom executable with the same agent and clears inherited fields on a switch', () => {
     const store = TestBed.inject(AutoLlmStore);
     const config = configuration();

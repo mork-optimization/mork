@@ -459,6 +459,12 @@ export class AutoLlmDashboard {
     this.detailTab.set(index);
     this.saveLocation(true);
   }
+  stockControl(enabled: boolean): void {
+    this.store.config.update((config) =>
+      config ? { ...config, generation: { ...config.generation, stockControl: enabled } } : config,
+    );
+  }
+
   generationAgent(agent: 'CODEX' | 'CLAUDE_CODE'): void {
     this.store.config.update((config) =>
       config && config.generation.agent !== agent

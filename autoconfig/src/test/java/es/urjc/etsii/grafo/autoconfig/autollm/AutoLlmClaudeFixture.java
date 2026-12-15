@@ -16,8 +16,11 @@ public class AutoLlmClaudeFixture {
         System.out.println(AutoLlmFileUtil.JSON.writeValueAsString(Map.of("type", "system", "subtype", "init", "session_id", id, "model", mode)));
         System.out.flush();
         if (mode.equals("hang")) { Thread.sleep(60000); return; }
+        Path settings = Path.of(arguments.get(arguments.indexOf("--settings") + 1));
+        AutoLlmCodexFixture.writeCheck(settings.getParent());
         var result = new LinkedHashMap<String,Object>(); result.put("type", "result"); result.put("subtype", "success"); result.put("is_error", false); result.put("session_id", id);
-        result.put("structured_output", new GenerationTaskRunner.Manifest(List.of(), List.of(), List.of(), null, List.of(), List.of(), List.of()));
+        result.put("structured_output", new GenerationTaskRunner.Manifest(List.of(), List.of(), List.of(), null, List.of(), List.of(),
+                    List.of(new GenerationTaskRunner.GeneratedComponent("fixture.GreedyNew", "constructive", "Greedy fixture")), GenerationTaskRunner.Status.COMPLETE));
         if (mode.equals("missing")) result.remove("structured_output");
         if (mode.equals("mismatch")) result.put("session_id", UUID.randomUUID().toString());
         if (mode.equals("quota") || mode.equals("capacity")) { result.put("is_error", true); result.put("errors", List.of(mode.equals("quota") ? "rate_limit_error" : "overloaded_error")); }

@@ -315,7 +315,7 @@ public class AutoLlmController {
         return progress;
     }
     public record TrialObservation(int number, String targetId, AutoLlmCampaign.TrialStatus status,
-                                   AutoLlmCampaign.Stage nextStage, int repairTurns, AutoLlmFailureUtil.Failure problem, Integer generationAttempt, Object progress) {}
+                                   AutoLlmCampaign.Stage nextStage, int repairTurns, AutoLlmFailureUtil.Failure problem, Integer generationAttempt, GenerationPortfolio portfolio, Object progress) {}
     public record Observation(String id, AutoLlmCampaign.CampaignStatus status, String checkedAt,
                               List<TrialObservation> trials, Map<String,Object> targets, AutoLlmRecoveryUtil.Recovery recovery,
                               Map<Integer,String> errors, boolean partial, String approvedProposal, String approvedAt, boolean pendingAmendment, long poolRevision, AutoLlmFailureUtil.Failure problem, Map<String,Object> remote) {}
@@ -328,7 +328,7 @@ public class AutoLlmController {
             } catch (RuntimeException e) { errors.put(t.number, e.toString()); }
             Integer generation = null;
             for (var attempt : t.attempts.reversed()) if (attempt.stage.generation()) { generation = attempt.number; break; }
-            rows.add(new TrialObservation(t.number, t.targetId, t.status, t.nextStage, t.repairTurns, t.status.terminal() ? null : t.problem, generation, details));
+            rows.add(new TrialObservation(t.number, t.targetId, t.status, t.nextStage, t.repairTurns, t.status.terminal() ? null : t.problem, generation, t.portfolio, details));
         }
         var targets = new LinkedHashMap<String,Object>();
         for (var e : c.targets.entrySet()) {

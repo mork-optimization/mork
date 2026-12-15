@@ -42,7 +42,7 @@ class AutoLlmPoolTest {
         Path input = temp.resolve("input.txt"); Files.writeString(input, "same payload");
         Path runner = temp.resolve("runner.jar"); Files.writeString(runner, "fixture");
         var definitions = new ArrayList<AutoLlmConfig.Server>(); for (String id : ids) definitions.add(server(id));
-        var config = new AutoLlmConfig(null, temp.toString(), trials, null, null, null, null, input.toString(), input.toString(), new AutoLlmConfig.Generation(null, null, null, null, "fixture-model", null, null), null, null, null,
+        var config = new AutoLlmConfig(null, temp.toString(), trials, null, null, null, null, input.toString(), input.toString(), new AutoLlmConfig.Generation(null, null, null, null, "fixture-model", null, null, false), null, null, null,
                 new AutoLlmConfig.Execution(2, null, null, null, null, null, null, null, null, AutoLlmConfig.Target.SSH, new AutoLlmConfig.Ssh(ids[0], runner.toString(), definitions, null)));
         store = spy(new AutoLlmCampaignStore(config)); campaign = new AutoLlmCampaign(); campaign.id = UUID.randomUUID().toString(); campaign.createdAt = "2026-10-22"; campaign.config = config; campaign.baselineCommit = "fixed";
         for (String id : ids) { var t = new AutoLlmCampaign.TargetState(); t.definition = server(id); t.directory = "targets/" + id; t.revision = ++campaign.poolRevision; t.baselineReady = true; t.resolvedConfig = config.forServer(t.definition); campaign.targets.put(id, t); }
@@ -557,6 +557,29 @@ class AutoLlmPoolTest {
             var failure = assertThrows(AutoLlmNormalization.ApprovalMismatch.class, () -> service.approve(campaign.id, explicit.digest()));
             var paths = new HashSet<String>(); for (var difference : failure.differences) paths.add(difference.path());
             assertEquals(Set.of("configuration.generation.model", "configuration.generation.reasoningEffort"), paths);
+        } finally { service.close(); }
+    }
+    @Test void stockControlNeedsItsOwnApprovalAndNoModel() throws Exception {
+        setup(1, "a");
+        try {
+            var config = AutoLlmFileUtil.JSON.valueToTree(campaign.config);
+            var generation = (tools.jackson.databind.node.ObjectNode) config.path("generation");
+            assertFalse(generation.required("stockControl").booleanValue());
+            generation.put("stockControl", true);
+            campaign.config = AutoLlmFileUtil.JSON.treeToValue(config, AutoLlmConfig.class);
+            store.save(campaign);
+            assertThrows(AutoLlmNormalization.ApprovalMismatch.class, () -> service.approve(campaign.id, campaign.approvedProposal));
+            generation.putNull("model");
+            campaign.config = AutoLlmFileUtil.JSON.treeToValue(config, AutoLlmConfig.class);
+            store.save(campaign);
+            var review = (AutoLlmApprovalReview) AutoLlmApprovalReview.view(store, service.proposal(campaign.id), null, null, true);
+            assertTrue(review.ready(), review.text());
+            assertTrue(review.generation().stockControl());
+            assertEquals(0, review.maxConcurrentSessions());
+            assertEquals(0, review.maxRepairs());
+            assertTrue(review.text().contains("Stock control"));
+            assertFalse(review.text().contains("MODEL REQUIRED"));
+            service.approve(campaign.id, review.digest());
         } finally { service.close(); }
     }
     @Test void approvalReportsExactBudgetSeedDatasetAndWorkerChanges() throws Exception {

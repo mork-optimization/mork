@@ -51,7 +51,7 @@ class AutoLlmLifecycleIT {
         assertFalse(ProcessHandle.of(((Number) owner.get("pid")).longValue()).map(ProcessHandle::isAlive).orElse(false));
         for (var event : AutoLlmFileUtil.events(directory.resolve("execution/events.jsonl"))) if ("evaluation-result".equals(event.get("kind"))) assertEquals("INTERRUPTED", event.get("state"));
     }
-    @ParameterizedTest @ValueSource(strings = {"component", "archive", "baseline", "framework", "transient", "persistent", "quota-generation", "quota-repair", "quota-repeat", "capacity-generation", "capacity-repair", "capacity-repeat"})
+    @ParameterizedTest @ValueSource(strings = {"stock", "partial", "readonly", "blocked", "empty", "mismatch", "component", "archive", "baseline", "framework", "transient", "persistent", "quota-generation", "quota-repair", "quota-repeat", "capacity-generation", "capacity-repair", "capacity-repeat"})
     void twoTrialsRetainIndependentDataAndContinueAfterFailure(String mode) throws Exception {
         boolean archiveFailure = mode.equals("archive");
         Path repo = temp.resolve("baseline"); Files.createDirectories(repo.resolve("src/main/java")); Files.writeString(repo.resolve("src/main/java/Original.java"), "// original\n");
@@ -68,8 +68,15 @@ class AutoLlmLifecycleIT {
         var buildCommand = new ArrayList<>(List.of(java, "-cp", classpath, AutoLlmBuildFixture.class.getName()));
         if (mode.equals("baseline")) buildCommand.add("--fail-replay");
         if (mode.equals("framework")) buildCommand.add("--fail-once-trial");
+        String generatorModel = switch (mode) {
+            case "stock" -> null;
+            case "partial", "readonly", "blocked", "empty", "mismatch" -> mode + "-fixture";
+            case "archive" -> "missing-archive-fixture";
+            case "framework" -> "fixture-model";
+            default -> mode.startsWith("quota-") || mode.startsWith("capacity-") ? mode + "-fixture" : "repair-fixture";
+        };
         var settings = new AutoLlmConfig(new AutoLlmConfig.Project(repo.toString(), "HEAD", buildCommand, "target/project.jar", null), temp.resolve("campaigns").toString(), 2, 1234L, 299,
-                "sota.json", null, "train.index", "comparison.index", new AutoLlmConfig.Generation(null, cli.toString(), null, null, (mode.startsWith("quota-") || mode.startsWith("capacity-")) ? mode + "-fixture" : archiveFailure ? "missing-archive-fixture" : mode.equals("framework") ? "fixture-model" : "repair-fixture", null, null), new AutoLlmConfig.Preparation(5000L, 5000L, 1, null, null, null, null, null),
+                "sota.json", null, "train.index", "comparison.index", new AutoLlmConfig.Generation(null, cli.toString(), null, null, generatorModel, null, null, mode.equals("stock")), new AutoLlmConfig.Preparation(5000L, 5000L, 1, null, null, null, null, null),
                 new AutoLlmConfig.Tuning(100, 2L, 20L, false), new AutoLlmConfig.Comparison(2, 20L), new AutoLlmConfig.Execution(2, 50L, 5000L, 5000L, 5000L, 5000L, 5000L, 10000L, "128m", null, null));
         var failures = new java.util.concurrent.atomic.AtomicInteger(mode.equals("transient") ? 2 : mode.equals("persistent") ? 3 : 0);
         var generations = new java.util.concurrent.atomic.AtomicInteger();
@@ -144,6 +151,45 @@ class AutoLlmLifecycleIT {
             if (Files.exists(workerIndex)) {
                 assertEquals(List.of(input.toString()), Files.readAllLines(workerIndex));
                 assertFalse(Files.exists(campaignRoot.resolve("targets/local/data/training")));
+            }
+            if (Set.of("readonly", "empty", "blocked", "mismatch").contains(mode)) {
+                String code = switch (mode) {
+                    case "readonly" -> "GENERATION_WRITE_UNVERIFIED";
+                    case "empty" -> "GENERATION_EMPTY";
+                    case "blocked" -> "GENERATION_BLOCKED";
+                    default -> "GENERATION_INVENTORY_MISMATCH";
+                };
+                for (var trial : campaign.trials) {
+                    assertEquals("BLOCKED", trial.status.name(), trial.failure);
+                    assertEquals(code, trial.problem.code(), trial.failure);
+                    assertEquals(0, trial.repairTurns);
+                    assertNull(trial.portfolio);
+                    assertNull(trial.outputDirectory(AutoLlmCampaign.Stage.TUNING));
+                    assertTrue(trial.assignments.isEmpty());
+                    assertEquals("ARCHIVED", trial.attempts.getFirst().generationEvidence.status());
+                }
+                if (!mode.equals("mismatch")) return;
+                service.start(campaign.id, true, Set.of(), null);
+                while (service.active() != null && System.currentTimeMillis() < deadline) Thread.sleep(50);
+                assertNull(service.active());
+                var resumed = store.load(campaign.id).trials.get(1);
+                assertEquals(campaign.trials.get(1).sessionId, resumed.sessionId);
+                assertEquals(0, resumed.repairTurns);
+                assertEquals("SUCCEEDED", resumed.status.name(), resumed.failure);
+                assertEquals(GenerationPortfolio.Status.COMPLETE, resumed.portfolio.status());
+                return;
+            }
+            if (mode.equals("stock") || mode.equals("partial")) {
+                boolean stock = mode.equals("stock");
+                assertEquals(stock ? 0 : 2, generations.get());
+                var second = campaign.trials.get(1);
+                assertEquals("SUCCEEDED", second.status.name(), second.failure);
+                assertEquals(stock ? GenerationPortfolio.Status.STOCK_CONTROL : GenerationPortfolio.Status.PARTIAL, second.portfolio.status());
+                assertEquals(stock ? 0 : 1, second.portfolio.count());
+                assertEquals(stock, second.sessionId == null);
+                assertEquals(stock, second.outputDirectory(AutoLlmCampaign.Stage.GENERATION) == null);
+                assertEquals(0, second.repairTurns);
+                return;
             }
             if ((mode.startsWith("quota-") || mode.startsWith("capacity-"))) {
                 assertEquals("COMPLETED_WITH_FAILURES", campaign.status.name(), campaign.failure);

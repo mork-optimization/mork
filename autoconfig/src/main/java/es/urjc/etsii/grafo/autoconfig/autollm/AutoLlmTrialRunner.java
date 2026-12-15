@@ -197,7 +197,7 @@ public final class AutoLlmTrialRunner {
         var versions = new LinkedHashMap<>(TargetPreflightUtil.versions(c.executionHost));
         c.versions = Map.copyOf(versions);
         boolean controller = c.config.execution().target() == AutoLlmConfig.Target.LOCAL;
-        if (controller) {
+        if (controller && !c.config.generation().stockControl()) {
             Path version = preflight.resolve("generation-version");
             runCommand(c, List.of(c.config.generation().executable(), "--version"), repo, version, 30_000, true);
             versions.put("generation", AutoLlmFailureUtil.tail(version.resolve("stdout.log"), 4000) + AutoLlmFailureUtil.tail(version.resolve("stderr.log"), 4000));
@@ -329,6 +329,22 @@ public final class AutoLlmTrialRunner {
     private void substage(AutoLlmExecutionContext campaign, AutoLlmCampaign.Attempt attempt, PreparationStage stage) {
         attempt.substage = stage; publish(campaign); event("preparation-stage", Map.of("attempt", attempt.directory, "stage", stage));
     }
+    private void verifyPortfolio(AutoLlmExecutionContext c, AutoLlmCampaign.Trial trial, Path preparation) {
+        String turn = trial.outputDirectory(GENERATION);
+        try {
+            trial.portfolio = GenerationPortfolio.verify(executionRoot.resolve("baseline/components.json"),
+                    preparation.resolve("check/execution"), turn == null ? null : c.path(turn), c.config.generation().stockControl());
+        } catch (AutoLlmFailureUtil.StageException e) {
+            trial.portfolio = null;
+            if (localOnly && !c.config.generation().stockControl()) {
+                // A manual resume must reconcile the manifest, not repeat the same unchanged check.
+                trial.nextStage = GENERATION;
+                trial.resumeTurn = trial.sessionId != null;
+            }
+            throw e;
+        }
+    }
+
     private void verifyDependencies(Path baseline, Path generated, Path evidence) {
         var original = AutoLlmFileUtil.dependencyHashes(baseline); var current = AutoLlmFileUtil.dependencyHashes(generated);
         AutoLlmFileUtil.write(evidence.resolve("dependencies.json"), current);
@@ -368,6 +384,9 @@ public final class AutoLlmTrialRunner {
             if (localOnly && t.nextStage.ordinal() >= PREPARATION.ordinal()) return;
             if (cancelled()) throw new CancellationException();
             if (t.nextStage == GENERATION) {
+                if (c.config.generation().stockControl())
+                    throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "STOCK_GENERATION", "Stock controls cannot request generation or repairs.", root);
+                t.portfolio = null;
                 boolean continuation = t.resumeTurn;
                 if (t.sessionId != null && !continuation && t.repairTurns >= c.config.preparation().maxRepairs()) throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.COMPONENT, "REPAIRS_EXHAUSTED", "Preparation exhausted repair limit: " + t.failure, root);
                 t.status = TrialStatus.WAITING_FOR_GENERATION; publish(c);
@@ -380,6 +399,8 @@ public final class AutoLlmTrialRunner {
                     String prompt = c.prompt + "\nBuild/test command: " + c.config.project().buildCommand() + "\nFrozen seed descriptions: " + c.config.initialConfigurationsFile() + "\nTraining inputs: " + c.config.trainingPath();
                     prompt += "\nGeneration and initial preparation run locally; keep analysis and edits in this checkout. Use the controller metadata helper instead of local builds or experiments: " + metadataHelper(c, t) + ". It runs build/tests and --autollm-check in the preparation context and returns local evidence. Do not invoke pilots/tuning/comparisons yourself.";
                     if (t.failure != null && t.problem != null && t.problem.category() == AutoLlmFailureUtil.Category.COMPONENT) prompt += "\nRepair feedback:\n" + t.failure + "\nInspect the previous verification logs under " + root.resolve("attempts");
+                    if (t.problem != null && "GENERATION_INVENTORY_MISMATCH".equals(t.problem.code()))
+                        prompt += "\nReconcile the complete generatedComponents list with the compiled inventory. " + t.problem.message();
                     GenerationTaskRunner.Result result;
                     try (var bridge = new GenerationMetadataBridge(source, root.resolve("metadata-requests"), options -> metadataCheck(c.id, t.number, options.get("blacklist"), options.get("requestId")))) {
                         metadataBridge = bridge;
@@ -410,10 +431,11 @@ public final class AutoLlmTrialRunner {
                     verifyDependencies(baselineArtifact(c), jar, dir);
                     substage(c, a, PreparationStage.METADATA);
                     child(c, t, jar, dir.resolve("check"), "--autollm-check", 0, c.config.execution().searchSpaceTimeoutMillis(), List.of());
+                    verifyPortfolio(c, t, dir);
                     return null;
                 }); } catch (RuntimeException e) {
                     var problem = AutoLlmFailureUtil.describe(e, root);
-                    if (problem.category() != AutoLlmFailureUtil.Category.COMPONENT) throw e;
+                    if (problem.category() != AutoLlmFailureUtil.Category.COMPONENT || c.config.generation().stockControl()) throw e;
                     t.problem = problem; t.failure = ExceptionUtil.stacktrace(e); t.nextStage = GENERATION; publish(c); continue;
                 }
                 if (localOnly) return;
@@ -436,6 +458,7 @@ public final class AutoLlmTrialRunner {
                 substage(c, a, PreparationStage.PROBES);
                 child(c, t, jar, dir.resolve("check"), "--autollm-probe", 0, c.config.execution().searchSpaceTimeoutMillis()
                         + c.config.preparation().probeDurationMillis() + c.config.execution().startupTimeoutMillis(), expected);
+                verifyPortfolio(c, t, dir);
                 publishProbeResults(dir);
                 substage(c, a, PreparationStage.PILOT);
                 long pilotMillis = c.config.preparation().pilotDurationMillis();
@@ -463,7 +486,7 @@ public final class AutoLlmTrialRunner {
             }); } catch (RuntimeException e) {
                 if (e instanceof CancellationException) throw e;
                 t.problem = AutoLlmFailureUtil.describe(e, model.path(t.attempts.getLast().directory)); t.failure = ExceptionUtil.stacktrace(e);
-                if (t.problem.category() != AutoLlmFailureUtil.Category.COMPONENT) throw e;
+                if (t.problem.category() != AutoLlmFailureUtil.Category.COMPONENT || c.config.generation().stockControl()) throw e;
                 t.nextStage = GENERATION; publish(c);
                 if (!localOnly) return;
             }
@@ -471,6 +494,8 @@ public final class AutoLlmTrialRunner {
         Path jar = model.path(t.artifact());
         var identity = AutoLlmFileUtil.read(executionRoot.resolve("frozen/artifact.json"), Map.class);
         if (!AutoLlmFileUtil.hash(jar).equals(identity.get("sha256"))) throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "ARTIFACT_CHANGED", "Frozen artifact was modified", jar);
+        if (t.nextStage == TUNING && t.portfolio == null)
+            verifyPortfolio(c, t, model.path(t.outputDirectory(PREPARATION)));
         if (t.nextStage == TUNING && t.assignment() != null && !t.assignment().pinned) {
             Path pin = executionRoot.resolve("control/assignment-pinned.json");
             AutoLlmFileUtil.write(pin, Map.of("assignmentId", t.assignment().id, "stage", "TUNING"));

@@ -49,12 +49,15 @@ class CodexEvidenceUtilTest {
     }
     @Test void successfulGenerationSurvivesArchiveFailureWithoutAnotherCodexTurn() throws Exception {
         String thread = id(); Path output = temp.resolve("attempt");
+        Files.createDirectories(checkout());
         var processes = org.mockito.Mockito.mock(AutoLlmProcessRunner.class);
         org.mockito.Mockito.when(processes.run(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
                 org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.anySet(), org.mockito.ArgumentMatchers.any())).thenAnswer(call -> {
             AutoLlmFileUtil.append(output.resolve("stdout.log"), Map.of("type", "thread.started", "thread_id", thread));
             AutoLlmFileUtil.append(output.resolve("stdout.log"), Map.of("type", "turn.completed"));
-            AutoLlmFileUtil.write(output.resolve("manifest.json"), new GenerationTaskRunner.Manifest(List.of(), List.of(), List.of(), null, List.of(), List.of(), List.of()));
+            assertEquals(0, new ProcessBuilder("python3", output.resolve("write-check.py").toString()).directory(checkout().toFile()).start().waitFor());
+            AutoLlmFileUtil.write(output.resolve("manifest.json"), new GenerationTaskRunner.Manifest(List.of(), List.of(), List.of(), null, List.of(), List.of(),
+                    List.of(new GenerationTaskRunner.GeneratedComponent("fixture.GreedyNew", "constructive", "Greedy fixture")), GenerationTaskRunner.Status.COMPLETE));
             return new AutoLlmProcessRunner.Result(0, false, 1);
         });
         var codex = new GenerationTaskRunner(processes, new org.springframework.mock.env.MockEnvironment().withProperty("CODEX_HOME", home().toString()));
