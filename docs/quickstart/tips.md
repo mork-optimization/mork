@@ -130,34 +130,38 @@ The difference is substantial. In the first approach, with 1 billion iterations 
 
 When you need to check if a value exists in a collection frequently, using a `Map` or `Set` might not be optimal. Static arrays or `BitSet` can offer significantly faster lookup times, especially with a fixed range of values.
 
-**Benchmark comparison** - 1 element vs 1000000 elements:
-```java
-// Map lookup performance
-Map<Integer, Boolean> map = new HashMap<>(1000);
-map.put(0, true);
-map.containsKey(0);  // O(1) average case, but with hashing overhead
+For nonnegative integer IDs with a known upper bound, Mork's
+`es.urjc.etsii.grafo.util.collections.BitSet` is really efficient as it uses bitmasks to store 64 membership flags per
+`long`. It implements `Set<Integer>` so it can easily replace any Set usage just by changing the constructor call to `new BitSet(size)`. Examples:
 
-// Array lookup performance
+```java
+// One flag per ID
 boolean[] array = new boolean[1000];
 array[0] = true;
-array[0];  // O(1) with minimal overhead
+boolean present = array[0];
 
-// BitSet lookup performance
+// Mork BitSet with valid IDs 0 through 999
 BitSet bitSet = new BitSet(1000);
-bitSet.set(0);
-bitSet.get(0);  // O(1) with minimal overhead
+bitSet.add(0);
+boolean member = bitSet.contains(0); // or get(int)
+
+// Using a for iterator
+for (int id : bitSet) {
+// Process each ID in ascending order.
+}
+
+// Using a while iterator
+var it = bitSet.intIterator();
+while (it.hasNext()) {
+    int id = it.nextInt();
+    // Process id without boxing.
+}
+
 ```
 
-For a practical benchmark with 10 million lookups:
-
-**With 1 element:**
-- Map lookup: ~8 ms
-- Boolean array lookup: ~0 ms
-- BitSet lookup: ~1 ms
-
-**With 1000000 elements:**
-- Map lookup: ~43 ms (consistent)
-- Boolean array lookup: ~1 ms (consistent)
-- BitSet lookup: ~2 ms (consistent)
-
-The `BitSet` is particularly efficient because it uses individual bits to represent boolean values, using approximately 8 times less memory than storing Boolean objects in a Map, and providing extremely fast bitwise operations for lookups. Use `BitSet` or `Boolean array` when you need to track a fixed range of integer values, and prefer static arrays when the data is known at compile time.
+Capacity is exclusive and fixed. Use `contains(id)` for a membership query
+that returns false outside the domain. Indexed access with `get(id)` checks
+the bounds and throws for an invalid ID. Ranges such as `add(0, 1000)` exclude
+the upper bound. The named bitwise operations require equal capacities.
+For sparse IDs with a very large upper bound, compare memory and iteration
+costs with a `HashSet<Integer>` using the project's JMH benchmarks.

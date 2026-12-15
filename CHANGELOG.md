@@ -1,6 +1,7 @@
 # Developing
 - (New) CMSA (Construct, Merge, Solve & Adapt) algorithm. See CMSA, CMSAConstructive, CMSASolver and CMSABuilder in the algorithms.cmsa package, and the new metaheuristics/cmsa.md doc page.
-- (New) TimeControl doc page
+- (New) Properly document TimeControl
+- (New) Docs: example of how to execute experiment on Marenostrum cluster or any other SLURM like cluster.
 - (Breaking) Remove the obsolete `irace.shell` property; R execution is selected through `RLangRunner` implementations.
 - (Breaking) Replace Spring-annotated Mork event listener methods with direct `MorkEventListener` implementations.
 - (Breaking) Reimplement TimeStats, do not keep in memory, flush them to CSV files. New docs page.
