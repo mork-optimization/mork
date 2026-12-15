@@ -27,7 +27,9 @@ public class AutoLlmController {
     }
     @ExceptionHandler(AutoLlmNormalization.ApprovalMismatch.class)
     public org.springframework.http.ResponseEntity<?> approvalMismatch(AutoLlmNormalization.ApprovalMismatch error) {
-        return org.springframework.http.ResponseEntity.status(409).body(Map.of("code", error.code, "message", error.getMessage(), "differences", error.differences));
+        var preview = AutoLlmApprovalChanges.conflictPreview(error.differences);
+        return ResponseEntity.status(409).body(Map.of("code", error.code, "message", error.getMessage(),
+                "differences", preview, "differencesTruncated", preview.size() != error.differences.size()));
     }
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private es.urjc.etsii.grafo.autoconfig.screening.ScreeningJobService screenings;
@@ -59,7 +61,7 @@ public class AutoLlmController {
         result.put("artifact", artifact == null ? null : artifact.getAbsolutePath());
         result.put("artifactSha256", artifactSha256);
         result.put("baseUrl", "http://127.0.0.1:" + environment.getProperty("local.server.port", environment.getProperty("server.port", "8080")));
-        result.put("features", List.of("LOCAL", "SSH", "SCREENING_JOBS", "DATASET_LIBRARY", "GENERATION_PROGRESS", "BYTE_LOG_CURSORS", "STRUCTURED_FAILURES", "SSH_SERVER_POOL", "DYNAMIC_TARGETS", "FAIL_BLOCKED_TRIAL", "RECOVERY_ACTIONS", "FILE_TAIL_PREVIEWS", "ASYNC_TARGET_PREFLIGHT", "COMPACT_OBSERVATIONS", "CAMPAIGN_APPROVAL", "REMOTE_INSPECTION", "CANONICAL_CONFIG", "WORKSPACE_LOCKS", "SCOPED_CLEANUP", "LOCAL_JOB_RECOVERY"));
+        result.put("features", List.of("LOCAL", "SSH", "SCREENING_JOBS", "DATASET_LIBRARY", "GENERATION_PROGRESS", "BYTE_LOG_CURSORS", "STRUCTURED_FAILURES", "SSH_SERVER_POOL", "DYNAMIC_TARGETS", "FAIL_BLOCKED_TRIAL", "RECOVERY_ACTIONS", "FILE_TAIL_PREVIEWS", "ASYNC_TARGET_PREFLIGHT", "COMPACT_OBSERVATIONS", "CAMPAIGN_APPROVAL", "APPROVAL_REVIEW", "REMOTE_INSPECTION", "CANONICAL_CONFIG", "WORKSPACE_LOCKS", "SCOPED_CLEANUP", "LOCAL_JOB_RECOVERY"));
         return result;
     }
     /** Ordered objective definitions, shared with the experiment monitor. */
@@ -149,9 +151,54 @@ public class AutoLlmController {
         result.put("campaign", AutoLlmSummaryUtil.summarize(campaign.config, null, sharedBudgets, campaign.config.trials()));
         result.put("targets", targets); return result;
     }
-    @PostMapping("/campaigns/{id}/proposal") public Object selectProposal(@PathVariable String id, @RequestBody StartRequest request) { requireMode(); return service.selectProposal(id, request.targets() == null ? Set.of() : request.targets()); }
-    @GetMapping("/campaigns/{id}/proposal") public Object proposal(@PathVariable String id) { return service.proposal(id); }
-    @PostMapping("/campaigns/{id}/amend-trials") public Object amendTrials(@PathVariable String id, @RequestBody Map<String,Integer> body) { requireMode(); if (body.get("trials") == null) throw new IllegalArgumentException("Provide trials"); return service.amendTrials(id, body.get("trials")); }
+    public record ProposalQuery(String view, String previousId, String previousDigest) {
+        public ProposalQuery {
+            if (view != null && !view.equals("review") && !view.equals("full"))
+                throw new IllegalArgumentException("Expected view=review or view=full");
+            if ((previousId == null) != (previousDigest == null) || previousDigest != null &&
+                    (!previousDigest.matches("[a-f0-9]{64}") || !previousId.matches("[a-f0-9-]{36}")))
+                throw new IllegalArgumentException("Supply both previousId and the full previousDigest");
+        }
+    }
+
+    private Object proposalView(AutoLlmCampaignService.Review review, ProposalQuery query) {
+        return AutoLlmApprovalReview.view(store, review, query.previousId(), query.previousDigest(), "review".equals(query.view()));
+    }
+
+    @GetMapping("/campaigns/{id}/proposal")
+    public Object proposal(@PathVariable String id, @ModelAttribute ProposalQuery query, @RequestParam(required = false) String digest) {
+        var review = service.proposal(id);
+        if (digest != null && !digest.equals(review.details().digest()))
+            throw new AutoLlmNormalization.ApprovalMismatch("PROPOSAL_CHANGED", List.of());
+        return proposalView(review, query);
+    }
+
+    @PostMapping("/campaigns/{id}/proposal")
+    public Object selectProposal(@PathVariable String id, @RequestBody StartRequest request, @ModelAttribute ProposalQuery query) {
+        requireMode();
+        return proposalView(service.selectProposal(id, request.targets()), query);
+    }
+
+    @PostMapping("/campaigns/{id}/amend-trials")
+    public Object amendTrials(@PathVariable String id, @RequestBody Map<String,Integer> body, @ModelAttribute ProposalQuery query) {
+        requireMode();
+        if (body.get("trials") == null) throw new IllegalArgumentException("Provide trials");
+        return proposalView(service.amendTrials(id, body.get("trials")), query);
+    }
+
+    @GetMapping("/campaigns/{id}/final-scope")
+    public Object finalScope(@PathVariable String id, @RequestParam boolean includeTrivial) {
+        return service.finalScope(id, includeTrivial);
+    }
+
+    public record FinalScopeRequest(Boolean includeTrivial, String digest) {}
+    @PutMapping("/campaigns/{id}/final-scope")
+    public Receipt applyFinalScope(@PathVariable String id, @RequestBody FinalScopeRequest body) {
+        requireMode();
+        if (body.includeTrivial() == null) throw new IllegalArgumentException("Provide includeTrivial");
+        return receipt(service.applyFinalScope(id, body.includeTrivial(), body.digest()), "finalScope", null);
+    }
+
     @PostMapping("/campaigns/{id}/approve") public Object approve(@PathVariable String id, @RequestBody Map<String,String> body) { requireMode(); var proposal = service.approve(id, body.get("digest")); return Map.of("id", id, "digest", proposal.digest(), "accepted", true); }
     @PutMapping("/campaigns/{id}/dataset") public Object reviseDataset(@PathVariable String id, @RequestBody AutoLlmCampaignService.DatasetSelection selection) { requireMode(); return receipt(service.reviseDataset(id, selection), "reviseDataset", null); }
     @PutMapping("/campaigns/{id}/draft") public Object editDraft(@PathVariable String id, @RequestBody AutoLlmConfig config) { requireMode(); return receipt(service.editDraft(id, config), "editDraft", null); }
@@ -159,7 +206,7 @@ public class AutoLlmController {
     private Receipt receipt(AutoLlmCampaign campaign, String operation, Integer trial) {
         return new Receipt(campaign.id, campaign.status, operation, trial, true);
     }
-    public record StartRequest(Set<String> targets) {}
+    public record StartRequest(Set<String> targets, String digest) {}
     @GetMapping("/defaults") public AutoLlmConfig defaults() { return service.defaults(); }
     @PostMapping("/validate") public Map<String, Object> validate(@RequestBody AutoLlmConfig config) { var errors = service.validate(config); return Map.of("valid", errors.isEmpty(), "errors", errors); }
     @PostMapping("/targets/probe") public Object probe(@RequestBody AutoLlmConfig config) { requireMode(); return service.probeTarget(config); }
@@ -181,8 +228,8 @@ public class AutoLlmController {
     @PostMapping("/campaigns") public Receipt create(@RequestBody AutoLlmConfig config) { requireMode(); return receipt(service.create(config), "create", null); }
     @GetMapping("/campaigns/{id}") public AutoLlmCampaign campaign(@PathVariable String id) { return store.load(id); }
     @GetMapping("/campaigns/{id}/status") public AutoLlmCampaign status(@PathVariable String id) { return store.status(id); }
-    @PostMapping("/campaigns/{id}/start") public Receipt start(@PathVariable String id, @RequestBody(required = false) StartRequest request) { requireMode(); return receipt(service.start(id, false, request == null || request.targets() == null ? Set.of() : request.targets()), "start", null); }
-    @PostMapping("/campaigns/{id}/resume") public Receipt resume(@PathVariable String id) { requireMode(); return receipt(service.start(id, true, Set.of()), "resume", null); }
+    @PostMapping("/campaigns/{id}/start") public Receipt start(@PathVariable String id, @RequestBody(required = false) StartRequest request) { requireMode(); return receipt(service.start(id, false, request == null || request.targets() == null ? Set.of() : request.targets(), request == null ? null : request.digest()), "start", null); }
+    @PostMapping("/campaigns/{id}/resume") public Receipt resume(@PathVariable String id) { requireMode(); return receipt(service.start(id, true, Set.of(), null), "resume", null); }
     @PostMapping("/campaigns/{id}/cancel") public Receipt cancel(@PathVariable String id) { requireMode(); return receipt(service.cancel(id), "cancel", null); }
     @PostMapping("/campaigns/{id}/trials/{number}/fail") public Receipt failTrial(@PathVariable String id, @PathVariable int number, @RequestBody Map<String,String> request) { requireMode(); return receipt(service.failTrial(id, number, request.get("reason")), "failTrial", number); }
     @GetMapping("/campaigns/{id}/recovery") public AutoLlmRecoveryUtil.Recovery recovery(@PathVariable String id) { return service.recovery(id); }

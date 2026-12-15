@@ -230,6 +230,8 @@ export interface AutoLlmTrial {
   } | null;
 }
 export interface AutoLlmCampaign {
+  reviewedTargets?: string[];
+  approvedProposal?: string | null;
   approvedTargets?: string[];
   id: string;
   config: AutoLlmConfig;
@@ -499,6 +501,118 @@ export interface CampaignComparison {
   excluded: Record<string, string>;
   ranking: { trial: number; meanImprovementPercent: number }[];
   rankingMethod: string;
+}
+
+export interface ReviewIdentity {
+  id: string;
+  digest: string;
+}
+
+export interface ReviewLocation {
+  label: string;
+  additionalPeak: { lowBytes: number; highBytes: number };
+  capacity: { availableBytes: number | null; observedAt: string | null };
+  assessment: string;
+}
+
+export interface CampaignReview extends ReviewIdentity {
+  approvedDigest: string | null;
+  ready: boolean;
+  text: string;
+  blockers: string[];
+  warnings: string[];
+  changes: string[];
+  generation: GenerationSettings;
+  project: string;
+  commit: string;
+  reference: string;
+  objective: string;
+  amendment: boolean;
+  trials: number;
+  previousTrials: number;
+  remainingTrials: number;
+  seed: number;
+  maxConcurrentSessions: number;
+  maxRepairs: number;
+  localBuilds: number;
+  readyQueueSize: number;
+  maxParameters: number;
+  tuning: AutoLlmConfig['tuning'];
+  totalEvaluations: number;
+  tuningMillisPerEvaluation: number;
+  parameterCount: number | null;
+  comparison: AutoLlmConfig['comparison'];
+  minLimitMillis: number | null;
+  maxLimitMillis: number | null;
+  pairs: number;
+  solverRuns: number;
+  tuningHours: number;
+  comparisonHours: number | null;
+  dataset: {
+    mode: FinalScope['mode'];
+    origin: string;
+    training: number;
+    testing: number;
+    overlap: number;
+    outsideTraining: number;
+    screened: number | null;
+    retained: number | null;
+    trivial: number | null;
+    includedTrivial: number | null;
+    inconclusive: number | null;
+  };
+  targets: Record<
+    string,
+    {
+      selected: boolean;
+      ready: boolean;
+      draining: boolean;
+      workers: number | null;
+      heap: string | null;
+    }
+  >;
+  capacity: number;
+  queued: number;
+  storage: {
+    observedAt: string;
+    approvalLine: string;
+    controller: ReviewLocation;
+    workers: Record<string, ReviewLocation>;
+  };
+}
+
+export interface CampaignProposal {
+  comparisonLimits: Record<string, number>;
+  differences: ApprovalDifference[];
+  training: string[];
+  testing: string[];
+  digest: string;
+  configuration: AutoLlmConfig;
+  generation: GenerationSettings;
+  screening: ProposalScreening;
+  datasetOrigin?: unknown;
+  overlap?: number;
+  targets: Record<string, ProposalTarget>;
+}
+
+export interface FinalScope extends ReviewIdentity {
+  includeTrivial: boolean;
+  available: boolean;
+  reason: string | null;
+  mode: 'RETAINED' | 'INCLUDED' | 'CUSTOM' | 'UNKNOWN';
+  training: number | null;
+  comparison: number | null;
+  proposedComparison: number | null;
+  overlap: number | null;
+  proposedOverlap: number | null;
+  trivial: number | null;
+  includedTrivial: number | null;
+  eligible: number;
+  restorable: number;
+  added: number;
+  removed: number;
+  deltaPairs: number;
+  deltaSolverRuns: number;
 }
 
 export interface ProposalTarget {

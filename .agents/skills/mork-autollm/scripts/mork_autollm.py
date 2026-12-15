@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
+from http.client import HTTPException
 import json
 import math
 import tempfile
@@ -26,21 +27,25 @@ def request(base, path, body=None, timeout=30, method=None, maximum_bytes=2_000_
     req = Request(base.rstrip("/") + "/api/autollm" + path,
                   data=None if body is None else json.dumps(body).encode(),
                   headers={"Content-Type": "application/json"}, method=method)
+    uncertain = "" if req.get_method() == "GET" else " The backend may have accepted it. Inspect saved work before retrying."
     try:
         with urlopen(req, timeout=timeout) as response:
             if output:
                 with atomic_output(output, binary=True) as target:
+                    expected = getattr(response, "length", None)
                     while True:
                         chunk = response.read(65536)
                         if not chunk:
                             break
                         target.write(chunk)
+                    if expected is not None and target.tell() != expected:
+                        raise OSError("Truncated HTTP response")
                 return {"output": str(Path(output).resolve()), "streamed": True}
             if maximum_bytes is None:
                 return json.load(response)
             data = response.read(maximum_bytes + 1)
             if len(data) > maximum_bytes:
-                raise RuntimeError(f"Response from {path} exceeds the {maximum_bytes}-byte diagnostic limit")
+                raise RuntimeError(f"Response from {path} exceeds the {maximum_bytes}-byte diagnostic limit.{uncertain} Use --output FILE for large responses.")
             return json.loads(data)
     except HTTPError as error:
         message = error.read(16384).decode(errors="replace")
@@ -50,11 +55,8 @@ def request(base, path, body=None, timeout=30, method=None, maximum_bytes=2_000_
         except (ValueError, AttributeError):
             pass
         raise RuntimeError(f"HTTP {error.code}: {message}") from error
-    except OSError as error:
-        message = f"Request to {path} failed: {error}"
-        if body is not None or method in ("PUT", "POST", "DELETE"):
-            message += ". The backend may have accepted it; inspect saved work before retrying."
-        raise RuntimeError(message) from error
+    except (OSError, HTTPException, ValueError) as error:
+        raise RuntimeError(f"Request to {path} failed: {error}.{uncertain}") from error
 
 
 @contextlib.contextmanager
@@ -193,12 +195,20 @@ def backend(args):
 
 
 def configuration(args, base):
-    value = request(base, "/defaults")
-    overrides = json.loads(Path(args.overrides).read_text()) if args.overrides else {}
-    agent = overrides.get("generation", {}).get("agent") or args.agent
-    if agent:
-        value["generation"]["agent"] = agent
-        value["generation"]["executable"] = "claude" if agent == "CLAUDE_CODE" else "codex"
+    value = read_configuration(args) if getattr(args, "config", None) else request(base, "/defaults")
+    overrides = read_object(args.overrides) if args.overrides else {}
+    settings = overrides.get("generation", {})
+    if not isinstance(settings, dict):
+        raise RuntimeError("Expected generation overrides to be a JSON object")
+    if "agent" in settings and settings["agent"] not in ("CODEX", "CLAUDE_CODE"):
+        raise RuntimeError("Set generation.agent to CODEX or CLAUDE_CODE")
+    agent = settings.get("agent", args.agent)
+    generation = value.get("generation", {})
+    if agent and agent != generation.get("agent", "CODEX"):
+        generation = dict(generation, agent=agent, executable="claude" if agent == "CLAUDE_CODE" else "codex")
+        generation.pop("model", None)
+        generation.pop("reasoningEffort", None)
+        value["generation"] = generation
     value = merge(value, overrides)
     value = clean(value)
     if Path(value["workspace"]).resolve() != Path(args.workspace).resolve():
@@ -220,7 +230,7 @@ def read_object(path):
 
 def read_configuration(args):
     value = read_object(args.config)
-    value = value.get("autollm", value)
+    value = value.get("autollm", value.get("configuration", value))
     if not isinstance(value, dict) or not value.get("workspace"):
         raise RuntimeError("Provide a complete configuration produced by the config command")
     if Path(value["workspace"]).resolve() != Path(args.workspace).resolve():
@@ -253,6 +263,30 @@ def datasets(args, base):
     return request(base, path + "?" + query, timeout=args.timeout)
 
 
+def campaign_proposal(args, base, path):
+    body = None
+    if args.action == "amend-trials":
+        body = {"trials": args.trials}
+    elif args.target:
+        body = {"targets": args.target}
+    query = {}
+    if args.review:
+        query["view"] = "review"
+    elif args.action == "proposal" and args.digest:
+        query["digest"] = args.digest
+    if args.previous_id:
+        query.update(previousId=args.previous_id, previousDigest=args.previous_digest)
+    path += "/" + args.action + ("?" + urlencode(query) if query else "")
+    if not args.review:
+        return request(base, path, body, timeout=args.timeout, output=args.response_output)
+    result = request(base, path, body, timeout=args.timeout)
+    if (not isinstance(result, dict) or result.get("id") != args.id or not valid_sha256(result.get("digest"))
+            or not isinstance(result.get("text"), str) or not result["text"].strip()
+            or not isinstance(result.get("ready"), bool)):
+        raise RuntimeError("Missing or mismatched approval review. Inspect saved work before retrying.")
+    return result
+
+
 def lifecycle(args, base):
     root = "/campaigns" if args.command == "campaign" else "/screenings"
     if args.action == "list":
@@ -273,9 +307,14 @@ def lifecycle(args, base):
                       "trainingFraction": args.training_fraction})
         return request(base, root, body, timeout=args.timeout)
     path = root + "/" + quote(args.id, safe="")
-    if args.command == "campaign" and args.action == "proposal" and args.target:
-        return request(base, path + "/proposal", {"targets": args.target}, timeout=args.timeout)
-    if args.action in ("get", "review", "summary", "recovery", "proposal"):
+    if args.action in ("proposal", "amend-trials"):
+        return campaign_proposal(args, base, path)
+    if args.action == "final-scope":
+        path += "/final-scope"
+        if args.apply:
+            return request(base, path, {"includeTrivial": args.include_trivial, "digest": args.apply}, method="PUT", timeout=args.timeout)
+        return request(base, path + "?includeTrivial=" + str(args.include_trivial).lower(), timeout=args.timeout)
+    if args.action in ("get", "review", "summary", "recovery"):
         return request(base, path if args.action == "get" else path + "/" + args.action, timeout=args.timeout, output=getattr(args, "response_output", None))
     if args.command == "campaign" and args.action in ("report", "report-status"):
         if args.action == "report-status":
@@ -300,11 +339,15 @@ def lifecycle(args, base):
         return report
     if args.action == "dataset": return request(base, path + "/dataset", read_object(args.selection), method="PUT", timeout=args.timeout)
     if args.action == "edit": return request(base, path + "/draft", read_configuration(args), method="PUT", timeout=args.timeout)
-    body = ({"digest": args.proposal_sha256}) if args.action == "approve" else {}
-    if args.action == "amend-trials": body = {"trials": args.trials}
-    if args.command == "campaign" and args.action in ("baseline-check", "start"):
-        body = {"targets": args.target}
-    return request(base, path + "/" + args.action, body, timeout=args.timeout)
+    body = {"targets": args.target} if args.action in ("baseline-check", "start") else {}
+    if args.action in ("approve", "start") and args.proposal_sha256:
+        body["digest"] = args.proposal_sha256
+    receipt = request(base, path + "/" + args.action, body, timeout=args.timeout)
+    if "digest" in body:
+        if (not isinstance(receipt, dict) or receipt.get("id") != args.id or receipt.get("accepted") is not True
+                or args.action == "approve" and receipt.get("digest") != args.proposal_sha256):
+            raise RuntimeError(f"Unverified {args.action} receipt. Inspect saved work before retrying.")
+    return receipt
 
 
 def target(args, base):
@@ -806,13 +849,17 @@ def bounded_integer(minimum, maximum):
 
 def nonblank(value):
     if not value.strip():
-        raise argparse.ArgumentTypeError("A nonblank reason is required")
+        raise argparse.ArgumentTypeError("A nonblank value is required")
     return value.strip()
 
 
+def valid_sha256(value):
+    return isinstance(value, str) and len(value) == 64 and all(character in "0123456789abcdefABCDEF" for character in value)
+
+
 def reviewed_sha256(value):
-    if len(value) != 64 or any(character not in "0123456789abcdefABCDEF" for character in value):
-        raise argparse.ArgumentTypeError("Provide the exact reviewed 64-character proposal SHA-256")
+    if not valid_sha256(value):
+        raise argparse.ArgumentTypeError("Provide the exact reviewed 64-character SHA-256")
     return value.lower()
 
 
@@ -830,13 +877,29 @@ def lifecycle_commands(commands):
                 action.add_argument("--settings", help="JSON screening settings; omitted values use backend defaults")
                 action.add_argument("--input", required=True, help="Full original instance pool, relative to the configured repository")
                 action.add_argument("--training-fraction", type=float)
-        names = ("get", "probe-status", "baseline-check", "summary", "recovery", "proposal", "approve", "edit", "dataset", "amend-trials", "start", "resume", "cancel", "report", "report-status") if kind == "campaign" else ("get", "review", "resume", "cancel")
+        names = ("get", "probe-status", "baseline-check", "summary", "recovery", "proposal", "approve", "edit", "dataset", "final-scope", "amend-trials", "start", "resume", "cancel", "report", "report-status") if kind == "campaign" else ("get", "review", "resume", "cancel")
         for name in names:
             action = actions.add_parser(name)
             action.add_argument("--id", required=True, help=f"Saved {kind} ID; mutating commands never select another operation")
             action.add_argument("--timeout", type=positive_seconds, default=3600 if name == "baseline-check" else 30)
             if kind == "campaign" and name in ("start", "proposal", "baseline-check"):
-                action.add_argument("--target", action="append", default=[], help="Select a target for this operation; repeat for a subset")
+                target_help = {
+                    "proposal": "Omit to inspect the saved selection. Repeat to change the selected subset.",
+                    "baseline-check": "Repeat to qualify only the intended subset.",
+                    "start": "Repeat to assert the exact approved subset. Omit to use the approved targets.",
+                }
+                action.add_argument("--target", action="append", type=nonblank, default=[], help=target_help[name])
+            if name in ("proposal", "amend-trials"):
+                action.add_argument("--review", action="store_true", help="Compact approval text, or structured review with global --json. Omit for full details and use --output FILE for large proposals.")
+                action.add_argument("--previous-id", type=nonblank, help="Previous campaign ID shown to the user, including before a draft replacement")
+                action.add_argument("--previous-digest", type=reviewed_sha256, help="Full SHA-256 of that review. Use with --previous-id for a compact or full diff.")
+            if name == "proposal":
+                action.add_argument("--digest", type=reviewed_sha256, help="Require this reviewed SHA-256 when fetching full details. Omit --target and --review.")
+            if name == "final-scope":
+                scope = action.add_mutually_exclusive_group(required=True)
+                scope.add_argument("--include-trivial", action="store_true", help="Preview adding verified trivial cases to finals only")
+                scope.add_argument("--undo", dest="include_trivial", action="store_false", help="Preview removing only cases restored by this option")
+                action.add_argument("--apply", type=reviewed_sha256, metavar="PREVIEW_SHA256", help="Apply this exact scope preview and return the resulting draft ID. Does not approve or launch.")
             if kind == "campaign" and name == "report":
                 action.add_argument("--objective")
                 action.add_argument("--mode", choices=("MINIMIZE", "MAXIMIZE"))
@@ -846,8 +909,8 @@ def lifecycle_commands(commands):
             if name == "edit": action.add_argument("--config", required=True)
             if name == "amend-trials": action.add_argument("--trials", required=True, type=bounded_integer(1, 10000))
             if name == "dataset": action.add_argument("--selection", required=True)
-            if name == "approve":
-                action.add_argument("--proposal-sha256", required=True, type=reviewed_sha256)
+            if name in ("approve", "start"):
+                action.add_argument("--proposal-sha256", required=name == "approve", type=reviewed_sha256, help="Full SHA-256 shown in the approved review. Supply the same digest on start.")
 
 
 def backend_status(args):
@@ -987,7 +1050,7 @@ def main(argv=None):
     parser.add_argument("--workspace", default="autollm-runs")
     parser.add_argument("--url")
     commands = parser.add_subparsers(dest="command", required=True)
-    parser.add_argument("--json", action="store_true", help="Machine-readable compact output")
+    parser.add_argument("--json", action="store_true", help="Machine-readable output. Add --review to campaign proposals or trial amendments for a compact response.")
     backends = commands.add_parser("backend", help="Inspect or launch an owned controller")
     backend_actions = backends.add_subparsers(dest="action", required=True)
     health = backend_actions.add_parser("status")
@@ -999,9 +1062,11 @@ def main(argv=None):
     start.add_argument("--java", default="java")
     start.add_argument("--port", type=int, default=18080)
     start.add_argument("--timeout", type=float, default=120)
-    config = commands.add_parser("config", help="Merge defaults and JSON overrides; omit optional nulls")
-    config.add_argument("--overrides")
-    config.add_argument("--agent", choices=("CODEX", "CLAUDE_CODE"), help="Hosting agent for a new configuration; explicit override configuration takes precedence")
+    config = commands.add_parser("config", help="Resolve JSON overrides against defaults or a saved configuration")
+    config.add_argument("--overrides", help="JSON settings to merge, for example generation.model, generation.reasoningEffort, trials, tuning.evaluations, comparison.repetitions and comparison.timeLimitMillis. Use nested objects.")
+    origin = config.add_mutually_exclusive_group()
+    origin.add_argument("--base", dest="config", help="Start from the reviewed full proposal or existing configuration. Preserve its agent unless overridden.")
+    origin.add_argument("--agent", choices=("CODEX", "CLAUDE_CODE"), help="Hosting agent for a new configuration. Explicit generation overrides take precedence.")
     config.add_argument("--output", required=True)
     config.add_argument("--spring", action="store_true", help="Write JSON-compatible Spring YAML")
     state = commands.add_parser("status")
@@ -1130,6 +1195,11 @@ def main(argv=None):
             current.add_argument("--response-output", dest="response_output", help="Write the command response atomically to FILE")
     response_options(parser)
     args = parser.parse_args(argv)
+    if args.command == "campaign" and args.action in ("proposal", "amend-trials"):
+        if bool(args.previous_id) != bool(args.previous_digest):
+            parser.error("Provide --previous-id and --previous-digest together to compare revisions")
+        if args.action == "proposal" and args.digest and (args.review or args.target):
+            parser.error("--digest is only for full proposal inspection without --target or --review")
     local_cleanup = cleanup_local(args)
     if local_cleanup is not None:
         result = local_cleanup
@@ -1145,7 +1215,12 @@ def main(argv=None):
             result = backend(args)
     else:
         base = base_url(args)
-        capabilities(base, args.workspace)
+        info = capabilities(base, args.workspace)
+        if args.command == "campaign" and (
+                getattr(args, "review", False) or getattr(args, "previous_id", None) or args.action == "final-scope"
+                or (args.action == "proposal" and args.digest) or (args.action == "start" and args.proposal_sha256)):
+            if "APPROVAL_REVIEW" not in info.get("features", []):
+                raise RuntimeError("Backend lacks APPROVAL_REVIEW. Use the matching rebuilt controller for compact reviews, scope changes and digest checks.")
         operation = {"cleanup": cleanup, "config": configuration, "status": status, "logs": logs, "diagnose": diagnose,
                   "dataset": datasets, "campaign": lifecycle, "screening": lifecycle, "watch": watch, "target": target, "trial": trial, "remote": operator, "recover": operator, "compare": operator, "storage": operator, "source": operator, "artifact": operator}[args.command]
         if args.response_output and (args.command in ("watch", "logs") or args.command == "compare" and args.format != "json"):
@@ -1156,6 +1231,14 @@ def main(argv=None):
             result = {"output": str(Path(args.response_output).resolve()), "streamed": True}
         else:
             result = operation(args, base)
+    if getattr(args, "review", False) and not args.json:
+        text = result["text"].rstrip("\n") + "\n"
+        if not args.response_output:
+            sys.stdout.write(text)
+            return 0
+        with atomic_output(args.response_output) as output_stream:
+            output_stream.write(text)
+        result = {"streamed": True}
     if result is not None and args.response_output:
         if not isinstance(result, dict) or not result.get("streamed"):
             with atomic_output(args.response_output) as output_stream:

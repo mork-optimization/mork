@@ -123,7 +123,7 @@ class AutoLlmLifecycleIT {
             }
         };
         try {
-            var created = service.create(settings); service.baselineCheck(created.id, Set.of()); if (mode.equals("baseline")) { assertNotNull(store.load(created.id).targets.get("local").problem); return; } assertNull(store.load(created.id).targets.get("local").problem, () -> AutoLlmFileUtil.JSON.writeValueAsString(store.load(created.id))); service.approve(created.id, service.proposal(created.id).digest()); service.start(created.id, false, Set.of());
+            var created = service.create(settings); service.baselineCheck(created.id, Set.of()); if (mode.equals("baseline")) { assertNotNull(store.load(created.id).targets.get("local").problem); return; } assertNull(store.load(created.id).targets.get("local").problem, () -> AutoLlmFileUtil.JSON.writeValueAsString(store.load(created.id))); service.approve(created.id, service.proposal(created.id).details().digest()); service.start(created.id, false, Set.of(), null);
             long deadline = System.currentTimeMillis() + 120000;
             while (service.active() != null && System.currentTimeMillis() < deadline) Thread.sleep(50);
             assertNull(service.active(), () -> "Campaign did not terminate: " + AutoLlmFileUtil.JSON.writeValueAsString(store.load(created.id)));
@@ -165,7 +165,7 @@ class AutoLlmLifecycleIT {
             if (mode.equals("framework")) {
                 assertEquals("NEEDS_ATTENTION", campaign.status.name(), campaign.failure); assertEquals("BLOCKED", campaign.trials.getFirst().status.name());
                 assertEquals(2, generations.get()); assertEquals(0, campaign.trials.getFirst().repairTurns);
-                service.start(campaign.id, true, Set.of()); deadline = System.currentTimeMillis() + 120000;
+                service.start(campaign.id, true, Set.of(), null); deadline = System.currentTimeMillis() + 120000;
                 while (service.active() != null && System.currentTimeMillis() < deadline) Thread.sleep(50);
                 assertNull(service.active()); var recovered = store.load(campaign.id);
                 assertEquals("COMPLETED_WITH_FAILURES", recovered.status.name(), recovered.failure); assertEquals(2, generations.get());
@@ -189,7 +189,7 @@ class AutoLlmLifecycleIT {
                 assertEquals(0, campaign.trials.getFirst().repairTurns);
                 assertEquals("SUCCEEDED", campaign.trials.get(1).status.name());
                 assertEquals("FAILED", campaign.trials.getFirst().attempts.getFirst().generationEvidence.status());
-                service.start(campaign.id, true, Set.of());
+                service.start(campaign.id, true, Set.of(), null);
                 deadline = System.currentTimeMillis() + 10000;
                 while (service.active() != null && System.currentTimeMillis() < deadline) Thread.sleep(20);
                 assertNull(service.active()); assertEquals("BLOCKED", store.load(campaign.id).trials.getFirst().status.name());
@@ -266,7 +266,7 @@ class AutoLlmLifecycleIT {
             assertEquals(archiveFailure ? 20L : 80L, campaign.generationUsage.tokens().totalTokens());
             assertEquals(archiveFailure ? "PARTIAL" : "COMPLETE", campaign.generationUsage.status());
             assertFalse(Files.exists(repo.resolve("src/main/java/FixtureUtil.java")));
-            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, true, Set.of()));
+            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, true, Set.of(), null));
         } finally { service.close(); }
     }
     private void assertChildAssertions(Path directory, boolean enabled) {

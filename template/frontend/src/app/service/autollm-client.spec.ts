@@ -6,6 +6,70 @@ import { AutoLlmClient } from './autollm-client';
 describe('AutoLlmClient file previews', () => {
   afterEach(() => TestBed.resetTestingModule());
 
+  it('inspects an unchanged review with GET and only posts explicit targets', async () => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+    const client = TestBed.inject(AutoLlmClient);
+    const http = TestBed.inject(HttpTestingController);
+    for (const targets of [[], ['a']]) {
+      const reading = client.proposal('saved', targets);
+      const request = http.expectOne((req) => req.url.includes('/saved/proposal'));
+      request.flush({ id: 'saved', digest: 'reviewed' });
+      await reading;
+      expect(request.request.method).toBe(targets.length ? 'POST' : 'GET');
+      expect(request.request.urlWithParams).toContain('view=review');
+      expect(request.request.body).toEqual(targets.length ? { targets } : null);
+    }
+    http.verify();
+  });
+  it('binds compact and full review requests to the earlier and current draft identities', async () => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+    const client = TestBed.inject(AutoLlmClient);
+    const http = TestBed.inject(HttpTestingController);
+    const previous = { id: 'draft/a', digest: 'abc' };
+    const current = { id: 'draft-b', digest: 'def' };
+    for (const [view, reading] of [
+      ['review', () => client.proposal(current.id, [], previous)],
+      ['full', () => client.proposalDetails(current, previous)],
+      ['amend', () => client.amendTrials(current.id, 12, previous)],
+    ] as const) {
+      const result = reading();
+      const request = http.expectOne((req) => req.url.includes('/draft-b/'));
+      const params = new URL(request.request.urlWithParams).searchParams;
+      expect(params.get('previousId')).toBe(previous.id);
+      expect(params.get('previousDigest')).toBe(previous.digest);
+      expect(params.get('view')).toBe(view === 'full' ? null : 'review');
+      expect(params.get('digest')).toBe(view === 'full' ? current.digest : null);
+      expect(request.request.method).toBe(view === 'amend' ? 'POST' : 'GET');
+      if (view === 'amend') expect(request.request.body).toEqual({ trials: 12 });
+      request.flush(current);
+      await result;
+    }
+    http.verify();
+  });
+  it('uses the exact preview digest to undo final inclusion and hydrates the replacement', async () => {
+    TestBed.configureTestingModule({
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+    const client = TestBed.inject(AutoLlmClient);
+    const http = TestBed.inject(HttpTestingController);
+    const preview = client.finalScope('original', false);
+    const read = http.expectOne((req) => req.url.endsWith('/original/final-scope'));
+    expect(read.request.params.get('includeTrivial')).toBe('false');
+    read.flush({ id: 'original', digest: 'scope-digest', includeTrivial: false, available: true });
+    const saved = client.applyFinalScope(await preview);
+    const edit = http.expectOne((req) => req.url.endsWith('/original/final-scope'));
+    expect(edit.request.method).toBe('PUT');
+    expect(edit.request.body).toEqual({ includeTrivial: false, digest: 'scope-digest' });
+    edit.flush({ id: 'replacement' });
+    await Promise.resolve();
+    http.expectOne((req) => req.url.endsWith('/replacement/status')).flush({ id: 'replacement' });
+    await expect(saved).resolves.toMatchObject({ id: 'replacement' });
+    http.verify();
+  });
   it('reviews and publishes a dataset through separate requests with the exact digest', async () => {
     TestBed.configureTestingModule({
       providers: [provideHttpClient(), provideHttpClientTesting()],

@@ -34,7 +34,7 @@
       </select></mat-form-field
     >
     @if (campaign) {
-      <button mat-stroked-button (click)="openSettings()">Settings &amp; dataset</button>
+      <button mat-stroked-button [disabled]="store.busy() || !!store.scopePreview()" (click)="openSettings()">Settings &amp; dataset</button>
     }
   </div>
   @if (store.error()) {
@@ -50,12 +50,12 @@
     <p role="status">Applying operation…</p>
   }
   @if (settingsOpen() || !campaign) {
-    <mat-card appearance="outlined"
+    <mat-card appearance="outlined" class="campaign-settings"
       ><mat-card-content
         ><div class="section-heading">
-          <h2>{{ campaign ? 'Campaign settings' : 'New campaign' }}</h2>
+          <h2 tabindex="-1">{{ campaign ? 'Campaign settings'  : 'New campaign' }}</h2>
           @if (campaign) {
-            <button mat-button (click)="settingsOpen.set(false)">Close settings</button>
+            <button mat-button [disabled]="store.busy()" (click)="cancelSettings()">{{campaign.status === 'DRAFT' ? 'Cancel settings edit' : 'Close settings'}}</button>
           }
         </div>
         @if (store.config(); as config) {
@@ -605,12 +605,12 @@
                   @if (campaign?.status === 'DRAFT') {
                     <button
                       mat-flat-button
-                      [disabled]="store.busy()"
-                      (click)="store.saveDraftChanges()"
+                      [disabled]="store.busy() || (config.execution.target === 'SSH' && qualificationTargets().length === 0)"
+                      (click)="store.saveDraftChanges(config.execution.target === 'SSH' ? qualificationTargets() : [])"
                     >
                       Save edited configuration
                     </button>
-                    <button mat-button [disabled]="store.busy() || (config.execution.target === 'SSH' && qualificationTargets().length === 0)"
+                    <button mat-button [disabled]="store.busy() || draftDirty() || (config.execution.target === 'SSH' && qualificationTargets().length === 0)"
                       (click)="store.retryQualification(config.execution.target === 'SSH' ? qualificationTargets() : [])">
                       Retry qualification
                     </button>
@@ -728,13 +728,16 @@
                     </button>
                   }
                   @if (['READY_FOR_REVIEW'].includes(job.status)) {
-                    <button mat-button (click)="store.useSelection()">
+                    <button mat-button [disabled]="store.busy() || !store.review()?.proposal?.trainingCount || !store.review()?.proposal?.testingCount || !!store.review()?.proposal?.splitFailure" (click)="store.useSelection()">
                       Use proposed selection
                     </button>
                   }
                 </div>
               }
               @if (store.review(); as review) {
+                @if (review.proposal.splitFailure || !review.proposal.trainingCount || !review.proposal.testingCount) {
+                  <p role="alert">Cannot use this selection. {{review.proposal.splitFailure || 'Training and comparison must both contain instances.'}}</p>
+                }
                 <pre class="screening-report">{{ review.report }}</pre>
                 <p>Reviewed proposal SHA-256: {{ review.proposalSha256 }}</p>
                 <div class="actions">
@@ -797,207 +800,9 @@
         }</mat-card-content
     ></mat-card>
   }
-  @if (!store.inspecting()) {
-    @if (store.proposal(); as proposal) {
-      <mat-card appearance="outlined" class="proposal"
-        ><mat-card-content>
-          <h2>
-            {{
-              campaign?.status === 'DRAFT'
-                ? 'Review campaign before launch'
-                : 'Review campaign amendment'
-            }}
-          </h2>
-          <p [class.error]="!proposal.generation.ready">{{ proposal.generation.approvalLine }}</p>
-          @if (campaign?.status !== 'DRAFT') {
-            <h3>Changes to approve</h3>
-            <div class="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Setting</th>
-                    <th>Current</th>
-                    <th>Proposed</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @for (change of proposalChanges(); track change.field) {
-                    <tr>
-                      <td>{{ change.field }}</td>
-                      <td>{{ change.before }}</td>
-                      <td>{{ change.after }}</td>
-                    </tr>
-                  } @empty {
-                    <tr>
-                      <td colspan="3">No configuration or server selection changes.</td>
-                    </tr>
-                  }
-                </tbody>
-              </table>
-            </div>
-          }
-          <div class="metrics">
-            <div>
-              <span>Testing instances</span><strong>{{ proposal.testing.length }}</strong>
-            </div>
-            <div>
-              <span>Training instances</span><strong>{{ proposal.training.length }}</strong>
-            </div>
-            <div>
-              <span>Independent trials</span><strong>{{ proposal.configuration.trials }}</strong>
-            </div>
-            <div>
-              <span>Evaluations per trial</span
-              ><strong>{{ proposal.configuration.tuning.evaluations | number }}</strong>
-            </div>
-          </div>
-          <p>
-            {{ datasetOverlap() }} instances occur in both training and testing. Review membership,
-            exclusions and effective settings before launch.
-          </p>
-          @if (proposal.datasetOrigin) {
-            <details>
-              <summary>Dataset provenance (historical screening)</summary>
-              <pre>{{ proposal.datasetOrigin | json }}</pre>
-            </details>
-          }
-          <details>
-            <summary>Testing and training membership</summary>
-            <mat-form-field appearance="outline" subscriptSizing="dynamic"
-              ><mat-label>Search instances</mat-label
-              ><input
-                matInput
-                [value]="datasetSearch()"
-                (input)="datasetSearch.set($any($event.target).value)"
-            /></mat-form-field>
-            <div class="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Instance</th>
-                    <th>Training</th>
-                    <th>Testing</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @for (instance of proposalInstances(); track instance.path) {
-                    <tr>
-                      <td>{{ instance.path }}</td>
-                      <td>{{ instance.training ? 'Yes' : 'No' }}</td>
-                      <td>{{ instance.testing ? 'Yes' : 'No' }}</td>
-                    </tr>
-                  }
-                </tbody>
-              </table>
-            </div>
-            <p>
-              Showing up to 100 matches. Full membership is included in the effective configuration
-              details below.
-            </p>
-          </details>
-          <details>
-            <summary>Screening decisions and exclusions</summary>
-            <mat-form-field appearance="outline"
-              ><mat-label>Search exclusions</mat-label
-              ><input
-                matInput
-                [value]="datasetSearch()"
-                (input)="datasetSearch.set($any($event.target).value)"
-            /></mat-form-field>
-            <div class="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Excluded instance</th>
-                    <th>Reason</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @for (exclusion of proposalExclusions().slice(0, 100); track exclusion[0]) {
-                    <tr>
-                      <td>{{ exclusion[0] }}</td>
-                      <td>{{ exclusion[1] }}</td>
-                    </tr>
-                  } @empty {
-                    <tr>
-                      <td colspan="2">No matching exclusions.</td>
-                    </tr>
-                  }
-                </tbody>
-              </table>
-            </div>
-            <p>
-              {{ proposalExclusions().length }} matches; showing up to 100. Full decisions remain
-              available below.
-            </p>
-            <details>
-              <summary>All screening evidence (JSON)</summary>
-              <pre>{{ proposal.screening | json }}</pre>
-            </details>
-          </details>
-          <h3>Selected servers and readiness</h3>
-          <div class="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Server</th>
-                  <th>Host</th>
-                  <th>Selected</th>
-                  <th>Ready</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (target of proposalTargets(); track target[0]) {
-                  <tr>
-                    <td>{{ target[0] }}</td>
-                    <td>{{ target[1].definition?.host || 'Local' }}</td>
-                    <td>{{ target[1].selected ? 'Yes' : 'No' }}</td>
-                    <td>
-                      {{ target[1].ready ? 'Ready' : 'Not ready'
-                      }}{{ target[1].draining ? ' · Draining' : '' }}
-                    </td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          </div>
-          <details>
-            <summary>Effective campaign configuration and full membership</summary>
-            <pre>{{ proposal.configuration | json }}</pre>
-            <pre>{{ proposal.testing | json }}</pre>
-            <pre>{{ proposal.training | json }}</pre>
-          </details>
-          @if (campaign?.status === 'DRAFT') {
-            <details>
-              <summary>Edit testing, training and exclusions</summary>
-              <app-autollm-dataset-editor
-                [initial]="datasetSelection()"
-                [busy]="store.busy()"
-                (dirtyChange)="datasetDirty.set($event)"
-                (save)="reviseDataset($event)"
-              />
-            </details>
-          }
-          <button
-            mat-flat-button
-            [disabled]="store.busy() || !proposal.generation.ready || datasetDirty()"
-            (click)="store.approveAndStart()"
-          >
-            {{
-              campaign && campaign.status !== 'DRAFT'
-                ? 'Approve campaign amendment'
-                : 'Approve this campaign and launch'
-            }}
-          </button>
-          @if (datasetDirty()) {
-            <p role="status">
-              Validate the revised dataset before launching. The current approval still refers to
-              the saved selection.
-            </p>
-          }
-        </mat-card-content></mat-card
-      >
-    }
+  @if (!store.inspecting() && (store.proposal() || store.scopePreview())) {
+    <app-autollm-approval class="proposal" [settingsDirty]="settingsOpen() || draftDirty()"
+      (edit)="openSettings()" (saved)="saveLocation()" />
   }
   @if (store.approvalDifferences().length) {
     <mat-card appearance="outlined"
@@ -1092,7 +897,7 @@
             </p>
           </details>
           <div class="actions">
-            @if (!store.proposal() && primaryAction().kind !== 'active') {
+            @if (!store.proposal() && !store.scopePreview() && primaryAction().kind !== 'active') {
               <button
                 mat-flat-button
                 [disabled]="store.busy() || !!primaryAction().reason"
@@ -1193,7 +998,7 @@
               <p role="alert">Report status unavailable: {{ error }}</p>
             }
           </details>
-          @if (!store.proposal() && primaryAction().reason) {
+          @if (!store.proposal() && !store.scopePreview() && primaryAction().reason) {
             <p class="muted" role="status">{{ primaryAction().reason }}</p>
           }
           @if (
@@ -1206,17 +1011,17 @@
               {{ store.recovery()?.resumeCampaign?.reason || 'Checking recovery options…' }}
             </p>
           }
-          @if (campaign.status === 'DRAFT' && store.targets().length > 1 && !store.proposal()) {
+          @if (campaign.status === 'DRAFT' && store.targets().length > 1 && !store.proposal() && !store.scopePreview()) {
             <details>
               <summary>Choose servers for review</summary>
-              <p>Leave all unchecked to review all servers.</p>
+              <p>Keep the saved selection or choose one or more qualified servers.</p>
               @for (target of store.targets(); track target.id) {
                 <label
                   ><input
                     type="checkbox"
                     [checked]="store.startTargets().includes(target.id)"
                     [disabled]="
-                      !!target.problem || !(target.baselineReady || target.status === 'VALIDATED')
+                      store.busy() || (!store.startTargets().includes(target.id) && (!!target.problem || !(target.baselineReady || target.status === 'VALIDATED')))
                     "
                     (change)="store.toggleStartTarget(target.id, $any($event.target).checked)"
                   />

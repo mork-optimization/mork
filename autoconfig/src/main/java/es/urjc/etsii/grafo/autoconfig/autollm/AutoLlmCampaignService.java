@@ -236,10 +236,11 @@ public class AutoLlmCampaignService {
             var localPaths = AutoLlmExecutionService.localPaths(preparation.config(), source);
             var proposal = AutoLlmFileUtil.read(source.resolve("proposal/proposal.json"), es.urjc.etsii.grafo.autoconfig.screening.ScreeningData.Proposal.class);
             var decisions = new ArrayList<Object>(); var excluded = new TreeMap<String,String>();
+            var included = new HashSet<>(testing); included.addAll(training);
             for (var d : proposal.instances()) {
                 String path = localPaths.apply(d.instance());
                 decisions.add(new es.urjc.etsii.grafo.autoconfig.screening.ScreeningData.Decision(path, d.classification(), d.bestObserved(), d.firstPassTtbNanos(), d.confirmations(), d.fastHits(), d.failures(), d.reason()));
-                if (!testing.contains(path) && !training.contains(path)) excluded.put(path, d.reason());
+                if (!included.contains(path)) excluded.put(path, d.reason());
             }
             screening = Map.of("originalPool", original, "decisions", decisions, "excluded", excluded,
                     "proposalSha256", AutoLlmFileUtil.hash(source.resolve("proposal/proposal.json")));
@@ -264,23 +265,30 @@ public class AutoLlmCampaignService {
         if (!Files.exists(snapshot)) AutoLlmFileUtil.write(snapshot, evidence);
         return new Proposal(digest, proposedConfig, training, testing, screening, datasetOrigin, overlap.size(), targets, c.approvedProposal, null, GenerationSettings.from(proposedConfig));
     }
-    private record Review(AutoLlmCampaign campaign, Proposal proposal) {}
-    private Proposal review(java.util.function.Supplier<AutoLlmCampaign> selection) {
+    record Review(AutoLlmCampaign campaign, Proposal details, AutoLlmApprovalReview.Checks checks) {}
+    private Review review(java.util.function.Supplier<AutoLlmCampaign> selection) {
         var review = invoke(() -> {
             var c = selection.get();
-            return new Review(c.copy(), proposalInternal(c));
+            if (c.status == CampaignStatus.DRAFT) requireCurrentDraft(c.id);
+            var p = proposalInternal(c);
+            var checks = AutoLlmApprovalReview.check(c, p, store.directory(c.id));
+            if (c == current && checkingBaseline)
+                checks = checks.blocked("Qualification is running. Review again when it finishes.");
+            if (c != current && c.status.resumable() && c.proposedTrials == null && !p.digest().equals(p.approvedDigest()))
+                checks = checks.blocked("A stopped campaign needs a pending amendment for approval.");
+            return new Review(c.copy(), p, checks);
         });
-        var p = review.proposal();
+        var p = review.details();
         var estimate = AutoLlmStorageEstimate.estimate(review.campaign(), store.directory(review.campaign().id), p.configuration());
         var display = new Proposal(p.digest(), p.configuration(), p.training(), p.testing(), p.screening(), p.datasetOrigin(), p.overlap(),
                 p.targets(), p.approvedDigest(), estimate, p.generation());
         AutoLlmFileUtil.write(store.directory(review.campaign().id).resolve("control/campaign-proposal.json"), display);
-        return display;
+        return new Review(review.campaign(), display, review.checks());
     }
-    public Proposal proposal(String id) { return review(() -> id.equals(active) ? current : store.load(id)); }
-    public Proposal amendTrials(String id, int count) {
+    Review proposal(String id) { return review(() -> id.equals(active) ? current : store.load(id)); }
+    Review amendTrials(String id, int count) {
         return review(() -> {
-            if (!id.equals(active)) throw new IllegalStateException("Resume the campaign before proposing an amendment");
+            if (!id.equals(active) || checkingBaseline || cancelled) throw new IllegalStateException("Resume the campaign before proposing an amendment");
             if (current.status.completed()) throw new IllegalStateException("Completed campaigns cannot be extended after storage retirement; create a new campaign");
             if (count < current.trials.size() || count > 10000) throw new IllegalArgumentException("An amendment can only increase the trial count, up to 10000");
             current.proposedTrials = count; save(); return current;
@@ -304,18 +312,25 @@ public class AutoLlmCampaignService {
         c.config = c.config.withTrials(c.proposedTrials); c.proposedTrials = null;
         AutoLlmFileUtil.write(store.directory(c.id).resolve("control/config.json"), c.config);
     }
-    public Proposal selectProposal(String id, Set<String> selected) {
+    Review selectProposal(String id, Set<String> selected) {
         return review(() -> {
             var c = id.equals(active) ? current : store.load(id);
+            requireCurrentDraft(id);
+            if (id.equals(active) && (checkingBaseline || cancelled)) throw new IllegalStateException("Wait for qualification or cancellation before changing the selection");
+            if (selected == null || selected.isEmpty()) throw new IllegalArgumentException("Select at least one target or use GET to inspect the current proposal");
             if (c.status != CampaignStatus.DRAFT && !id.equals(active)) throw new IllegalStateException("Review the stopped campaign through an explicit amendment");
-            for (String target : selected) requireTarget(c, target);
-            c.reviewedTargets.clear(); c.reviewedTargets.addAll(selected.isEmpty() ? c.targets.keySet() : selected);
+            for (String target : selected) if (requireTarget(c, target).status == TargetStatus.REMOVED)
+                throw new IllegalArgumentException("Target has been removed: " + target);
+            c.reviewedTargets.clear(); c.reviewedTargets.addAll(selected);
             store.save(c); return c;
         });
     }
     public Proposal approve(String id, String digest) {
         return invoke(() -> {
-            if (id.equals(active)) return approve(current, digest);
+            if (id.equals(active)) {
+                if (checkingBaseline || cancelled) throw new IllegalStateException("Wait for qualification or cancellation to finish before approval");
+                return approve(current, digest);
+            }
             try (var lock = store.lock()) {
                 store.requireReservation(id);
                 var c = store.load(id);
@@ -327,19 +342,14 @@ public class AutoLlmCampaignService {
     }
     private Proposal approve(AutoLlmCampaign c, String digest) {
         String id = c.id;
+        requireCurrentDraft(id);
         if (digest == null || !digest.matches("[a-f0-9]{64}") || !Files.isRegularFile(store.directory(id).resolve("control/proposals/" + digest + ".json")))
             throw new AutoLlmNormalization.ApprovalMismatch("UNKNOWN_PROPOSAL_DIGEST", List.of());
         var p = proposalInternal(c);
         if (!p.digest().equals(digest)) throw new AutoLlmNormalization.ApprovalMismatch("PROPOSAL_CHANGED", AutoLlmNormalization.diff(
                 AutoLlmFileUtil.read(store.directory(id).resolve("control/proposals/" + digest + ".json"), Object.class),
                 AutoLlmFileUtil.read(store.directory(id).resolve("control/proposals/" + p.digest() + ".json"), Object.class)));
-        p.generation().requireReady();
-        if (c.config.execution().target() == AutoLlmConfig.Target.SSH && !c.localPreparation.baselineReady) throw new IllegalStateException("Local preparation prerequisites are not qualified; inspect the baseline check");
-        if (c.reviewedTargets.isEmpty()) throw new IllegalStateException("Select at least one server");
-        for (String target : c.reviewedTargets) {
-            var t = requireTarget(c, target);
-            if (!t.baselineReady || t.problem != null) throw new IllegalStateException("Selected server is not qualified: " + target);
-        }
+        AutoLlmApprovalReview.check(c, p, store.directory(id)).requireReady();
         applyTrialAmendment(c);
         c.approvedTargets.clear(); c.approvedTargets.addAll(c.reviewedTargets);
         c.approvedProposal = digest; c.approvedAt = Instant.now().toString();
@@ -348,46 +358,91 @@ public class AutoLlmCampaignService {
         return new Proposal(p.digest(), p.configuration(), p.training(), p.testing(), p.screening(), p.datasetOrigin(), p.overlap(),
                 p.targets(), digest, null, p.generation());
     }
+    private void requireCurrentDraft(String id) {
+        Path marker = store.directory(id).resolve("control/superseded.json");
+        if (Files.isRegularFile(marker)) throw new IllegalStateException("Draft superseded. Review replacement campaign " +
+                AutoLlmFileUtil.read(marker, Map.class).get("campaignId"));
+    }
+
+    private void finishReplacement(AutoLlmCampaign old, AutoLlmCampaign replacement) {
+        if (old.config.execution().target() == replacement.config.execution().target()) {
+            replacement.reviewedTargets.retainAll(old.reviewedTargets);
+        }
+        store.save(replacement);
+        var link = Map.of("campaignId", replacement.id);
+        AutoLlmFileUtil.write(store.directory(old.id).resolve("control/superseded.json"), link);
+        store.event(old.id, "superseded-by-draft", link);
+    }
+
     public record DatasetSelection(List<String> training, List<String> testing, Map<String,String> excluded) {}
-    public AutoLlmCampaign reviseDataset(String id, DatasetSelection selection) {
+    public AutoLlmFinalScope.Preview finalScope(String id, boolean includeTrivial) {
         return invoke(() -> {
-            if (active != null) throw new IllegalStateException("Wait for active operations before editing a draft");
-            var old = store.load(id);
-            if (old.status != CampaignStatus.DRAFT) throw new IllegalStateException("Only draft datasets can be edited");
-            if (selection.training() == null || selection.testing() == null || selection.excluded() == null) throw new IllegalArgumentException("Provide training, testing and exclusions with reasons");
-            var train = new LinkedHashSet<>(selection.training()); var test = new LinkedHashSet<>(selection.testing());
-            if (train.isEmpty() || test.isEmpty() || train.size() != selection.training().size() || test.size() != selection.testing().size())
-                throw new IllegalArgumentException("Training/testing must be nonempty and contain no duplicates");
-            Path root = store.directory(id);
-            Path originalPool = root.resolve("control/original-pool.json");
-            var original = new LinkedHashSet<>(Files.isRegularFile(originalPool)
-                    ? AutoLlmFileUtil.read(originalPool, new TypeReference<List<String>>() {})
-                    : es.urjc.etsii.grafo.util.InstancePathUtil.list(old.screeningPath == null ? old.config.comparisonPath() : Path.of(old.screeningPath).resolve("control/original.index").toString()));
-            if (!Files.isRegularFile(originalPool) && old.screeningPath == null) original.addAll(es.urjc.etsii.grafo.util.InstancePathUtil.list(old.config.trainingPath()));
-            var accounted = new HashSet<>(test); accounted.addAll(train);
-            for (var e : selection.excluded().entrySet()) {
-                if (e.getValue() == null || e.getValue().isBlank() || !accounted.add(e.getKey())) throw new IllegalArgumentException("Every excluded input needs a reason and cannot also be in training or testing");
-            }
-            if (!accounted.equals(original)) throw new IllegalArgumentException("Training, testing and exclusions must account for the complete original input pool");
-            try {
-                Path revision = root.resolve("dataset-revisions/" + UUID.randomUUID()); Files.createDirectories(revision);
-                Files.write(revision.resolve("training.index"), train); Files.write(revision.resolve("testing.index"), test);
-                var replacement = createInternal(old.config.withPaths(revision.resolve("training.index").toString(), revision.resolve("testing.index").toString()));
-                replacement.screeningPath = old.screeningPath;
-                AutoLlmInputUtil.copySettings(root, store.directory(replacement.id));
-                if (old.screeningPath != null) {
-                    Map<String,Map<String,String>> originalInputs = AutoLlmFileUtil.read(Path.of(old.screeningPath).resolve("data/original-inputs.json"), new TypeReference<>() {});
-                    var aliases = new LinkedHashMap<String,String>();
-                    for (var e : originalInputs.entrySet()) if (test.contains(e.getValue().get("path")) || train.contains(e.getValue().get("path"))) aliases.put(e.getKey(), e.getValue().get("path"));
-                    AutoLlmFileUtil.write(store.directory(replacement.id).resolve("control/input-aliases.json"), aliases);
-                }
-                AutoLlmFileUtil.write(store.directory(replacement.id).resolve("control/dataset-decisions.json"), selection);
-                Path destination = store.directory(replacement.id);
-                AutoLlmFileUtil.write(destination.resolve("control/original-pool.json"), original);
-                ownDataset(replacement, new ArrayList<>(train), new ArrayList<>(test));
-                store.save(replacement); store.event(id, "dataset-revised", Map.of("campaignId", replacement.id)); return replacement;
-            } catch (IOException e) { throw new UncheckedIOException(e); }
+            requireCurrentDraft(id);
+            return AutoLlmFinalScope.plan(store.directory(id), datasetDraft(id), includeTrivial).preview();
         });
+    }
+    public AutoLlmCampaign applyFinalScope(String id, boolean includeTrivial, String digest) {
+        return invoke(() -> {
+            requireCurrentDraft(id);
+            var draft = datasetDraft(id);
+            var plan = AutoLlmFinalScope.plan(store.directory(id), draft, includeTrivial);
+            if (plan.selection() == null) throw new IllegalStateException(plan.preview().reason());
+            if (!plan.preview().digest().equals(digest))
+                throw new IllegalArgumentException("The final comparison scope has changed. Preview the edit again.");
+            if (!plan.preview().available()) return draft;
+            return reviseDataset(draft, plan.selection(), plan.evidence());
+        });
+    }
+    private AutoLlmCampaign datasetDraft(String id) {
+        if (active != null) throw new IllegalStateException("Wait for active operations before editing a draft");
+        var draft = store.load(id);
+        if (draft.status != CampaignStatus.DRAFT) throw new IllegalStateException("Only draft datasets can be edited");
+        return draft;
+    }
+    public AutoLlmCampaign reviseDataset(String id, DatasetSelection selection) {
+        return invoke(() -> reviseDataset(datasetDraft(id), selection, null));
+    }
+    private AutoLlmCampaign reviseDataset(AutoLlmCampaign old, DatasetSelection selection, AutoLlmFinalScope.Evidence scope) {
+        String id = old.id;
+        if (selection.training() == null || selection.testing() == null || selection.excluded() == null) throw new IllegalArgumentException("Provide training, testing and exclusions with reasons");
+        var train = new LinkedHashSet<>(selection.training()); var test = new LinkedHashSet<>(selection.testing());
+        if (train.isEmpty() || test.isEmpty() || train.size() != selection.training().size() || test.size() != selection.testing().size())
+            throw new IllegalArgumentException("Training/testing must be nonempty and contain no duplicates");
+        Path root = store.directory(id);
+        Path originalPool = root.resolve("control/original-pool.json");
+        var original = new LinkedHashSet<>(Files.isRegularFile(originalPool)
+                ? AutoLlmFileUtil.read(originalPool, new TypeReference<List<String>>() {})
+                : es.urjc.etsii.grafo.util.InstancePathUtil.list(old.screeningPath == null ? old.config.comparisonPath() : Path.of(old.screeningPath).resolve("control/original.index").toString()));
+        if (!Files.isRegularFile(originalPool) && old.screeningPath == null) original.addAll(es.urjc.etsii.grafo.util.InstancePathUtil.list(old.config.trainingPath()));
+        var accounted = new HashSet<>(test); accounted.addAll(train);
+        for (var e : selection.excluded().entrySet()) {
+            if (e.getValue() == null || e.getValue().isBlank() || !accounted.add(e.getKey())) throw new IllegalArgumentException("Every excluded input needs a reason and cannot also be in training or testing");
+        }
+        if (!accounted.equals(original)) throw new IllegalArgumentException("Training, testing and exclusions must account for the complete original input pool");
+        requireCurrentDraft(id);
+        if (old.baselineCommit != null) verifyCanonical(old);
+        var saved = scope == null ? AutoLlmFinalScope.manualEdit(root, old, selection) : new AutoLlmFinalScope.Saved(selection, scope);
+        if (saved == null) return old;
+        try {
+            Path revision = root.resolve("dataset-revisions/" + UUID.randomUUID()); Files.createDirectories(revision);
+            Files.write(revision.resolve("training.index"), train); Files.write(revision.resolve("testing.index"), test);
+            var replacement = createInternal(old.config.withPaths(revision.resolve("training.index").toString(), revision.resolve("testing.index").toString()));
+            replacement.screeningPath = old.screeningPath;
+            AutoLlmInputUtil.copySettings(root, store.directory(replacement.id));
+            if (old.screeningPath != null) {
+                Map<String,Map<String,String>> originalInputs = AutoLlmFileUtil.read(Path.of(old.screeningPath).resolve("data/original-inputs.json"), new TypeReference<>() {});
+                var aliases = new LinkedHashMap<String,String>();
+                for (var e : originalInputs.entrySet()) if (test.contains(e.getValue().get("path")) || train.contains(e.getValue().get("path"))) aliases.put(e.getKey(), e.getValue().get("path"));
+                AutoLlmFileUtil.write(store.directory(replacement.id).resolve("control/input-aliases.json"), aliases);
+            }
+            AutoLlmFileUtil.write(store.directory(replacement.id).resolve("control/dataset-decisions.json"), saved);
+            Path destination = store.directory(replacement.id);
+            AutoLlmFileUtil.write(destination.resolve("control/original-pool.json"), original);
+            ownDataset(replacement, new ArrayList<>(train), new ArrayList<>(test));
+            finishReplacement(old, replacement);
+            store.event(id, "dataset-revised", Map.of("campaignId", replacement.id));
+            return replacement;
+        } catch (IOException e) { throw new UncheckedIOException(e); }
     }
     private void ownDataset(AutoLlmCampaign campaign, List<String> training, List<String> comparison) throws IOException {
         Path root = store.directory(campaign.id);
@@ -401,6 +456,7 @@ public class AutoLlmCampaignService {
             if (active != null) throw new IllegalStateException("Wait for active operations before editing the draft");
             var old = store.load(id);
             if (old.status != CampaignStatus.DRAFT) throw new IllegalStateException("Only drafts can be edited");
+            requireCurrentDraft(id);
             var errors = validate(configuration);
             if (!errors.isEmpty()) throw new IllegalArgumentException(String.join("; ", errors));
             var previous = old.config;
@@ -427,11 +483,12 @@ public class AutoLlmCampaignService {
                         Files.copy(source.resolve("control/" + file), destination.resolve("control/" + file), StandardCopyOption.REPLACE_EXISTING);
                     ownDataset(replacement, es.urjc.etsii.grafo.util.InstancePathUtil.list(previous.trainingPath()),
                             es.urjc.etsii.grafo.util.InstancePathUtil.list(previous.comparisonPath()));
-                    store.save(replacement);
                 } catch (IOException e) { throw new UncheckedIOException(e); }
-                store.event(id, "superseded-by-draft", Map.of("campaignId", replacement.id)); return replacement;
+                finishReplacement(old, replacement);
+                return replacement;
             }
-            store.event(id, "draft-revised", proposalInternal(old));
+            if (previous.trials().equals(configuration.trials()) && previous.seed().equals(configuration.seed())) return old.copy();
+            if (old.baselineCommit != null) store.event(id, "draft-revised", proposalInternal(old));
             old.approvedProposal = null; old.approvedAt = null;
             old.config = new AutoLlmConfig(previous.project(), previous.workspace(), configuration.trials(), configuration.seed(), previous.maxParameters(),
                     previous.sotaFile(), previous.initialConfigurationsFile(), previous.trainingPath(), previous.comparisonPath(), previous.generation(), previous.preparation(), previous.tuning(), previous.comparison(), previous.execution());
@@ -440,9 +497,12 @@ public class AutoLlmCampaignService {
             AutoLlmFileUtil.write(store.directory(id).resolve("control/config.json"), old.config); store.save(old); return old.copy();
         });
     }
-    public AutoLlmCampaign start(String id, boolean resume, Set<String> selectedTargets) {
+    public AutoLlmCampaign start(String id, boolean resume, Set<String> selectedTargets, String reviewedDigest) {
         return invoke(() -> {
             var c = store.load(id);
+            requireCurrentDraft(id);
+            if (reviewedDigest != null && !reviewedDigest.equals(c.approvedProposal))
+                throw new AutoLlmNormalization.ApprovalMismatch("PROPOSAL_CHANGED", List.of());
             if (!resume && c.status != CampaignStatus.DRAFT) throw new IllegalStateException("Only draft campaigns can start");
             if (resume) recoveryInternal(c).resumeCampaign().requireAllowed();
             if (resume && !selectedTargets.isEmpty()) throw new IllegalArgumentException("Target selection is only supported when starting a draft");
@@ -458,6 +518,10 @@ public class AutoLlmCampaignService {
             approved.generation().requireReady();
             if (c.approvedProposal == null || !c.approvedProposal.equals(approved.digest()))
                 throw new IllegalStateException("Review and approve the current campaign proposal before launch/resume");
+            if (!resume) {
+                if (!c.approvedTargets.equals(c.reviewedTargets)) throw new IllegalStateException("Review the changed target selection");
+                AutoLlmApprovalReview.check(c, approved, store.directory(id)).requireReady();
+            }
             if (!resume) for (var e : c.targets.entrySet()) e.getValue().draining = !c.approvedTargets.contains(e.getKey());
             acquire(c);
             try {
@@ -935,11 +999,25 @@ public class AutoLlmCampaignService {
     public BaselineCheck baselineCheck(String id, Set<String> selected) {
         var queue = invoke(() -> {
             var c = store.load(id); if (c.status != CampaignStatus.DRAFT) throw new IllegalStateException("Baseline checks require a draft");
+            requireCurrentDraft(id);
+            if (selected.isEmpty() && c.reviewedTargets.isEmpty()) throw new IllegalArgumentException("Select at least one server");
             var targets = new ArrayList<String>();
-            for (String idToCheck : selected.isEmpty() ? c.targets.keySet() : selected) {
+            Path root = store.directory(id);
+            var frozen = AutoLlmApprovalReview.frozenLimits(root);
+            var testing = es.urjc.etsii.grafo.util.InstancePathUtil.list(c.config.comparisonPath());
+            for (String idToCheck : selected.isEmpty() ? c.reviewedTargets : selected) {
                 var t = requireTarget(c, idToCheck);
                 if (t.status == TargetStatus.REMOVED) continue;
-                if (!t.baselineReady || t.problem != null) targets.add(idToCheck);
+                if (t.baselineReady && t.problem == null) {
+                    try {
+                        AutoLlmApprovalReview.verify(root.resolve(t.directory), t, testing, c.config, frozen);
+                        continue;
+                    } catch (RuntimeException missingEvidence) {
+                        // Only an explicit baseline check may repeat previously successful qualification.
+                        t.resume(true, ++c.poolRevision);
+                    }
+                }
+                targets.add(idToCheck);
             }
             acquire(c); checkingBaseline = true;
             try {
@@ -983,16 +1061,15 @@ public class AutoLlmCampaignService {
         var qualified = new ArrayList<String>(); var failed = new ArrayList<String>();
         int maximum = 0;
         for (var entry : c.targets.entrySet()) {
-            if (!selected.isEmpty() && !selected.contains(entry.getKey()) || entry.getValue().status == TargetStatus.REMOVED) continue;
+            if (!c.reviewedTargets.contains(entry.getKey()) || entry.getValue().status == TargetStatus.REMOVED) continue;
             var target = entry.getValue();
-            Path path = store.directory(id).resolve(target.directory).resolve("baseline-preflight/check/execution/check.json");
-            Integer parameters = Files.isRegularFile(path)
-                    ? AutoLlmFileUtil.JSON.readTree(read(path)).path("parameters").asInt() : null;
+            Path directory = store.directory(id).resolve(target.directory);
+            Integer parameters = AutoLlmApprovalReview.parameterCount(directory);
             boolean withinLimit = parameters != null && parameters <= c.config.maxParameters();
             boolean passed = target.problem == null && (target.baselineReady || target.status == TargetStatus.VALIDATED) && withinLimit;
             if (parameters != null) maximum = Math.max(maximum, parameters);
             (passed ? qualified : failed).add(entry.getKey());
-            targets.put(entry.getKey(), new TargetCheck(parameters, target.problem == null && (target.baselineReady || target.status == TargetStatus.VALIDATED), withinLimit, path.getParent().toString(), target.problem));
+            targets.put(entry.getKey(), new TargetCheck(parameters, target.problem == null && (target.baselineReady || target.status == TargetStatus.VALIDATED), withinLimit, directory.resolve("baseline-preflight/check/execution").toString(), target.problem));
         }
         if (c.config.execution().target() == AutoLlmConfig.Target.SSH && !c.localPreparation.baselineReady) failed.add(PREPARATION_TARGET);
         boolean ready = c.status == CampaignStatus.DRAFT && !qualified.isEmpty() && failed.isEmpty();

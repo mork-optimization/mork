@@ -9,8 +9,10 @@ import {
   DatasetReview,
   ObjectiveModes,
   DatasetSelection,
-  ProposalTarget,
-  ProposalScreening,
+  CampaignReview,
+  CampaignProposal,
+  ReviewIdentity,
+  FinalScope,
   CampaignReceipt,
   CampaignComparison,
   AutoLlmComparison,
@@ -92,7 +94,9 @@ export class AutoLlmClient {
     return this.get('/campaigns');
   }
   picker(selected: string): Promise<{
-    active: string; campaigns: Pick<AutoLlmCampaign, 'id' | 'createdAt' | 'status'>[]; selected: AutoLlmCampaign | null;
+    active: string;
+    campaigns: Pick<AutoLlmCampaign, 'id' | 'createdAt' | 'status'>[];
+    selected: AutoLlmCampaign | null;
   }> {
     return this.get(`/campaign-picker?selected=${encodeURIComponent(selected)}`);
   }
@@ -117,21 +121,47 @@ export class AutoLlmClient {
     const receipt = await this.post<{ id: string }>('/campaigns', config);
     return this.get(`/campaigns/${encodeURIComponent(receipt.id)}/status`);
   }
-  proposal(
-    id: string,
-    targets: string[] = [],
-  ): Promise<{
-    digest: string;
-    configuration: AutoLlmConfig;
-    generation: import('../model/autollm').GenerationSettings;
-    training: string[];
-    testing: string[];
-    screening: ProposalScreening;
-    datasetOrigin?: unknown;
-    overlap?: number;
-    targets: Record<string, ProposalTarget>;
-  }> {
-    return this.post(`/campaigns/${encodeURIComponent(id)}/proposal`, { targets });
+  private reviewQuery(previous?: ReviewIdentity): string {
+    const params = new URLSearchParams({ view: 'review' });
+    if (previous) {
+      params.set('previousId', previous.id);
+      params.set('previousDigest', previous.digest);
+    }
+    return params.toString();
+  }
+  proposal(id: string, targets: string[] = [], previous?: ReviewIdentity): Promise<CampaignReview> {
+    const path = `/campaigns/${encodeURIComponent(id)}/proposal?${this.reviewQuery(previous)}`;
+    // An empty POST is invalid. Inspect the saved selection with GET.
+    return targets.length ? this.post(path, { targets }) : this.get(path, {}, 120000);
+  }
+  proposalDetails(
+    { id, digest }: ReviewIdentity,
+    previous?: ReviewIdentity,
+  ): Promise<CampaignProposal> {
+    const params: Record<string, string> = { digest };
+    if (previous) {
+      params['previousId'] = previous.id;
+      params['previousDigest'] = previous.digest;
+    }
+    return this.get(`/campaigns/${encodeURIComponent(id)}/proposal`, params, 120000);
+  }
+  finalScope(id: string, includeTrivial: boolean): Promise<FinalScope> {
+    return this.get(
+      `/campaigns/${encodeURIComponent(id)}/final-scope`,
+      { includeTrivial: String(includeTrivial) },
+      120000,
+    );
+  }
+  async applyFinalScope({ id, digest, includeTrivial }: FinalScope): Promise<AutoLlmCampaign> {
+    const receipt = await firstValueFrom(
+      this.http
+        .put<CampaignReceipt>(`${this.base}/campaigns/${encodeURIComponent(id)}/final-scope`, {
+          digest,
+          includeTrivial,
+        })
+        .pipe(takeUntilDestroyed(this.destroy)),
+    );
+    return this.status(receipt.id);
   }
   async reviseDataset(id: string, selection: DatasetSelection): Promise<AutoLlmCampaign> {
     const receipt = await firstValueFrom(
@@ -149,13 +179,19 @@ export class AutoLlmClient {
     );
     return this.get(`/campaigns/${encodeURIComponent(receipt.id)}/status`);
   }
-  amendTrials(id: string, trials: number): Promise<Awaited<ReturnType<AutoLlmClient['proposal']>>> {
-    return this.post(`/campaigns/${encodeURIComponent(id)}/amend-trials`, { trials });
+  amendTrials(id: string, trials: number, previous?: ReviewIdentity): Promise<CampaignReview> {
+    return this.post(
+      `/campaigns/${encodeURIComponent(id)}/amend-trials?${this.reviewQuery(previous)}`,
+      { trials },
+    );
   }
-  approve(id: string, digest: string): Promise<unknown> {
+  approve(id: string, digest: string): Promise<ReviewIdentity & { accepted: boolean }> {
     return this.post(`/campaigns/${encodeURIComponent(id)}/approve`, { digest });
   }
-  baselineCheck(id: string, targets: string[] = []): Promise<{
+  baselineCheck(
+    id: string,
+    targets: string[] = [],
+  ): Promise<{
     parameters: number;
     maxParameters: number;
     withinLimit: boolean;
@@ -171,10 +207,11 @@ export class AutoLlmClient {
     id: string,
     action: 'start' | 'resume' | 'cancel',
     targets: string[] = [],
+    digest?: string,
   ): Promise<CampaignReceipt> {
     return this.post(
       `/campaigns/${encodeURIComponent(id)}/${action}`,
-      action === 'start' ? { targets } : {},
+      action === 'start' ? { targets, digest } : {},
     );
   }
   reportStatus(

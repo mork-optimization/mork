@@ -9,6 +9,7 @@ import {
   afterNextRender,
   Injector,
   DestroyRef,
+  untracked,
 } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
@@ -26,8 +27,8 @@ import { MatMenuModule } from '@angular/material/menu';
 import { MonitorPanel } from '../monitor-panel/monitor-panel';
 import { PanelPreferences, AUTOLLM_PANELS } from '../../store/panel-preferences';
 import { AutoLlmStore } from '../../store/autollm-store';
-import { AutoLlmConfig, AutoLlmServer, AutoLlmTrial, DatasetSelection } from '../../model/autollm';
-import { AutoLlmDatasetEditor } from '../autollm-editors/dataset-editor';
+import { AutoLlmConfig, AutoLlmServer, AutoLlmTrial } from '../../model/autollm';
+import { AutoLlmApproval } from '../autollm-approval/autollm-approval';
 import { AutoLlmServerEditor } from '../autollm-editors/server-editor';
 import { AutoLlmTimeline } from '../autollm-timeline/autollm-timeline';
 import {
@@ -59,7 +60,7 @@ import { FilePreviewUtil } from '../../util/file-preview-util';
   imports: [
     AutoLlmTrialNotice,
     AutoLlmTimeline,
-    AutoLlmDatasetEditor,
+    AutoLlmApproval,
     AutoLlmServerEditor,
     JsonPipe,
     DatePipe,
@@ -109,7 +110,6 @@ export class AutoLlmDashboard {
   readonly artifactType = signal('all');
   readonly artifactTrial = signal('');
   readonly artifactPage = signal(0);
-  readonly datasetSearch = signal('');
   readonly timingDuration = timingDuration;
   readonly selectedStage = signal<TrialStage | null>(null);
   readonly selectedAttempt = signal<number | null>(null);
@@ -136,7 +136,6 @@ export class AutoLlmDashboard {
       : null,
   );
   readonly amendedTrials = signal(10);
-  readonly datasetDirty = signal(false);
   readonly failureReason = signal('');
   readonly selectedObjective = signal('');
   readonly yAxisScale = signal<ComparisonYAxisScale>('linear');
@@ -252,85 +251,7 @@ export class AutoLlmDashboard {
       (this.effectiveArtifactPage() + 1) * 25,
     ),
   );
-  readonly proposalInstances = computed(() => {
-    const proposal = this.store.proposal();
-    if (!proposal) return [];
-    const training = new Set(proposal.training),
-      testing = new Set(proposal.testing);
-    return [...new Set([...proposal.testing, ...proposal.training])]
-      .filter((path) => path.toLowerCase().includes(this.datasetSearch().toLowerCase()))
-      .slice(0, 100)
-      .map((path) => ({ path, training: training.has(path), testing: testing.has(path) }));
-  });
-  readonly proposalTargets = computed(() => Object.entries(this.store.proposal()?.targets ?? {}));
   readonly targetIds = computed(() => this.store.targets().map((target) => target.id));
-  readonly datasetOverlap = computed(() => {
-    const proposal = this.store.proposal();
-    const testing = new Set(proposal?.testing ?? []);
-    return proposal?.training.filter((path) => testing.has(path)).length ?? 0;
-  });
-  readonly datasetSelection = computed<DatasetSelection>(() => {
-    const proposal = this.store.proposal();
-    const screening = proposal?.screening;
-    const excluded = {
-      ...(screening?.selection?.excluded ??
-        screening?.screening?.excluded ??
-        screening?.excluded ??
-        {}),
-    };
-    const testing = proposal?.testing ?? [];
-    for (const path of screening?.originalPool ?? screening?.screening?.originalPool ?? []) {
-      if (!testing.includes(path) && !proposal?.training.includes(path) && !(path in excluded))
-        excluded[path] = '';
-    }
-    return { training: proposal?.training ?? [], testing, excluded };
-  });
-  readonly proposalChanges = computed(() => {
-    const campaign = this.store.campaign(),
-      proposal = this.store.proposal();
-    const rows: { field: string; before: string; after: string }[] = [];
-    if (!campaign || !proposal || campaign.status === 'DRAFT') return rows;
-    const visit = (before: unknown, after: unknown, path: string) => {
-      if (JSON.stringify(before) === JSON.stringify(after)) return;
-      if (
-        before &&
-        after &&
-        typeof before === 'object' &&
-        typeof after === 'object' &&
-        !Array.isArray(before) &&
-        !Array.isArray(after)
-      ) {
-        const a = before as Record<string, unknown>,
-          b = after as Record<string, unknown>;
-        for (const key of new Set([...Object.keys(a), ...Object.keys(b)]))
-          visit(a[key], b[key], path ? `${path}.${key}` : key);
-      } else
-        rows.push({
-          field: path === 'trials' ? 'Total trials' : path,
-          before:
-            before == null
-              ? '—'
-              : typeof before === 'object'
-                ? JSON.stringify(before)
-                : String(before),
-          after:
-            after == null ? '—' : typeof after === 'object' ? JSON.stringify(after) : String(after),
-        });
-    };
-    visit(campaign.config, proposal.configuration, '');
-    const before = [...(campaign.approvedTargets ?? [])].sort();
-    const after = this.proposalTargets()
-      .filter(([, target]) => target.selected)
-      .map(([id]) => id)
-      .sort();
-    if (JSON.stringify(before) !== JSON.stringify(after))
-      rows.push({
-        field: 'Approved servers',
-        before: before.join(', ') || 'None',
-        after: after.join(', ') || 'None',
-      });
-    return rows;
-  });
   readonly trialSequence = computed(() => {
     const filtered = this.filteredTrials();
     return filtered.some((trial) => trial.number === this.store.selectedTrial())
@@ -343,25 +264,20 @@ export class AutoLlmDashboard {
   readonly primaryAction = computed(() => {
     const campaign = this.store.campaign();
     if (!campaign) return { label: '', kind: '', reason: '' };
-    if (this.store.proposal())
-      return {
-        label: this.store.active() === campaign.id ? 'Approve amendment' : 'Launch campaign',
-        kind: 'launch',
-        reason: this.datasetDirty()
-          ? 'Validate the revised dataset before launching.'
-          : this.store.proposal()!.generation.ready
-            ? ''
-            : this.store.proposal()!.generation.approvalLine,
-      };
+    if (this.store.proposal() || this.store.scopePreview())
+      return { label: '', kind: '', reason: '' };
     if (campaign.status === 'DRAFT')
       return {
         label: 'Review campaign',
         kind: 'review',
-        reason: this.draftDirty()
-          ? 'Save edited configuration in Settings before reviewing this campaign.'
-          : this.store.active()
-            ? 'Wait for the active campaign to finish before launching another.'
-            : '',
+        reason:
+          this.store.targetsEdited() && !this.store.startTargets().length
+            ? 'Choose at least one qualified server.'
+            : this.draftDirty()
+              ? 'Save edited configuration in Settings before reviewing this campaign.'
+              : this.store.active()
+                ? 'Wait for the active campaign to finish before launching another.'
+                : '',
       };
     if (['SUCCEEDED', 'COMPLETED_WITH_FAILURES'].includes(campaign.status))
       return { label: 'View results', kind: 'results', reason: '' };
@@ -385,14 +301,6 @@ export class AutoLlmDashboard {
       kind: 'active',
       reason: this.store.activeTrials().length ? '' : 'Waiting for a trial to start.',
     };
-  });
-  readonly proposalExclusions = computed(() => {
-    const screening = this.store.proposal()?.screening;
-    return Object.entries(
-      screening?.selection?.excluded ?? screening?.screening?.excluded ?? screening?.excluded ?? {},
-    ).filter(([path, reason]) =>
-      `${path} ${reason}`.toLowerCase().includes(this.datasetSearch().toLowerCase()),
-    );
   });
   readonly filteredDecisions = computed(() =>
     (this.store.review()?.proposal.instances ?? []).filter((row) =>
@@ -450,17 +358,12 @@ export class AutoLlmDashboard {
   });
   constructor() {
     effect(() => {
-      const proposal = this.store.proposal(),
-        config = this.store.config();
-      if (proposal && config && JSON.stringify(proposal.configuration) !== JSON.stringify(config))
-        this.store.proposal.set(null);
-    });
-    effect(() => {
       const proposal = this.store.proposal();
-      this.datasetDirty.set(false);
-      if (proposal) {
+      const scope = this.store.scopePreview();
+      if (proposal || scope) {
         this.settingsOpen.set(false);
-        this.focusPanel('.proposal');
+        this.focusPanel(scope ? '.scope' : '.proposal');
+        untracked(() => this.saveLocation());
       }
     });
     effect(() => {
@@ -557,9 +460,20 @@ export class AutoLlmDashboard {
     this.saveLocation(true);
   }
   generationAgent(agent: 'CODEX' | 'CLAUDE_CODE'): void {
-    this.store.config.update(config => config ? { ...config, generation: {
-      ...config.generation, agent, executable: agent === 'CODEX' ? 'codex' : 'claude', model: null, reasoningEffort: null
-    }} : config);
+    this.store.config.update((config) =>
+      config && config.generation.agent !== agent
+        ? {
+            ...config,
+            generation: {
+              ...config.generation,
+              agent,
+              executable: agent === 'CODEX' ? 'codex' : 'claude',
+              model: null,
+              reasoningEffort: null,
+            },
+          }
+        : config,
+    );
   }
 
   inspectAttemptActivity(number: number, generation: boolean): void {
@@ -606,14 +520,32 @@ export class AutoLlmDashboard {
     await this.store.newCampaign();
     if (!this.store.creating()) return;
     this.executionChoice.set('');
+    this.skippedTargets.set(new Set());
     this.settingsOpen.set(true);
     this.tab.set(0);
     this.saveLocation(true);
   }
   openSettings(): void {
     this.closeTrial();
+    const config = this.store.config();
+    const selected = this.store.startTargets();
+    this.executionChoice.set(config?.execution.target ?? '');
+    this.skippedTargets.set(
+      new Set(
+        (config?.execution.ssh?.servers ?? [])
+          .filter((s) => selected.length && !selected.includes(s.id))
+          .map((s) => s.id),
+      ),
+    );
     this.settingsOpen.set(true);
-    void this.store.refreshSummary();
+    this.focusPanel('.campaign-settings');
+    if (!this.store.proposal()) void this.store.refreshSummary();
+  }
+  cancelSettings(): void {
+    const saved = this.store.campaign();
+    if (saved) this.store.config.set(structuredClone(saved.config));
+    this.settingsOpen.set(false);
+    if (this.store.proposal()) this.focusPanel('.proposal');
   }
   selectTab(index: number): void {
     if (index === this.tab() && !this.store.inspecting()) return;
@@ -653,10 +585,6 @@ export class AutoLlmDashboard {
     if (this.campaignScrollY !== null) this.restoreScroll(this.campaignScrollY);
     else this.focusPanel(this.tab() === 0 ? 'app-autollm-timeline' : '.status-card');
   }
-  async reviseDataset(selection: DatasetSelection): Promise<void> {
-    await this.store.reviseDataset(selection);
-    this.saveLocation();
-  }
   adjacentTrial(delta: number): void {
     const trial = this.trialSequence()[this.trialPosition() + delta];
     if (trial) this.openTrial(trial.number, this.detailTab());
@@ -666,10 +594,7 @@ export class AutoLlmDashboard {
     if (action.reason || this.store.busy()) return;
     switch (action.kind) {
       case 'review':
-        void this.store.reviewProposal(this.store.startTargets());
-        break;
-      case 'launch':
-        void this.store.approveAndStart();
+        void this.store.reviewProposal(this.store.targetsEdited() ? this.store.startTargets() : []);
         break;
       case 'results':
         this.selectTab(2);

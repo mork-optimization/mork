@@ -3,6 +3,13 @@ package es.urjc.etsii.grafo.autoconfig.autollm;
 import es.urjc.etsii.grafo.config.InstanceConfiguration;
 import es.urjc.etsii.grafo.autoconfig.autollm.execution.ExecutionTargetException;
 import org.junit.jupiter.api.Test;
+import es.urjc.etsii.grafo.monitoring.MonitorModeState;
+import org.springframework.http.MediaType;
+import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -40,7 +47,13 @@ class AutoLlmPoolTest {
         store = spy(new AutoLlmCampaignStore(config)); campaign = new AutoLlmCampaign(); campaign.id = UUID.randomUUID().toString(); campaign.createdAt = "2026-10-22"; campaign.config = config; campaign.baselineCommit = "fixed";
         for (String id : ids) { var t = new AutoLlmCampaign.TargetState(); t.definition = server(id); t.directory = "targets/" + id; t.revision = ++campaign.poolRevision; t.baselineReady = true; t.resolvedConfig = config.forServer(t.definition); campaign.targets.put(id, t); }
         for (int i = 1; i <= trials; i++) { var trial = new AutoLlmCampaign.Trial(); trial.number = i; trial.directory = "trials/%03d".formatted(i); trial.nextStage = AutoLlmCampaign.Stage.PREPARATION; trial.status = AutoLlmCampaign.TrialStatus.WAITING_FOR_TARGET; trial.tuningSeed = 100L + i; campaign.trials.add(trial); }
-        AutoLlmFileUtil.write(store.directory(campaign.id).resolve("control/canonical-hashes.json"), Map.of());
+        var fingerprint = store.directory(campaign.id).resolve("control/baseline-fingerprint.json");
+        var order = AutoLlmPoolUtil.inputIdentities(input.toString());
+        AutoLlmFileUtil.write(fingerprint, Map.of("trainingOrder", order, "comparisonOrder", order,
+                "baseline/components.json", List.of("Original"), "baseline-preflight/check/execution/search-space.json", Map.of(),
+                "dependencies", Map.of(), "comparisonLimits", List.of(100L)));
+        AutoLlmFileUtil.write(store.directory(campaign.id).resolve("control/canonical-hashes.json"),
+                Map.of("control/baseline-fingerprint.json", AutoLlmFileUtil.hash(fingerprint)));
         AutoLlmFileUtil.write(store.directory(campaign.id).resolve("control/instance-paths.json"), Map.of());
         AutoLlmFileUtil.write(store.directory(campaign.id).resolve("control/input-aliases.json"), Map.of());
         AutoLlmFileUtil.write(store.directory(campaign.id).resolve("control/sota.json"), Map.of());
@@ -83,17 +96,248 @@ class AutoLlmPoolTest {
             }
         };
         campaign.reviewedTargets.addAll(campaign.targets.keySet()); campaign.approvedTargets.addAll(campaign.targets.keySet()); store.save(campaign);
-        campaign.approvedProposal = service.proposal(campaign.id).digest(); store.save(campaign);
+        campaign.approvedProposal = service.proposal(campaign.id).details().digest(); store.save(campaign);
+    }
+    private MockMvc controller() {
+        var mode = mock(MonitorModeState.class);
+        when(mode.mode()).thenReturn(MonitorModeState.Mode.AUTOLLM);
+        return MockMvcBuilders.standaloneSetup(new AutoLlmController(service, store, mode, new MockEnvironment())).build();
+    }
+
+    @Test void reviewPreservesSubsetAndOnlyApprovesTheDisplayedRevision() throws Exception {
+        setup(10, "a", "b", "c");
+        try {
+            var mvc = controller();
+            String path = "/api/autollm/campaigns/" + campaign.id;
+            String prior = campaign.approvedProposal;
+            var result = mvc.perform(post(path + "/proposal?view=review&previousId=" + campaign.id + "&previousDigest=" + prior)
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"targets\":[\"a\",\"b\"]}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.ready").value(true))
+                    .andExpect(jsonPath("$.capacity").value(2)).andExpect(jsonPath("$.queued").value(8))
+                    .andExpect(jsonPath("$.targets.c.selected").value(false)).andReturn().getResponse();
+            var compact = AutoLlmFileUtil.JSON.readTree(result.getContentAsByteArray());
+            String digest = compact.path("digest").asString();
+            assertNotEquals(prior, digest);
+            assertTrue(compact.path("changes").toString().contains("Hosts"));
+            assertTrue(compact.path("text").asString().contains(digest));
+            assertTrue(compact.path("text").asString().contains("fixture-model"));
+            mvc.perform(get(path + "/proposal?digest=" + prior)).andExpect(status().isConflict());
+            mvc.perform(get(path + "/proposal?digest=" + digest + "&previousId=" + campaign.id + "&previousDigest=" + prior))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.digest").value(digest))
+                    .andExpect(jsonPath("$.differences[0].path").value("targets.c.selected"))
+                    .andExpect(jsonPath("$.comparisonLimits").isMap());
+            mvc.perform(post(path + "/proposal?view=review").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"targets\":[]}")).andExpect(status().isBadRequest());
+            assertEquals(Set.of("a", "b"), service.baselineCheck(campaign.id, Set.of()).targets().keySet());
+            assertEquals(digest, service.proposal(campaign.id).details().digest());
+            mvc.perform(post(path + "/approve").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"digest\":\"" + digest + "\"}")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.accepted").value(true)).andExpect(jsonPath("$.digest").value(digest));
+            assertEquals(Set.of("a", "b"), store.load(campaign.id).approvedTargets);
+            mvc.perform(post(path + "/start").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"digest\":\"" + prior + "\"}")).andExpect(status().isConflict());
+            assertNull(service.active());
+        } finally { service.close(); }
+    }
+
+    @Test void missingParameterEvidenceStopsApprovalUntilRequalified() throws Exception {
+        setup(10, "a", "b");
+        try {
+            Files.delete(store.directory(campaign.id).resolve("targets/b/baseline-preflight/check/execution/check.json"));
+            var review = (AutoLlmApprovalReview) AutoLlmApprovalReview.view(store, service.proposal(campaign.id), null, null, true);
+            assertFalse(review.ready());
+            assertFalse(review.targets().get("b").ready());
+            assertEquals(1, review.capacity());
+            assertTrue(review.blockers().getFirst().contains("Missing baseline parameter count"));
+            assertThrows(IllegalStateException.class, () -> service.approve(campaign.id, review.digest()));
+            assertTrue(service.baselineCheck(campaign.id, Set.of()).ready());
+            var refreshed = (AutoLlmApprovalReview) AutoLlmApprovalReview.view(store, service.proposal(campaign.id), null, null, true);
+            assertTrue(refreshed.ready(), refreshed.blockers().toString());
+            assertEquals(2, refreshed.capacity());
+        } finally { service.close(); }
+    }
+
+    @Test void missingOrChangedFrozenLimitBlocksTheReviewAndLaunchEvenAfterApproval() throws Exception {
+        setup(10, "a", "b");
+        try {
+            var reviewed = service.proposal(campaign.id);
+            String digest = reviewed.details().digest();
+            assertEquals(1, reviewed.checks().limits().size());
+            service.approve(campaign.id, digest);
+            var file = store.directory(campaign.id).resolve("targets/b/control/comparison-time-limits.json");
+            AutoLlmFileUtil.write(file, Map.of(campaign.config.comparisonPath(), 200));
+            var changed = service.proposal(campaign.id);
+            assertTrue(changed.checks().limits().isEmpty());
+            assertTrue(changed.checks().blockers().getFirst().contains("Requalify b"));
+            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, false, Set.of(), digest));
+            assertTrue(service.baselineCheck(campaign.id, Set.of()).ready());
+            var repaired = service.proposal(campaign.id);
+            assertEquals(reviewed.checks().limits(), repaired.checks().limits());
+            Files.delete(file);
+            assertThrows(IllegalStateException.class, () -> service.approve(campaign.id, repaired.details().digest()));
+            assertTrue(service.selectProposal(campaign.id, Set.of("a")).checks().blockers().isEmpty());
+            assertNull(service.active());
+        } finally { service.close(); }
+    }
+
+    @Test void staleApprovalReturnsABoundedPreviewWithNoPromptOrLargeArrays() throws Exception {
+        setup(1, "a");
+        try {
+            var old = new ArrayList<String>();
+            for (int i = 0; i < 5000; i++) old.add("previous-case-" + i);
+            var evidence = Map.of("training", old, "prompt", "private prompt", "removed", old);
+            String digest = AutoLlmFileUtil.canonicalHash(evidence);
+            AutoLlmFileUtil.write(store.directory(campaign.id).resolve("control/proposals/" + digest + ".json"), evidence);
+            var response = controller().perform(post("/api/autollm/campaigns/" + campaign.id + "/approve")
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"digest\":\"" + digest + "\"}"))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PROPOSAL_CHANGED"))
+                    .andExpect(jsonPath("$.differencesTruncated").value(true)).andReturn().getResponse();
+            assertTrue(response.getContentAsByteArray().length < 16_384);
+            assertFalse(response.getContentAsString().contains("private prompt"));
+            assertFalse(response.getContentAsString().contains("previous-case-4999"));
+            assertEquals(campaign.approvedProposal, store.load(campaign.id).approvedProposal);
+        } finally { service.close(); }
+    }
+
+    @Test void expandedFinalPoolChangesWorkloadWithoutChangingTrainingOrTuning() throws Exception {
+        setup(10, "a", "b");
+        try {
+            var fixture = service.proposal(campaign.id).details();
+            var settings = AutoLlmFileUtil.JSON.valueToTree(fixture.configuration());
+            ((tools.jackson.databind.node.ObjectNode) settings.path("comparison")).put("timeLimitMillis", 10_000);
+            var config = AutoLlmFileUtil.JSON.treeToValue(settings, AutoLlmConfig.class);
+            var decisions = new ArrayList<Object>();
+            var pool = new ArrayList<String>();
+            for (int i = 0; i < 543; i++) {
+                String name = "fixture-input-" + i;
+                pool.add(name);
+                decisions.add(Map.of("instance", name, "classification", i < 448 ? "RETAINED" : "TRIVIAL"));
+            }
+            campaign.screeningPath = "fixture";
+            var training = pool.subList(0, 68);
+            Path directory = store.directory(campaign.id).resolve("control/proposals");
+            String previous = null;
+            for (int count : List.of(448, 543)) {
+                boolean expanded = count == 543;
+                var testing = pool.subList(0, count);
+                var limits = new LinkedHashMap<String, Long>();
+                for (String instance : testing) limits.put(instance, 10_000L);
+                String digest = (expanded ? "b" : "a").repeat(64);
+                var proposal = new AutoLlmCampaignService.Proposal(digest, config, training, testing,
+                        Map.of("decisions", decisions), Map.of(), training.size(), fixture.targets(), null, fixture.storage(), fixture.generation());
+                AutoLlmFileUtil.write(directory.resolve(digest + ".json"),
+                        Map.of("configuration", config, "training", training, "testing", testing));
+                var snapshot = new AutoLlmCampaignService.Review(campaign, proposal,
+                        new AutoLlmApprovalReview.Checks(List.of(), limits, 5, Set.of()));
+                var review = (AutoLlmApprovalReview) AutoLlmApprovalReview.view(store, snapshot, campaign.id, previous, true);
+                assertEquals(100_000, review.totalEvaluations());
+                assertEquals(60_000, review.tuningMillisPerEvaluation());
+                assertEquals(68, review.dataset().training());
+                assertEquals(68, review.dataset().overlap());
+                assertEquals(expanded ? 475 : 380, review.dataset().outsideTraining());
+                assertEquals(expanded ? 95 : 0, review.dataset().includedTrivial());
+                assertEquals(expanded ? 162_900 : 134_400, review.pairs());
+                assertEquals(expanded ? 325_800 : 268_800, review.solverRuns());
+                assertEquals(review.solverRuns() / 360.0, review.comparisonHours(), 1e-8);
+                assertTrue(review.text().contains("skip 10 s, score 50 s"));
+                assertTrue(review.text().contains("10 s per solver"));
+                assertFalse(AutoLlmFileUtil.JSON.writeValueAsString(review).contains("fixture-input-"));
+                if (expanded) {
+                    assertTrue(review.changes().contains("+28,500 pairs, +57,000 final solver runs"));
+                    assertTrue(review.changes().contains("Final 448 → 543 (95 added, 0 removed)"));
+                }
+                previous = digest;
+            }
+            assertThrows(ArithmeticException.class, () -> AutoLlmSummaryUtil.workload(config, Integer.MAX_VALUE, Integer.MAX_VALUE, List.of()));
+        } finally { service.close(); }
+    }
+
+    @Test void activeAmendmentOnlyAllocatesOnApprovalAndDispatchesWithoutAnotherStart() throws Exception {
+        setup(1, "a");
+        var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        executions.put("a", (model, stop) -> {
+            running.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED;
+        });
+        try {
+            var mvc = controller();
+            String path = "/api/autollm/campaigns/" + campaign.id;
+            service.start(campaign.id, false, Set.of("a"), campaign.approvedProposal);
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+            var response = mvc.perform(post(path + "/amend-trials?view=review")
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"trials\":3}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.amendment").value(true))
+                    .andExpect(jsonPath("$.trials").value(3)).andExpect(jsonPath("$.previousTrials").value(1))
+                    .andExpect(jsonPath("$.totalEvaluations").value(30_000)).andReturn().getResponse();
+            assertEquals(1, store.load(campaign.id).trials.size());
+            String digest = AutoLlmFileUtil.JSON.readTree(response.getContentAsByteArray()).path("digest").asString();
+            assertThrows(AutoLlmNormalization.ApprovalMismatch.class, () -> service.approve(campaign.id, campaign.approvedProposal));
+            mvc.perform(post(path + "/approve").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"digest\":\"" + digest + "\"}")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.digest").value(digest)).andExpect(jsonPath("$.accepted").value(true));
+            var accepted = store.load(campaign.id);
+            assertEquals(3, accepted.trials.size());
+            assertNull(accepted.proposedTrials);
+            assertEquals(digest, accepted.approvedProposal);
+            release.countDown();
+            await(() -> service.active() == null);
+            for (var trial : store.load(campaign.id).trials) assertEquals(AutoLlmCampaign.TrialStatus.SUCCEEDED, trial.status);
+        } finally { release.countDown(); service.close(); }
+    }
+
+    @Test void comparisonWithEarlierReviewReportsWorkloadChangesAndMissingEvidence() throws Exception {
+        setup(2, "a");
+        try {
+            String prior = campaign.approvedProposal;
+            campaign.proposedTrials = 10;
+            store.save(campaign);
+            var amendment = service.proposal(campaign.id);
+            var review = (AutoLlmApprovalReview) AutoLlmApprovalReview.view(store, amendment, campaign.id, prior, true);
+            assertEquals(2, review.previousTrials());
+            assertEquals(10, review.trials());
+            assertEquals(10, review.remainingTrials());
+            assertTrue(review.changes().contains("trials 2 → 10"), review.changes().toString());
+            assertTrue(review.changes().contains("+240 pairs, +480 final solver runs"));
+            var unknown = (AutoLlmApprovalReview) AutoLlmApprovalReview.view(store, amendment, campaign.id, "0".repeat(64), true);
+            assertEquals(AutoLlmApprovalReview.WarningCode.PREVIOUS_REVIEW_UNAVAILABLE, unknown.warningCodes().getFirst());
+            assertTrue(unknown.warnings().getFirst().contains("Previous review unavailable"));
+            assertEquals(2, store.load(campaign.id).trials.size());
+        } finally { service.close(); }
+    }
+
+    @Test void compactReviewUsesProposedTrialsAndNeverExpandsTheSelectionOnRead() throws Exception {
+        setup(2, "a", "b");
+        try {
+            campaign.proposedTrials = 10;
+            campaign.reviewedTargets.remove("b");
+            store.save(campaign);
+            var response = controller().perform(get("/api/autollm/campaigns/" + campaign.id + "/proposal?view=review")).andReturn().getResponse();
+            assertEquals(200, response.getStatus());
+            var review = AutoLlmFileUtil.JSON.readTree(response.getContentAsByteArray());
+            assertEquals(10, review.path("trials").asInt(-1));
+            assertEquals(100_000, review.path("totalEvaluations").asInt());
+            assertEquals(300, review.path("pairs").asInt());
+            assertEquals(600, review.path("solverRuns").asInt());
+            assertFalse(review.has("configuration"));
+            assertFalse(review.has("testing"));
+            assertEquals(Set.of("a"), store.load(campaign.id).reviewedTargets);
+        } finally { service.close(); }
     }
     @Test void disjointDatasetsCanBeApprovedAndMembershipChangesInvalidateTheDigest() throws Exception {
         setup(1, "a");
         try {
             Path test = temp.resolve("comparison.txt"); Files.writeString(test, "comparison input");
-            campaign.config = campaign.config.withPaths(campaign.config.trainingPath(), test.toString()); store.save(campaign);
-            var proposal = service.proposal(campaign.id); assertEquals(0, proposal.overlap());
+            campaign.config = campaign.config.withPaths(campaign.config.trainingPath(), test.toString());
+            var target = campaign.targets.get("a");
+            target.resolvedConfig = campaign.config.forServer(target.definition);
+            AutoLlmFileUtil.write(store.directory(campaign.id).resolve(target.directory).resolve("control/comparison-time-limits.json"), Map.of(test.toString(), 100L));
+            store.save(campaign);
+            var proposal = service.proposal(campaign.id).details(); assertEquals(0, proposal.overlap());
             service.approve(campaign.id, proposal.digest());
             var changed = store.load(campaign.id); changed.config = changed.config.withPaths(test.toString(), test.toString()); store.save(changed);
-            assertNotEquals(proposal.digest(), service.proposal(campaign.id).digest());
+            assertNotEquals(proposal.digest(), service.proposal(campaign.id).details().digest());
             assertThrows(IllegalStateException.class, () -> service.approve(campaign.id, proposal.digest()));
         } finally { service.close(); }
     }
@@ -123,7 +367,7 @@ class AutoLlmPoolTest {
         AutoLlmFileUtil.write(output.resolve("owner.json"), Map.of("pid", Long.MAX_VALUE, "executionTarget", "LOCAL"));
         campaign.status = AutoLlmCampaign.CampaignStatus.INTERRUPTED; store.save(campaign);
         try {
-            service.start(campaign.id, true, Set.of()); await(() -> service.active() == null);
+            service.start(campaign.id, true, Set.of(), null); await(() -> service.active() == null);
             assertEquals(0, localPreparations.get());
             assertEquals(AutoLlmCampaign.TrialStatus.BLOCKED, store.load(campaign.id).trials.getFirst().status);
             assertTrue(service.recovery(campaign.id).trials().get(1).reconcileLocal().allowed());
@@ -164,7 +408,7 @@ class AutoLlmPoolTest {
         });
         campaign.status = AutoLlmCampaign.CampaignStatus.INTERRUPTED; store.save(campaign);
         try {
-            service.start(campaign.id, true, Set.of());
+            service.start(campaign.id, true, Set.of(), null);
             assertTrue(joined.await(10, TimeUnit.SECONDS)); assertTrue(migrated.await(10, TimeUnit.SECONDS));
             release.countDown(); await(() -> service.active() == null);
             assertEquals(2, store.load(campaign.id).trials.getFirst().assignments.size());
@@ -181,7 +425,7 @@ class AutoLlmPoolTest {
         executions.put("b", (model, stop) -> { assertEquals(2, model.trial.number); independent.countDown(); model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED; });
         campaign.status = AutoLlmCampaign.CampaignStatus.INTERRUPTED; store.save(campaign);
         try {
-            service.start(campaign.id, true, Set.of()); assertTrue(reconciling.await(10, TimeUnit.SECONDS)); assertTrue(independent.await(10, TimeUnit.SECONDS));
+            service.start(campaign.id, true, Set.of(), null); assertTrue(reconciling.await(10, TimeUnit.SECONDS)); assertTrue(independent.await(10, TimeUnit.SECONDS));
             finish.countDown(); await(() -> service.active() == null);
             var trial = store.load(campaign.id).trials.getFirst();
             assertEquals(assignment.id, trial.activeAssignmentId); assertFalse(trial.assignment().released);
@@ -201,7 +445,7 @@ class AutoLlmPoolTest {
                     Map.of("hostname", id, "cpu", "same-hardware"), workers, workers, 1, 1, 1, List.of());
         }
         campaign.approvedProposal = null; store.save(campaign);
-        campaign.approvedProposal = service.proposal(campaign.id).digest(); store.save(campaign);
+        campaign.approvedProposal = service.proposal(campaign.id).details().digest(); store.save(campaign);
         var first = new CountDownLatch(1); var release = new CountDownLatch(1);
         var directories = new CopyOnWriteArrayList<String>();
         executions.put("a", (model, stop) -> {
@@ -219,7 +463,7 @@ class AutoLlmPoolTest {
             model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED;
         });
         try {
-            service.start(campaign.id, false, Set.of()); assertTrue(first.await(10, TimeUnit.SECONDS));
+            service.start(campaign.id, false, Set.of(), null); assertTrue(first.await(10, TimeUnit.SECONDS));
             service.drainTarget(campaign.id, "a", false); release.countDown(); await(() -> service.active() == null);
             var result = store.load(campaign.id).trials.getFirst();
             assertEquals(AutoLlmCampaign.TrialStatus.SUCCEEDED, result.status);
@@ -240,7 +484,7 @@ class AutoLlmPoolTest {
         });
         executions.put("b", (model, stop) -> fail("Cannot reassign before collection or after tuning"));
         try {
-            service.start(campaign.id, false, Set.of()); await(() -> service.active() == null);
+            service.start(campaign.id, false, Set.of(), null); await(() -> service.active() == null);
             var result = store.load(campaign.id).trials.getFirst();
             assertEquals("a", result.targetId); assertEquals(1, result.assignments.size());
             assertFalse(result.assignment().released); assertEquals(0, localPreparations.get());
@@ -262,7 +506,7 @@ class AutoLlmPoolTest {
             model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED;
         });
         try {
-            service.start(campaign.id, false, Set.of()); assertTrue(remoteEntered.await(10, TimeUnit.SECONDS)); assertTrue(localEntered.await(10, TimeUnit.SECONDS));
+            service.start(campaign.id, false, Set.of(), null); assertTrue(remoteEntered.await(10, TimeUnit.SECONDS)); assertTrue(localEntered.await(10, TimeUnit.SECONDS));
             service.drainTarget(campaign.id, "a", false);
             assertEquals(1, localPreparations.get());
             assertNull(store.load(campaign.id).trials.get(1).targetId);
@@ -276,16 +520,16 @@ class AutoLlmPoolTest {
     @Test void campaignApprovalIsRequiredAndRejectsAStaleRevision() throws Exception {
         setup(1, "a"); campaign.approvedProposal = null; campaign.approvedTargets.clear(); store.save(campaign);
         try {
-            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, false, Set.of()));
+            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, false, Set.of(), null));
             assertNull(service.active());
             assertThrows(IllegalStateException.class, () -> service.approve(campaign.id, "stale"));
-            var proposal = service.proposal(campaign.id);
+            var proposal = service.proposal(campaign.id).details();
             service.approve(campaign.id, proposal.digest());
-            assertEquals(proposal.digest(), service.proposal(campaign.id).approvedDigest());
+            assertEquals(proposal.digest(), service.proposal(campaign.id).details().approvedDigest());
             service.selectProposal(campaign.id, Set.of("a"));
-            assertEquals(proposal.digest(), service.proposal(campaign.id).digest());
+            assertEquals(proposal.digest(), service.proposal(campaign.id).details().digest());
             executions.put("a", (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
-            service.start(campaign.id, false, Set.of()); await(() -> service.active() == null);
+            service.start(campaign.id, false, Set.of(), null); await(() -> service.active() == null);
             assertEquals("SUCCEEDED", store.load(campaign.id).status.name());
         } finally { service.close(); }
     }
@@ -295,20 +539,20 @@ class AutoLlmPoolTest {
             var config = AutoLlmFileUtil.JSON.valueToTree(campaign.config);
             var codex = (tools.jackson.databind.node.ObjectNode) config.path("generation");
             codex.putNull("model"); campaign.config = AutoLlmFileUtil.JSON.treeToValue(config, AutoLlmConfig.class); store.save(campaign);
-            var implicit = service.proposal(campaign.id);
+            var implicit = service.proposal(campaign.id).details();
             assertFalse(implicit.generation().ready()); assertNull(implicit.generation().model());
             assertTrue(implicit.generation().approvalLine().contains("NOT SELECTED"));
             assertTrue(assertThrows(IllegalStateException.class, () -> service.approve(campaign.id, implicit.digest())).getMessage().contains("generation.model"));
             campaign.approvedProposal = implicit.digest(); store.save(campaign);
-            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, false, Set.of()));
+            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, false, Set.of(), null));
             codex.put("model", "chosen-model"); campaign.config = AutoLlmFileUtil.JSON.treeToValue(config, AutoLlmConfig.class); store.save(campaign);
-            var explicit = service.proposal(campaign.id);
+            var explicit = service.proposal(campaign.id).details();
             assertTrue(explicit.generation().ready()); assertEquals("chosen-model", explicit.generation().model());
             assertTrue(explicit.generation().approvalLine().contains("reasoning effort agent default (not pinned)"));
             service.approve(campaign.id, explicit.digest());
             codex.put("model", "different-model"); codex.put("reasoningEffort", "high");
             campaign.config = AutoLlmFileUtil.JSON.treeToValue(config, AutoLlmConfig.class); store.save(campaign);
-            var changed = service.proposal(campaign.id);
+            var changed = service.proposal(campaign.id).details();
             assertEquals("high", changed.generation().reasoningEffort()); assertTrue(changed.generation().approvalLine().contains("high (campaign setting)"));
             var failure = assertThrows(AutoLlmNormalization.ApprovalMismatch.class, () -> service.approve(campaign.id, explicit.digest()));
             var paths = new HashSet<String>(); for (var difference : failure.differences) paths.add(difference.path());
@@ -318,7 +562,7 @@ class AutoLlmPoolTest {
     @Test void approvalReportsExactBudgetSeedDatasetAndWorkerChanges() throws Exception {
         setup(1, "a", "b");
         try {
-            String digest = service.proposal(campaign.id).digest();
+            String digest = service.proposal(campaign.id).details().digest();
             var unknown = assertThrows(AutoLlmNormalization.ApprovalMismatch.class, () -> service.approve(campaign.id, "0".repeat(64)));
             assertEquals("UNKNOWN_PROPOSAL_DIGEST", unknown.code); assertTrue(unknown.differences.isEmpty());
             var changed = AutoLlmFileUtil.JSON.valueToTree(campaign.config);
@@ -339,7 +583,7 @@ class AutoLlmPoolTest {
         setup(1, "a"); campaign.status = AutoLlmCampaign.CampaignStatus.CANCELLATION_PENDING; store.save(campaign);
         try {
             assertFalse(service.recovery(campaign.id).resumeCampaign().allowed());
-            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, true, Set.of()));
+            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, true, Set.of(), null));
             assertNull(service.active()); assertEquals(AutoLlmCampaign.CampaignStatus.CANCELLATION_PENDING, store.load(campaign.id).status);
         } finally { service.close(); }
     }
@@ -348,7 +592,7 @@ class AutoLlmPoolTest {
         executions.put("a", (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
         try {
             assertTrue(service.recovery(campaign.id).resumeCampaign().allowed());
-            service.start(campaign.id, true, Set.of()); await(() -> service.active() == null);
+            service.start(campaign.id, true, Set.of(), null); await(() -> service.active() == null);
             assertEquals(AutoLlmCampaign.CampaignStatus.SUCCEEDED, store.load(campaign.id).status);
         } finally { service.close(); }
     }
@@ -356,12 +600,12 @@ class AutoLlmPoolTest {
         setup(1, "a");
         try {
             doThrow(new java.io.UncheckedIOException(new java.io.IOException("Reservation write failed"))).when(store).reserve(campaign.id);
-            assertThrows(java.io.UncheckedIOException.class, () -> service.start(campaign.id, false, Set.of()));
+            assertThrows(java.io.UncheckedIOException.class, () -> service.start(campaign.id, false, Set.of(), null));
             assertNull(service.active()); assertEquals("DRAFT", store.load(campaign.id).status.name());
             try (var lease = store.lock()) { assertTrue(lease.lock().isValid()); }
             doCallRealMethod().when(store).reserve(campaign.id);
             executions.put("a", (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
-            service.start(campaign.id, false, Set.of()); await(() -> service.active() == null);
+            service.start(campaign.id, false, Set.of(), null); await(() -> service.active() == null);
             assertEquals("SUCCEEDED", store.load(campaign.id).status.name());
         } finally { service.close(); }
     }
@@ -372,14 +616,14 @@ class AutoLlmPoolTest {
             stopped.status = AutoLlmCampaign.CampaignStatus.INTERRUPTED;
             stopped.proposedTrials = 3;
             store.save(stopped);
-            var review = service.proposal(stopped.id);
+            var review = service.proposal(stopped.id).details();
             service.approve(stopped.id, review.digest());
             var approved = store.load(stopped.id);
             assertNull(service.active());
             assertEquals(stopped.status, approved.status);
             assertNull(approved.proposedTrials);
             assertEquals(3, approved.trials.size());
-            assertEquals(review.digest(), service.proposal(stopped.id).digest());
+            assertEquals(review.digest(), service.proposal(stopped.id).details().digest());
         } finally { service.close(); }
     }
     @Test void qualificationFailureIsSeparateFromParameterLimitsAndSubsetMustBeExplicit() throws Exception {
@@ -396,11 +640,11 @@ class AutoLlmPoolTest {
             var failure = result.targets().get(result.failedTargets().getFirst());
             assertNull(failure.parameters());
             assertTrue(failure.problem().message().contains("Duplicate resolved SSH endpoint"));
-            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, false, Set.of()));
+            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, false, Set.of(), null));
             assertNull(service.active());
             String healthy = result.qualifiedTargets().getFirst();
             executions.put(healthy, (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
-            service.selectProposal(campaign.id, Set.of(healthy)); service.approve(campaign.id, service.proposal(campaign.id).digest()); service.start(campaign.id, false, Set.of()); await(() -> service.active() == null);
+            service.selectProposal(campaign.id, Set.of(healthy)); service.approve(campaign.id, service.proposal(campaign.id).details().digest()); service.start(campaign.id, false, Set.of(), null); await(() -> service.active() == null);
             var saved = store.load(campaign.id);
             assertEquals(healthy, saved.trials.getFirst().targetId);
             assertTrue(saved.targets.get(result.failedTargets().getFirst()).draining);
@@ -446,7 +690,7 @@ class AutoLlmPoolTest {
         executions.put("a", (model, stop) -> { entered.countDown(); assertTrue(finish.await(10, TimeUnit.SECONDS)); if (model.trial.number == 1) throw new IllegalStateException("Unattributed build failure"); model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED; });
         executions.put("b", (model, stop) -> { entered.countDown(); assertTrue(finish.await(10, TimeUnit.SECONDS)); model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED; });
         try {
-            service.start(campaign.id, false, java.util.Set.of()); assertTrue(entered.await(10, TimeUnit.SECONDS), "Both targets must enter before either finishes");
+            service.start(campaign.id, false, Set.of(), null); assertTrue(entered.await(10, TimeUnit.SECONDS), "Both targets must enter before either finishes");
             var active = store.load(campaign.id); assertEquals("a", active.trials.get(0).targetId); assertEquals("b", active.trials.get(1).targetId);
             finish.countDown(); await(() -> service.active() == null);
             var result = store.load(campaign.id); assertEquals("NEEDS_ATTENTION", result.status.name()); assertEquals("BLOCKED", result.trials.get(0).status.name());
@@ -459,9 +703,9 @@ class AutoLlmPoolTest {
         executions.put("a", (model, stop) -> { entered.countDown(); assertTrue(finish.await(10, TimeUnit.SECONDS)); model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED; });
         executions.put("b", (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
         try {
-            service.start(campaign.id, false, java.util.Set.of()); assertTrue(entered.await(10, TimeUnit.SECONDS)); service.drainTarget(campaign.id, "a", false);
+            service.start(campaign.id, false, Set.of(), null); assertTrue(entered.await(10, TimeUnit.SECONDS)); service.drainTarget(campaign.id, "a", false);
             assertThrows(IllegalStateException.class, () -> service.drainTarget(campaign.id, "a", true));
-            service.addTarget(campaign.id, "b", server("b")); await(() -> store.load(campaign.id).targets.get("b").baselineReady); service.approve(campaign.id, service.proposal(campaign.id).digest()); service.addTarget(campaign.id, "b", server("b")); await(() -> store.load(campaign.id).targets.get("b").baselineReady); service.approve(campaign.id, service.proposal(campaign.id).digest());
+            service.addTarget(campaign.id, "b", server("b")); await(() -> store.load(campaign.id).targets.get("b").baselineReady); service.approve(campaign.id, service.proposal(campaign.id).details().digest()); service.addTarget(campaign.id, "b", server("b")); await(() -> store.load(campaign.id).targets.get("b").baselineReady); service.approve(campaign.id, service.proposal(campaign.id).details().digest());
             await(() -> store.load(campaign.id).trials.get(2).status == AutoLlmCampaign.TrialStatus.SUCCEEDED);
             var busy = store.load(campaign.id); assertEquals("a", busy.trials.get(0).targetId); assertEquals("b", busy.trials.get(1).targetId); assertTrue(busy.targets.get("a").draining);
             finish.countDown(); await(() -> service.active() == null); assertEquals("SUCCEEDED", store.load(campaign.id).status.name());
@@ -481,7 +725,7 @@ class AutoLlmPoolTest {
         });
         executions.put("b", (model, stop) -> { assertTrue(finish.await(10, TimeUnit.SECONDS)); model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED; });
         try {
-            service.start(campaign.id, false, java.util.Set.of());
+            service.start(campaign.id, false, Set.of(), null);
             assertTrue(entered.await(10, TimeUnit.SECONDS)); if (drained) service.drainTarget(campaign.id, "a", false); allowFailure.countDown();
             await(() -> store.load(campaign.id).trials.getFirst().status == AutoLlmCampaign.TrialStatus.BLOCKED);
             assertThrows(IllegalArgumentException.class, () -> service.failTrial(campaign.id, 1, " "));
@@ -522,7 +766,7 @@ class AutoLlmPoolTest {
         campaign.targets.get("a").endpoint = "127.0.0.1:22"; store.save(campaign); endpoints.put("b", "127.0.0.1:22");
         executions.put("a", (model, stop) -> { entered.countDown(); finish.await(10, TimeUnit.SECONDS); model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED; });
         try {
-            service.start(campaign.id, false, java.util.Set.of()); assertTrue(entered.await(10, TimeUnit.SECONDS)); service.addTarget(campaign.id, "b", server("b"));
+            service.start(campaign.id, false, Set.of(), null); assertTrue(entered.await(10, TimeUnit.SECONDS)); service.addTarget(campaign.id, "b", server("b"));
             await(() -> store.load(campaign.id).targets.get("b").status == AutoLlmCampaign.TargetStatus.NEEDS_ATTENTION);
             assertTrue(store.load(campaign.id).targets.get("b").problem.message().contains("Duplicate"));
         } finally { finish.countDown(); service.close(); }
@@ -539,7 +783,7 @@ class AutoLlmPoolTest {
         });
         executions.put("b", (model, stop) -> { assertTrue(finish.await(10, TimeUnit.SECONDS)); model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED; });
         try {
-            service.start(campaign.id, false, java.util.Set.of());
+            service.start(campaign.id, false, Set.of(), null);
             await(() -> store.load(campaign.id).trials.getFirst().status == AutoLlmCampaign.TrialStatus.BLOCKED);
             assertTrue(service.recovery(campaign.id).trials().get(1).resume().allowed());
             assertFalse(service.recovery(campaign.id).trials().get(2).resume().allowed());
@@ -569,7 +813,7 @@ class AutoLlmPoolTest {
             assertEquals("INTERRUPTED", failed.status.name()); assertEquals("FAILED", failed.trials.getFirst().status.name());
             assertEquals("Saved R failure", failed.trials.getFirst().failure); assertTrue(failed.targets.get("a").draining);
             assertNull(service.active());
-            service.start(campaign.id, true, java.util.Set.of()); await(() -> store.load(campaign.id).status == AutoLlmCampaign.CampaignStatus.WAITING_FOR_TARGETS);
+            service.start(campaign.id, true, Set.of(), null); await(() -> store.load(campaign.id).status == AutoLlmCampaign.CampaignStatus.WAITING_FOR_TARGETS);
             service.resumeTarget(campaign.id, "a"); await(() -> service.active() == null);
             var result = store.load(campaign.id);
             assertEquals("FAILED", result.trials.getFirst().status.name()); assertEquals("SUCCEEDED", result.trials.get(1).status.name());
@@ -586,7 +830,7 @@ class AutoLlmPoolTest {
         };
         executions.put("a", running); executions.put("b", running);
         try {
-            service.start(campaign.id, false, java.util.Set.of()); assertTrue(entered.await(10, TimeUnit.SECONDS)); service.cancel(campaign.id);
+            service.start(campaign.id, false, Set.of(), null); assertTrue(entered.await(10, TimeUnit.SECONDS)); service.cancel(campaign.id);
             assertTrue(stopped.await(10, TimeUnit.SECONDS)); await(() -> service.active() == null);
             assertEquals("CANCELLED", store.load(campaign.id).status.name());
             assertFalse(Files.exists(temp.resolve("operation-reservation.json")));
@@ -604,8 +848,8 @@ class AutoLlmPoolTest {
             assertTrue(stop.getAsBoolean()); model.trial.status = AutoLlmCampaign.TrialStatus.INTERRUPTED;
         });
         try {
-            service.approve(campaign.id, service.proposal(campaign.id).digest());
-            service.start(campaign.id, false, java.util.Set.of()); assertTrue(entered.await(10, TimeUnit.SECONDS)); Files.writeString(frozen, "changed");
+            service.approve(campaign.id, service.proposal(campaign.id).details().digest());
+            service.start(campaign.id, false, Set.of(), null); assertTrue(entered.await(10, TimeUnit.SECONDS)); Files.writeString(frozen, "changed");
             service.addTarget(campaign.id, "b", server("b")); await(() -> service.active() == null);
             var result = store.load(campaign.id); assertEquals("NEEDS_ATTENTION", result.status.name()); assertNotNull(result.problem); assertEquals(AutoLlmFailureUtil.Category.INTEGRITY, result.problem.category());
             assertNull(result.trials.get(1).targetId); assertEquals("REGISTERED", result.targets.get("b").status.name());
@@ -617,7 +861,7 @@ class AutoLlmPoolTest {
         executions.put("a", (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
         executions.put("b", (model, stop) -> fail("Pinned trial migrated"));
         try {
-            service.start(campaign.id, true, java.util.Set.of()); await(() -> store.load(campaign.id).status == AutoLlmCampaign.CampaignStatus.WAITING_FOR_TARGETS);
+            service.start(campaign.id, true, Set.of(), null); await(() -> store.load(campaign.id).status == AutoLlmCampaign.CampaignStatus.WAITING_FOR_TARGETS);
             assertNotNull(service.active()); assertNull(store.load(campaign.id).targets.get("a").assignedTrial); service.resumeTarget(campaign.id, "a"); await(() -> service.active() == null);
             var result = store.load(campaign.id).trials.getFirst(); assertEquals("a", result.targetId); assertEquals(101, result.tuningSeed); assertEquals("SUCCEEDED", result.status.name());
         } finally { service.close(); }
@@ -635,7 +879,7 @@ class AutoLlmPoolTest {
         collection = (model, stop) -> AutoLlmFileUtil.write(job.resolve("collection-completed.json"), Map.of());
         executions.put("a", (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
         try {
-            service.start(campaign.id, false, Set.of()); await(() -> service.active() == null);
+            service.start(campaign.id, false, Set.of(), null); await(() -> service.active() == null);
             assertEquals(AutoLlmCampaign.CampaignStatus.SUCCEEDED, store.load(campaign.id).status);
             assertFalse(Files.exists(temp.resolve("operation-reservation.json")));
         } finally { service.close(); }
@@ -648,12 +892,12 @@ class AutoLlmPoolTest {
         collection = (model, stop) -> AutoLlmFileUtil.write(job.resolve("collection-completed.json"), Map.of());
         executions.put("a", (model, stop) -> fail("Terminal trials must not run again"));
         try {
-            service.start(campaign.id, true, Set.of()); await(() -> service.active() == null);
+            service.start(campaign.id, true, Set.of(), null); await(() -> service.active() == null);
             var saved = store.load(campaign.id);
             assertEquals(AutoLlmCampaign.CampaignStatus.COMPLETED_WITH_FAILURES, saved.status);
             assertEquals(AutoLlmCampaign.TrialStatus.FAILED, saved.trials.getFirst().status);
             assertFalse(Files.exists(temp.resolve("operation-reservation.json")));
-            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, true, Set.of()));
+            assertThrows(IllegalStateException.class, () -> service.start(campaign.id, true, Set.of(), null));
         } finally { service.close(); }
     }
     @Test void uncollectableLeftoverJobsNeedAttentionInsteadOfCompletion() throws Exception {
@@ -662,7 +906,7 @@ class AutoLlmPoolTest {
         collection = (model, stop) -> { attempts.incrementAndGet(); throw new ExecutionTargetException("Offline"); };
         executions.put("a", (model, stop) -> model.trial.status = AutoLlmCampaign.TrialStatus.SUCCEEDED);
         try {
-            service.start(campaign.id, false, Set.of()); await(() -> service.active() == null);
+            service.start(campaign.id, false, Set.of(), null); await(() -> service.active() == null);
             assertEquals(AutoLlmCampaign.CampaignStatus.NEEDS_ATTENTION, store.load(campaign.id).status);
             assertEquals(1, attempts.get());
             assertTrue(Files.exists(temp.resolve("operation-reservation.json")));

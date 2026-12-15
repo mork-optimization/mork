@@ -6,6 +6,7 @@ import {
   AutoLlmLogPreview,
   ScreeningReview,
 } from '../model/autollm';
+import { reviewFixture, scopeFixture } from '../testing/autollm-review-fixture.mjs';
 import { AutoLlmStore } from './autollm-store';
 
 describe('AutoLLM campaign lifecycle store', () => {
@@ -34,7 +35,13 @@ describe('AutoLLM campaign lifecycle store', () => {
     addTarget: ReturnType<typeof vi.fn>;
     cleanupPlan: ReturnType<typeof vi.fn>;
     cleanupApply: ReturnType<typeof vi.fn>;
+    editDraft: ReturnType<typeof vi.fn>;
+    reviseDataset: ReturnType<typeof vi.fn>;
+    finalScope: ReturnType<typeof vi.fn>;
+    applyFinalScope: ReturnType<typeof vi.fn>;
     proposal: ReturnType<typeof vi.fn>;
+    proposalDetails: ReturnType<typeof vi.fn>;
+    amendTrials: ReturnType<typeof vi.fn>;
     approve: ReturnType<typeof vi.fn>;
     curves: ReturnType<typeof vi.fn>;
     probeTarget: ReturnType<typeof vi.fn>;
@@ -115,7 +122,9 @@ describe('AutoLLM campaign lifecycle store', () => {
       generateReport: vi.fn(),
       objectives: vi.fn().mockResolvedValue({ Cost: 'MINIMIZE', Quality: 'MAXIMIZE' }),
       detail: vi.fn().mockResolvedValue(campaign),
-      status: vi.fn().mockResolvedValue(campaign),
+      status: vi
+        .fn()
+        .mockImplementation(async (id: string) => ({ ...campaign, id, status: 'DRAFT' })),
       campaignComparison: vi.fn().mockResolvedValue({ trials: [], excluded: {} }),
       artifacts: vi.fn().mockResolvedValue([]),
       addTarget: vi.fn().mockResolvedValue({
@@ -126,13 +135,18 @@ describe('AutoLLM campaign lifecycle store', () => {
       }),
       cleanupPlan: vi.fn(),
       cleanupApply: vi.fn(),
-      proposal: vi.fn().mockResolvedValue({
-        digest: 'reviewed',
-        generation: { agent: 'CODEX', ready: true },
-        testing: [],
-        training: [],
-      }),
-      approve: vi.fn().mockResolvedValue({}),
+      editDraft: vi.fn().mockResolvedValue({ ...campaign, id: 'replacement', status: 'DRAFT' }),
+      reviseDataset: vi.fn().mockResolvedValue({ ...campaign, id: 'replacement', status: 'DRAFT' }),
+      finalScope: vi.fn().mockResolvedValue({ ...scopeFixture(), available: false }),
+      applyFinalScope: vi
+        .fn()
+        .mockResolvedValue({ ...campaign, id: 'replacement', status: 'DRAFT' }),
+      proposal: vi.fn().mockImplementation(async (id: string) => ({ ...reviewFixture(), id })),
+      proposalDetails: vi.fn(),
+      amendTrials: vi.fn(),
+      approve: vi
+        .fn()
+        .mockResolvedValue({ id: campaign.id, digest: reviewFixture().digest, accepted: true }),
       curves: vi.fn().mockResolvedValue({ curves: [], sampled: true }),
       probeTarget: vi.fn().mockResolvedValue({ id: 'probe', status: 'RUNNING', targets: {} }),
       targetProbe: vi.fn().mockResolvedValue({
@@ -321,8 +335,9 @@ describe('AutoLLM campaign lifecycle store', () => {
     expect(store.campaigns().map((value) => value.id)).toEqual(['different']);
   });
   it('shows approval field differences without starting a changed proposal', async () => {
-    store.selectedId.set(campaign.id);
-    store.proposal.set({ digest: 'reviewed', generation: { agent: 'CODEX', ready: true } } as never);
+    store.campaigns.set([{ ...campaign, status: 'DRAFT' }]);
+    store.select(campaign.id);
+    store.proposal.set(reviewFixture());
     const differences = [{ path: 'configuration.seed', reviewed: 1, current: 2 }];
     client.approve.mockRejectedValue({ error: { message: 'PROPOSAL_CHANGED', differences } });
     await store.approveAndStart();
@@ -460,13 +475,148 @@ describe('AutoLLM campaign lifecycle store', () => {
     expect(client.action).not.toHaveBeenCalled();
     expect(store.busy()).toBe(false);
   });
+  it.each(['settings', 'dataset'])(
+    'keeps only checked hosts across a replacement %s draft',
+    async (kind) => {
+      store.config.set(config);
+      await store.prepareCampaign(['a']);
+      if (kind === 'settings') await store.saveDraftChanges();
+      else await store.reviseDataset({ training: ['a'], testing: ['a'], excluded: {} });
+      expect(client.baselineCheck).toHaveBeenLastCalledWith('replacement', ['a']);
+    },
+  );
+  it('adopts the pinned commit and inputs returned after qualification before showing the review', async () => {
+    const pinned = {
+      ...config,
+      trainingPath: '/snapshot/train',
+      comparisonPath: '/snapshot/final',
+    };
+    client.status.mockResolvedValueOnce({ ...campaign, status: 'DRAFT', config: pinned });
+    store.config.set(config);
+    await store.prepareCampaign();
+    expect(store.campaign()?.config).toEqual(pinned);
+    expect(store.config()).toEqual(pinned);
+    expect(store.proposal()?.id).toBe(campaign.id);
+  });
+
+  it('resumes a saved unqualified draft at the final choice before running any checks', async () => {
+    store.campaigns.set([
+      { ...campaign, status: 'DRAFT', baselineCommit: null, reviewedTargets: ['a'] },
+    ]);
+    store.select(campaign.id);
+    client.finalScope.mockResolvedValue(scopeFixture());
+    await store.reviewProposal();
+    expect(store.scopePreview()?.added).toBe(95);
+    expect(store.startTargets()).toEqual(['a']);
+    expect(client.baselineCheck).not.toHaveBeenCalled();
+    expect(client.proposal).not.toHaveBeenCalled();
+  });
+
+  it('pauses before qualification for the final-only choice, then checks the replacement and selected hosts', async () => {
+    const preview = scopeFixture();
+    client.finalScope.mockResolvedValue(preview);
+    store.config.set(config);
+    await store.prepareCampaign(['a']);
+    expect(client.baselineCheck).not.toHaveBeenCalled();
+    expect(store.scopePreview()).toEqual(preview);
+    await store.applyScope();
+    expect(client.applyFinalScope).toHaveBeenCalledExactlyOnceWith(preview);
+    expect(store.selectedId()).toBe('replacement');
+    expect(client.baselineCheck).toHaveBeenCalledExactlyOnceWith('replacement', ['a']);
+    expect(client.proposal).toHaveBeenCalledExactlyOnceWith('replacement', [], undefined);
+    expect(client.approve).not.toHaveBeenCalled();
+  });
+
+  it('retains the previous identity for the next diff, including a replacement and details', async () => {
+    store.config.set(config);
+    await store.prepareCampaign(['a']);
+    const previous = { id: campaign.id, digest: reviewFixture().digest };
+    await store.saveDraftChanges();
+    expect(client.proposal).toHaveBeenLastCalledWith('replacement', [], previous);
+    client.proposalDetails.mockResolvedValue({ digest: 'other' });
+    await store.inspectProposal();
+    expect(client.proposalDetails).toHaveBeenCalledWith(store.proposal(), previous);
+    expect(store.proposalDetails()).toBeNull();
+    expect(store.reviewProblem()).toContain('Refresh');
+    await store.approveAndStart();
+    expect(client.approve).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late response for a superseded request or campaign', async () => {
+    store.select(campaign.id);
+    let resolve!: (review: unknown) => void;
+    client.proposal.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+    const first = store.reviewProposal();
+    await store.reviewProposal();
+    resolve({ ...reviewFixture(), digest: 'earlier' });
+    await first;
+    expect(store.proposal()?.digest).toBe(reviewFixture().digest);
+    const loading = store.reviewProposal();
+    store.select('another');
+    await loading;
+    expect(store.proposal()).toBeNull();
+  });
+
+  it('requires an exact receipt and prevents duplicate submission while approving', async () => {
+    store.config.set(config);
+    await store.prepareCampaign();
+    let resolve!: (receipt: unknown) => void;
+    client.approve.mockImplementationOnce(() => new Promise((r) => (resolve = r)));
+    const first = store.approveAndStart();
+    await store.approveAndStart();
+    resolve({ id: 'another', digest: reviewFixture().digest, accepted: true });
+    await first;
+    expect(client.approve).toHaveBeenCalledTimes(1);
+    expect(client.action).not.toHaveBeenCalled();
+    expect(store.reviewProblem()).toContain('Approval could not be confirmed');
+  });
+
+  it('distinguishes confirmed approval from uncertain launch and never replays automatically', async () => {
+    store.config.set(config);
+    await store.prepareCampaign();
+    client.action.mockRejectedValue(new Error('Lost response'));
+    await store.approveAndStart();
+    await store.approveAndStart();
+    expect(store.reviewProblem()).toContain('Approval saved.');
+    expect(client.action).toHaveBeenCalledTimes(1);
+    client.proposal.mockResolvedValue({
+      ...reviewFixture(),
+      approvedDigest: reviewFixture().digest,
+    });
+    await store.reviewProposal();
+    expect(client.action).toHaveBeenCalledTimes(1);
+    await store.approveAndStart();
+    expect(client.approve).toHaveBeenCalledTimes(1);
+    expect(client.action).toHaveBeenCalledTimes(2);
+  });
+
+  it('approves amendments without issuing another start', async () => {
+    store.campaigns.set([campaign]);
+    store.select(campaign.id);
+    store.active.set(campaign.id);
+    client.amendTrials.mockResolvedValue({
+      ...reviewFixture(),
+      amendment: true,
+      previousTrials: 2,
+    });
+    await store.amendTrials(10);
+    await store.approveAndStart();
+    expect(client.approve).toHaveBeenCalledExactlyOnceWith(campaign.id, reviewFixture().digest);
+    expect(client.action).not.toHaveBeenCalled();
+  });
+
   it('creates, starts, cancels, and resumes through explicit lifecycle actions', async () => {
     store.config.set(config);
     await store.prepareCampaign();
     expect(client.action).not.toHaveBeenCalled();
     await store.approveAndStart();
-    expect(client.approve).toHaveBeenCalledWith(campaign.id, 'reviewed');
-    expect(client.action).toHaveBeenLastCalledWith(campaign.id, 'start');
+    expect(client.approve).toHaveBeenCalledWith(campaign.id, reviewFixture().digest);
+    expect(client.action).toHaveBeenLastCalledWith(
+      campaign.id,
+      'start',
+      ['a'],
+      reviewFixture().digest,
+    );
     await store.action('cancel');
     expect(client.action).toHaveBeenLastCalledWith(campaign.id, 'cancel', []);
     await store.action('resume');
@@ -485,8 +635,10 @@ describe('AutoLLM campaign lifecycle store', () => {
     await store.prepareCampaign();
     expect(client.action).not.toHaveBeenCalled();
     expect(store.error()).toContain('Failed targets: b');
-    await store.action('start', ['a']);
-    expect(client.action).toHaveBeenLastCalledWith(campaign.id, 'start', ['a']);
+    expect(client.proposal).not.toHaveBeenCalled();
+    await store.reviewProposal(['a']);
+    expect(client.proposal).toHaveBeenCalledWith(campaign.id, ['a'], undefined);
+    expect(client.action).not.toHaveBeenCalled();
   });
   it('keeps campaign progress when screening status is unavailable', async () => {
     client.screenings.mockRejectedValue(new Error('screening unavailable'));
@@ -655,6 +807,10 @@ describe('AutoLLM campaign lifecycle store', () => {
         mirror: '/screening',
       } as import('../model/autollm').ScreeningJob,
     ]);
+    store.review.set({jobId:'second', proposal:{trainingCount:0,testingCount:10,splitFailure:'Split failed'}} as ScreeningReview);
+    store.useSelection();
+    expect(store.config()?.trainingPath).toBeUndefined();
+    store.review.set({jobId:'second', proposal:{trainingCount:2,testingCount:10,splitFailure:null}} as ScreeningReview);
     store.useSelection();
     expect(store.config()?.trainingPath).toBe('/screening/proposal/proposed-train.index');
     expect(store.config()?.comparisonPath).toBe('/screening/proposal/proposed-test.index');

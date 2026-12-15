@@ -1,3 +1,4 @@
+import { reviewFixture, scopeFixture } from '../src/app/testing/autollm-review-fixture.mts';
 import { pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -242,7 +243,15 @@ const comparisonConfig = {
   comparison: { repetitions: 30, timeLimitMillis: 10000 },
   execution: { target: 'LOCAL', workers: 16, heap: '2g' },
 };
-const approvalMutations = [];
+const approvalMutations = [],
+  scopeEdits = [];
+const approval = reviewFixture();
+approval.id = 'comparison-fixture';
+const finalInstances = Array.from({ length: 448 }, (_, i) => `case-${i}.txt`);
+const exclusions = Object.fromEntries(
+  Array.from({ length: 95 }, (_, i) => [`trivial-${i}.txt`, 'Screened out as trivial']),
+);
+const scope = { ...scopeFixture(), id: approval.id };
 const comparisonCampaign = {
   id: 'comparison-fixture',
   status: 'RUNNING',
@@ -372,17 +381,56 @@ if (!process.env.MORK_MONITOR_URL) {
       else if (path === 'campaign-picker')
         body = {
           active: comparisonCampaign.status === 'DRAFT' ? '' : comparisonCampaign.id,
-          campaigns: [{
-            id: comparisonCampaign.id,
-            createdAt: comparisonCampaign.createdAt,
-            status: comparisonCampaign.status,
-          }],
+          campaigns: [
+            {
+              id: comparisonCampaign.id,
+              createdAt: comparisonCampaign.createdAt,
+              status: comparisonCampaign.status,
+            },
+          ],
           selected: compactCampaign(),
         };
       else if (path === 'objectives') body = { Cost: 'MINIMIZE', Quality: 'MAXIMIZE' };
       else if (path === 'campaigns/comparison-fixture') body = comparisonCampaign;
-      else if (path === 'campaigns/comparison-fixture/status') body = compactCampaign();
-      else if (path === 'campaigns/comparison-fixture/report') {
+      else if (path === 'campaigns' && request.method === 'POST') {
+        comparisonCampaign.id = approval.id = scope.id = 'fresh-campaign';
+        comparisonCampaign.trials = Array.from({ length: approval.trials }, (_, i) => ({
+          number: i + 1,
+          status: 'PENDING',
+          attempts: [],
+          repairTurns: 0,
+        }));
+        body = { id: comparisonCampaign.id };
+      } else if (path.endsWith('/status')) body = compactCampaign();
+      else if (path.endsWith('/baseline-check')) {
+        comparisonCampaign.config = {
+          ...comparisonConfig,
+          trainingPath: '/pinned/train.index',
+          comparisonPath: '/pinned/finals.index',
+        };
+        comparisonCampaign.baselineCommit = approval.commit;
+        body = { ready: true, qualifiedTargets: ['local'], failedTargets: [] };
+      } else if (path.endsWith('/final-scope') && request.method === 'PUT') {
+        let payload = '';
+        for await (const chunk of request) payload += chunk;
+        scopeEdits.push(JSON.parse(payload));
+        comparisonCampaign.id = approval.id = 'expanded-campaign';
+        approval.digest = 'c'.repeat(64);
+        approval.changes = [
+          'Final comparison expands from 448 to 543 cases. Training is unchanged.',
+        ];
+        Object.assign(approval.dataset, {
+          mode: 'INCLUDED',
+          testing: 543,
+          outsideTraining: 475,
+          includedTrivial: 95,
+        });
+        approval.pairs = 162900;
+        approval.solverRuns = 325800;
+        approval.text = 'Expanded TSPTW · 162,900 pairs · 325,800 solver runs';
+        approval.comparisonHours = 905;
+        body = { id: comparisonCampaign.id };
+      } else if (path.endsWith('/report')) {
         body = {
           requestId: 'report-request',
           state: 'SUCCEEDED',
@@ -393,31 +441,32 @@ if (!process.env.MORK_MONITOR_URL) {
           failure: null,
           exportFailure: null,
         };
-      } else if (path.endsWith('/proposal'))
-        body = {
-          digest: 'reviewed-campaign',
-          configuration: comparisonConfig,
-          generation: {
-            agent: 'CODEX',
-            model: 'fixture-model',
-            reasoningEffort: null,
-            ready: true,
-            approvalLine: 'Model: fixture-model',
-          },
-          training: [comparisonPaths[0]],
-          testing: comparisonPaths,
-          screening: {
-            excluded: { 'trivial.txt': 'SOTA reaches its best within the trivial threshold' },
-          },
-          targets: { local: { selected: true, ready: true } },
-        };
-      else if (request.method === 'POST' && path.endsWith('/approve')) {
+      } else if (path.endsWith('/final-scope') && request.method === 'GET') {
+        body = scope;
+      } else if (path.endsWith('/proposal')) {
+        body =
+          url.searchParams.get('view') === 'review'
+            ? approval
+            : {
+                digest: approval.digest,
+                configuration: comparisonConfig,
+                comparisonLimits: Object.fromEntries(finalInstances.map((path) => [path, 10000])),
+                differences: [],
+                generation: approval.generation,
+                training: finalInstances.slice(0, 68),
+                testing: finalInstances,
+                screening: { excluded: exclusions },
+                targets: approval.targets,
+              };
+      } else if (request.method === 'POST' && path.endsWith('/approve')) {
         let payload = '';
         for await (const chunk of request) payload += chunk;
         approvalMutations.push({ action: 'approve', body: JSON.parse(payload) });
-        body = { digest: 'reviewed-campaign' };
+        body = { id: approval.id, digest: approval.digest, accepted: true };
       } else if (request.method === 'POST' && path.endsWith('/start')) {
-        approvalMutations.push({ action: 'start' });
+        let payload = '';
+        for await (const chunk of request) payload += chunk;
+        approvalMutations.push({ action: 'start', body: JSON.parse(payload) });
         comparisonCampaign.status = 'RUNNING';
         body = { id: comparisonCampaign.id, status: 'RUNNING', operation: 'start', accepted: true };
       } else if (path === 'screenings') body = { active: '', jobs: [] };
@@ -440,14 +489,16 @@ if (!process.env.MORK_MONITOR_URL) {
             ]),
           ),
         };
-        body = path.endsWith('/recovery') ? recovery : {
-          recovery,
-          errors: {},
-          trials: comparisonCampaign.trials.map(({ number, status }) => ({
-            number,
-            progress: { status, infrastructureRetries: 0, repairTurns: 0 },
-          })),
-        };
+        body = path.endsWith('/recovery')
+          ? recovery
+          : {
+              recovery,
+              errors: {},
+              trials: comparisonCampaign.trials.map(({ number, status }) => ({
+                number,
+                progress: { status, infrastructureRetries: 0, repairTurns: 0 },
+              })),
+            };
       } else if (request.method === 'POST' && /\/trials\/2\/(fail|resume)$/.test(path)) {
         let payload = '';
         for await (const chunk of request) payload += chunk;
@@ -461,7 +512,7 @@ if (!process.env.MORK_MONITOR_URL) {
         };
       } else if (path.endsWith('/progress'))
         body = { status: 'COMPARISON', infrastructureRetries: 0, repairTurns: 0 };
-      else if (path === 'campaigns/comparison-fixture/comparison') {
+      else if (path === `campaigns/${comparisonCampaign.id}/comparison`) {
         const measurement = (mean) => ({
           objective: { count: 30, mean, median: mean, best: mean - 1, standardDeviation: 1 },
           executionTimeMillis: { mean: 1000 },
@@ -1414,6 +1465,12 @@ try {
     await clickText('button', 'Review cleanup');
     await waitFor(`document.querySelector('#campaign-cleanup')?.open`);
     comparisonCampaign.status = 'DRAFT';
+    comparisonConfig.trials = approval.trials;
+    comparisonConfig.generation.model = approval.generation.model;
+    comparisonConfig.generation.maxConcurrentSessions = approval.maxConcurrentSessions;
+    comparisonConfig.preparation.maxRepairs = approval.maxRepairs;
+    approval.targets = { local: approval.targets.a };
+    comparisonConfig.execution.heap = approval.targets.local.heap;
     await send('Page.navigate', { url: address });
     await waitFor(
       `Array.from(document.querySelectorAll('button')).some(button=>button.textContent.includes('Review campaign'))`,
@@ -1476,24 +1533,115 @@ try {
       Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
     );
     assert.equal(approvalMutations.length, 0, 'setup navigation never launches a campaign');
+    await clickText('mat-step-header .mat-step-text-label', 'Execution');
     await evaluate(
-      `const saved=document.querySelector('.campaign-picker select'); saved.value='comparison-fixture'; saved.dispatchEvent(new Event('change',{bubbles:true}))`,
+      `{const select = document.querySelector('option[value="LOCAL"]').parentElement; select.value='LOCAL'; select.dispatchEvent(new Event('change',{bubbles:true}));}`,
     );
-    await waitFor(
-      `Array.from(document.querySelectorAll('button')).some(button=>button.textContent.includes('Review campaign'))`,
+    await clickText('mat-step-header .mat-step-text-label', 'Review');
+    await clickText('button', 'Prepare campaign for review');
+    await waitFor(`document.activeElement === document.querySelector('.scope h2')`);
+    assert.ok(
+      !requests.some((req) => req.pathname.endsWith('/baseline-check')),
+      'Offers scope before qualification',
     );
-
+    assert.ok(await evaluate(`!document.querySelector('.approve')`));
+    await writeFile(
+      join(artifacts, 'autollm-final-scope.png'),
+      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
+    );
+    await clickText('button', 'Keep current selection and qualify');
+    await waitFor(`document.activeElement === document.querySelector('.proposal h2')`);
+    assert.ok(await evaluate(`!document.querySelector('.approve').disabled`));
+    assert.equal(approvalMutations.length, 0);
+    await clickText('button', 'Leave pending');
     await clickText('button', 'Review campaign');
     await waitFor(`document.body.textContent.includes('Review campaign before launch')`);
-    assert.equal(
-      await evaluate(
-        `document.body.textContent.includes('trivial.txt') && document.body.textContent.includes('Effective campaign configuration')`,
-      ),
-      true,
-    );
+    await waitFor(`document.activeElement === document.querySelector('.proposal h2')`);
+    const reviewText = await evaluate(`document.querySelector('.proposal').textContent`);
+    for (const expected of ['268,800', '134,400', 'gpt-6.2-sol', '0 of 95 trivial'])
+      assert.ok(reviewText.includes(expected), 'Review shows ' + expected);
+    assert.ok(!reviewText.includes('trivial-0.txt'), 'Does not load raw evidence on review');
     await writeFile(
       join(artifacts, 'autollm-campaign-approval.png'),
       Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
+    );
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: true,
+    });
+    await evaluate(`document.querySelector('.proposal').scrollIntoView({block:'start'})`);
+    assert.ok(
+      await evaluate('document.documentElement.scrollWidth <= innerWidth + 2'),
+      'Mobile review fits',
+    );
+    await writeFile(
+      join(artifacts, 'autollm-campaign-approval-mobile.png'),
+      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
+    );
+    const model = approval.generation.model,
+      targets = approval.targets;
+    approval.generation.model = 'model-' + 'long'.repeat(50);
+    approval.targets = { ['host-' + 'long'.repeat(50)]: targets.local };
+    await clickText('.proposal button', 'Refresh review');
+    await waitFor(`document.querySelector('.proposal').textContent.includes('host-longlong')`);
+    assert.ok(
+      await evaluate('document.documentElement.scrollWidth <= innerWidth + 2'),
+      'Long model and host IDs wrap on mobile',
+    );
+    approval.generation.model = model;
+    approval.targets = targets;
+    await clickText('.proposal button', 'Refresh review');
+    await waitFor(`document.querySelector('.proposal').textContent.includes('gpt-6.2-sol')`);
+    await send('Input.dispatchKeyEvent', {
+      type: 'keyDown',
+      key: 'Tab',
+      code: 'Tab',
+      windowsVirtualKeyCode: 9,
+    });
+    await send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Tab',
+      code: 'Tab',
+      windowsVirtualKeyCode: 9,
+    });
+    assert.ok(
+      await evaluate(`document.activeElement.textContent.includes('Review trivial cases')`),
+      'Tab reaches scope control',
+    );
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 1100,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await clickText('.proposal button', 'Review trivial cases');
+    await waitFor(`document.activeElement === document.querySelector('.scope h2')`);
+    assert.ok(
+      await evaluate(
+        `document.querySelector('.scope').textContent.includes('+57,000 solver runs')`,
+      ),
+    );
+    assert.ok(await evaluate(`document.querySelector('.approve').disabled`));
+    await clickText('.scope button', 'Dismiss preview');
+    await clickText('.proposal button', 'Inspect membership and resolved settings');
+    await waitFor(`document.body.textContent.includes('Effective campaign configuration')`);
+    assert.ok(
+      requests.some(
+        (req) =>
+          req.pathname.endsWith('/proposal') && req.searchParams.get('digest') === approval.digest,
+      ),
+    );
+    assert.equal(
+      await evaluate(`document.querySelectorAll('.proposal table tbody tr').length`),
+      25,
+    );
+    await evaluate(
+      `{const input=document.querySelector('.proposal input[type="search"]');input.value='trivial-94.txt';input.dispatchEvent(new Event('input',{bubbles:true}));}`,
+    );
+    await waitFor(
+      `document.querySelector('.proposal table').textContent.includes('trivial-94.txt')`,
     );
     await clickText('summary', 'Edit testing, training and exclusions');
     await waitFor(`document.querySelector('app-autollm-dataset-editor select')`);
@@ -1502,9 +1650,9 @@ try {
     );
     assert.equal(
       await evaluate(
-        `Array.from(document.querySelectorAll('app-autollm-dataset-editor select')).map(select=>select.value).join(',')`,
+        `Array.from(document.querySelectorAll('app-autollm-dataset-editor select')).slice(0,2).map(select=>select.value).join(',')`,
       ),
-      'both,testing,excluded',
+      'both,both',
     );
     await writeFile(
       join(artifacts, 'autollm-dataset-editor.png'),
@@ -1514,7 +1662,7 @@ try {
       `{ const membership=document.querySelectorAll('app-autollm-dataset-editor select')[1]; membership.value='excluded'; membership.dispatchEvent(new Event('change',{bubbles:true})); }`,
     );
     await waitFor(
-      `Array.from(document.querySelectorAll('button')).find(button=>button.textContent.includes('Approve this campaign and launch')).disabled`,
+      `Array.from(document.querySelectorAll('button')).find(button=>button.textContent.includes('Approve 10 trials on 1 host and launch')).disabled`,
     );
     assert.equal(
       await evaluate(
@@ -1524,16 +1672,46 @@ try {
       'unsaved membership cannot launch the saved selection',
     );
     await evaluate(
-      `{ const membership=document.querySelectorAll('app-autollm-dataset-editor select')[1]; membership.value='testing'; membership.dispatchEvent(new Event('change',{bubbles:true})); }`,
+      `{ const membership=document.querySelectorAll('app-autollm-dataset-editor select')[1]; membership.value='both'; membership.dispatchEvent(new Event('change',{bubbles:true})); }`,
     );
     await waitFor(
-      `!Array.from(document.querySelectorAll('button')).find(button=>button.textContent.includes('Approve this campaign and launch')).disabled`,
+      `!Array.from(document.querySelectorAll('button')).find(button=>button.textContent.includes('Approve 10 trials on 1 host and launch')).disabled`,
     );
-    await clickText('button', 'Approve this campaign and launch');
+    await clickText('summary', 'Edit testing, training and exclusions');
+    const previous = { id: approval.id, digest: approval.digest };
+    await clickText('.proposal button', 'Review trivial cases');
+    await waitFor(`document.activeElement === document.querySelector('.scope h2')`);
+    await clickText('.scope button', 'Include in finals and qualify');
+    await waitFor(`document.querySelector('.proposal')?.textContent.includes('325,800')`);
+    await waitFor(`document.activeElement === document.querySelector('.proposal h2')`);
+    assert.deepEqual(scopeEdits, [{ digest: scope.digest, includeTrivial: true }]);
+    assert.ok(
+      requests.some(
+        (req) =>
+          req.pathname.endsWith('/expanded-campaign/proposal') &&
+          req.searchParams.get('previousId') === previous.id &&
+          req.searchParams.get('previousDigest') === previous.digest,
+      ),
+    );
+    assert.ok(
+      await evaluate(`document.querySelector('.proposal').textContent.includes('162,900')`),
+    );
+    assert.equal(approvalMutations.length, 0, 'Scope changes never approve or launch');
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 1200,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await writeFile(
+      join(artifacts, 'autollm-campaign-expanded.png'),
+      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
+    );
+    await clickText('button', 'Approve 10 trials on 1 host and launch');
     await waitFor(`!document.body.textContent.includes('Review campaign before launch')`);
     assert.deepEqual(approvalMutations, [
-      { action: 'approve', body: { digest: 'reviewed-campaign' } },
-      { action: 'start' },
+      { action: 'approve', body: { digest: approval.digest } },
+      { action: 'start', body: { targets: ['local'], digest: approval.digest } },
     ]);
   }
   if (process.env.MORK_REPORT_HTML) {

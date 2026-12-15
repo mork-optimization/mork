@@ -7,6 +7,7 @@
 - (Fix) Instance paths did not work in --irace or --autoconfig if path was a file with a list of paths instead of a directory.
 - (Fix) Progress bar in console was drawn incorrectly while printing logs to console.
 - (Fix) Make the custom `BitSet` follow the `Set` equality and hash-code contract, with specialized fast paths for `BitSet` instances.
+- (Fix) Improve `BitSet`: faster traversal, range operations, iterator removal, collection copies and bulk operations across capacities and unmodifiable views, fix exception when operating on empty BitSets. `BitSet.size()` and `isEmpty()` are now O(1).
 - (Fix) Improve Excel serializer in some edge cases, print time with default with 2 decimals in pivot table.
 - (Fix) Build Excel pivot table from the generated raw-data table instead of reserving rows beforehand.
 - (Fix) Move artifact signing to a specific profile

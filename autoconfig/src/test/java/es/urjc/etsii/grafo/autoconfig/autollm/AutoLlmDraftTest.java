@@ -36,6 +36,11 @@ class AutoLlmDraftTest {
             assertNotEquals(draft.id, replacement.id); assertEquals(draft.screeningPath, replacement.screeningPath);
             for (String file : List.of("input-aliases.json", "dataset-decisions.json", "original-pool.json"))
                 assertEquals(Files.readString(root.resolve("control/" + file)), Files.readString(store.directory(replacement.id).resolve("control/" + file)));
+            assertThrows(IllegalStateException.class, () -> service.baselineCheck(draft.id, Set.of()));
+            assertThrows(IllegalStateException.class, () -> service.approve(draft.id, "0".repeat(64)));
+            assertThrows(IllegalStateException.class, () -> service.start(draft.id, false, Set.of(), null));
+            assertTrue(assertThrows(IllegalStateException.class, () -> service.proposal(draft.id))
+                    .getMessage().contains(replacement.id));
             Path owned = store.directory(replacement.id);
             assertTrue(Path.of(replacement.config.trainingPath()).startsWith(owned));
             assertTrue(Files.isRegularFile(owned.resolve("external-dependencies.json")));

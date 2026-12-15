@@ -94,7 +94,7 @@ Campaigns and target workspaces retain training/comparison indexes and hash mani
 
 When both `autollm.training-path` and `autollm.comparison-path` are configured and valid, LOCAL and SSH campaigns use them directly without screening or splitting. Defaults come only from the explicitly named `instances.path.irace` and `instances.path.autollm-comparison` entries, never `instances.path.default`. Membership and ordering are preserved; training and comparison sets may overlap or be disjoint. Missing, empty, duplicate or broken inputs require correction or an explicit preparation action, not an automatic rescreen.
 
-To prepare a new selection, run [trivial-instance screening](instance-screening.md) on the full original pool. The selector chooses training from retained inputs; newly screened testing contains all retained instances, including training. Review the proposed indexes with the campaign settings before launch.
+To prepare a new selection, run [trivial-instance screening](instance-screening.md) on the full original pool. The selector chooses training from retained inputs. Finals default to all retained inputs, including training. You can [include screened-out trivial cases in finals only](instance-screening.md#choose-the-final-comparison-population). Review the proposed indexes with the campaign settings before launch.
 
 ### Approved project dataset library
 
@@ -134,11 +134,93 @@ The optional additional-seed file contains an array of specifications. SOTA is a
 
 ## Review, approval and local preparation
 
-Create a draft and run its baseline check. `GET /campaigns/{id}/proposal` returns a digest, exact training/testing membership, screening decisions (including trivial exclusions and inconclusive inputs), selected servers/readiness and the complete effective configuration. The proposal reports actual training/testing overlap and dataset provenance. `POST /campaigns/{id}/proposal` with `{"targets":["server-a"]}` selects an explicit launch subset for review.
+### Review a campaign
 
-Review these values with the user. Submit the reviewed `digest` to `POST /campaigns/{id}/approve`, then start the campaign. Start/resume verifies the current digest and input provenance. A broad optimization request permits preparation but still requires explicit approval of this concrete proposal. Unchanged recovery/reconnect retains approval. An enrolled server can qualify before an amendment is approved, but receives trials only after approval includes it. `POST /campaigns/{id}/amend-trials` proposes an increased total trial count; it creates no trials until the amended proposal is approved.
+Save a draft and choose the [final comparison population](instance-screening.md#choose-the-final-comparison-population). Qualify the intended hosts with a baseline check. In the dashboard, **Review campaign before launch** shows the proposed workload, model, tuning and comparison limits, selected hosts, storage and changes. **Review trivial cases** previews a dataset change. **Inspect membership and resolved settings** loads the full proposal for this revision. **Edit settings** and **Leave pending** both let you defer approval.
 
-`PUT /campaigns/{id}/draft` accepts revised configuration. Settings that require requalification produce a replacement draft while retaining screening evidence. Changes to trial count/seed can retain qualification when other settings match. `PUT /campaigns/{id}/dataset` accepts `training`, `testing` and an `excluded` object mapping ignored instance paths to reasons; the union of training, testing and exclusions must account for the complete original pool; exclusions must be disjoint from both selected sets. Dataset edits create a replacement draft and do not rerun screening. Approval is tied to the exact revision. The dashboard provides prepare, review/edit and approve/launch actions.
+Codex CLI, Claude Code and chat use the same [operator helper](#backend-discovery-and-operator-helper). Append one of these commands to `python3 .agents/skills/mork-autollm/scripts/mork_autollm.py --workspace /absolute/controller-workspace`. Use the first to inspect the saved selection. Use the last only to **change** the selection.
+
+```text
+campaign proposal --id ID --review
+--json campaign proposal --id ID --review
+campaign proposal --id ID --digest SHA --output DETAILS.json
+campaign proposal --id ID --target server-a --target server-b --review
+```
+
+The first command displays the backend's plain text, including the full SHA-256. The JSON form supplies the same `text` and typed values. Neither requires stdin or an interactive terminal. In an agent conversation, the operator should show the summary in the reply and ask whether to inspect details, change the design or approve that revision. One-shot sessions such as `codex exec` and `claude -p` leave an unapproved proposal pending. A shell permission, dataset publication or general request to improve a result does not authorize launch.
+
+For example, the following excerpts describe the same illustrative review. The 10-second final deadline here is explicit. With `timeLimitMillis=0`, Mork reports the calculator's resolved minimum and maximum instead.
+
+```json
+{
+  "trials": 10, "totalEvaluations": 100000,
+  "tuningMillisPerEvaluation": 60000,
+  "comparison": {"repetitions": 30, "timeLimitMillis": 10000},
+  "pairs": 134400, "solverRuns": 268800,
+  "capacity": 1, "queued": 9
+}
+```
+
+```text
+Generate   CODEX / gpt-6.2-sol / default effort (unpinned)
+Study      10 independent trials, seed 1234
+Tuning     10,000 irace evaluations/trial, 100,000 total
+           60 s each, skip 10 s, score 50 s (log AUC)
+Cases      Screening · 68 training, 448 final
+           68 shared, 380 outside training
+Screening  543 screened, 448 retained, 1 inconclusive
+Trivial    0 of 95 included in finals
+Final      30 shared seeds/case, 10 s per solver
+Work       134,400 pairs, 268,800 final solver runs
+```
+
+### How to read the review
+
+| Values | Source and meaning |
+|---|---|
+| `id`, `digest`, `approvedDigest`, `status`, `amendment` | Saved campaign, current canonical proposal and any recorded approval. A short SHA is for display only. `project`, `commit`, `reference` and `objective` identify the artifact, source and fixed comparison. Ambiguous objective metadata is reported as unknown. |
+| `generation`, session and repair limits | Effective agent, exact model and effort used for generation and repairs. Missing effort uses the agent default. Provider comes from the chosen CLI. Mork never switches models automatically. |
+| `trials`, `previousTrials`, `remainingTrials`, `seed`, `tuning` | The proposed total includes already allocated trials. The tuning budget equals proposed trials × evaluations per trial. Each solver horizon adds the ignored and scored windows in milliseconds. |
+| `dataset`, `comparison`, `pairs`, `solverRuns` | Counts use the exact ordered indexes and recorded screening decisions. Unavailable classifications are null. Each trial compares its winner with the reference on the same host and seeds. Pairs equal trials × final cases × repetitions. Each pair takes two solver runs. |
+| `minLimitMillis`, `maxLimitMillis`, `tuningHours`, `comparisonHours` | Selected hosts must agree with the baseline fingerprint and cover every final input. Unresolved limits and comparison hours are null. Hours assume full solver horizons and exclude generation, builds, screening, repairs and scheduling. |
+| `targets`, `capacity`, `queued`, `storage` | One trial slot per selected, qualified, non-draining host, capped by remaining trials. Two slots for ten fresh trials leave eight queued. Workers share each evaluation JVM's heap. Build concurrency, preparation queue and generation sessions are separate. Capacity observations carry timestamps, free bytes and estimated additional peak bytes. |
+| `ready`, `blockers`, `warnings`, `warningCodes`, `changes` | Resolve blockers such as an unset model, failed qualification, unsupported state, unusable inputs or inconsistent limits before approval. Warning codes correspond in order to the messages and include `STORAGE_UNKNOWN`, `STORAGE_RISK`, `OBJECTIVE_UNKNOWN` and `PREVIOUS_REVIEW_UNAVAILABLE`. Changes compare immutable proposals. Disk observations can change without altering approval. |
+
+### Edit and compare revisions
+
+For example, save `{"trials":10,"comparison":{"repetitions":30,"timeLimitMillis":10000}}` as `CHANGES.json`. Use the downloaded proposal as the base to preserve the saved agent and other settings. Explicitly switching agents clears the previous executable, model and reasoning effort before applying overrides. Choose a model before approval.
+
+```text
+config --base DETAILS.json --overrides CHANGES.json --output EDITED.json
+campaign edit --id ID --config EDITED.json
+campaign baseline-check --id RETURNED_ID
+campaign proposal --id RETURNED_ID --review --previous-id ID --previous-digest SHA
+```
+
+Always follow the returned campaign ID. Changes to the seed or number of trials alone can reuse qualification. Other changes can replace the draft and require fresh qualification. Superseded drafts cannot launch. Recheck the intended host subset after editing. Failed hosts require repair or an explicit selection of different hosts. Reducing the host count leaves the requested number of trials unchanged.
+
+For individual rows, `PUT /campaigns/{id}/dataset` takes ordered `training`, `testing` and an `excluded` map of paths to reasons. Account for the entire original pool and keep exclusions disjoint from both sets. Dataset revisions retain the original screening evidence. To inspect every changed field, add the same previous ID and digest to the **new** revision's full download. Missing prior evidence yields a warning.
+
+### Approve the reviewed revision
+
+Only after explicit approval of the displayed proposal, use its full digest. For a draft, check the approval receipt before the separately authorized launch.
+
+```text
+campaign approve --id ID --proposal-sha256 SHA
+campaign start --id ID --proposal-sha256 SHA
+```
+
+The dashboard combines these actions in a labeled button such as **Approve 10 trials on 2 hosts and launch**. Approval records the exact campaign, digest and target set. Launch rechecks the proposal, qualified hosts and limits. A saved approval can survive a failed start. Inspect the saved state and refresh the review before retrying. After any lost response, including a target change, check the saved selection, status and approved digest first. A failed download can follow a successful mutation. Never replay a mutation automatically or substitute a new digest.
+
+For an active study, `campaign amend-trials --id ID --trials TOTAL --review` proposes a new total. Approval may dispatch work immediately. Do not start it again. A newly enrolled server can qualify before approval but can only receive trials once included in the approved set. Unchanged reconnects and resumes preserve approval.
+
+### Review API
+
+Under `/api/autollm`, use `GET /campaigns/{id}/proposal?view=review` for compact inspection. Use `POST` on that route with a nonempty `{"targets":["server-a"]}` to **change** the selection. The same view is available on `POST /campaigns/{id}/amend-trials`. Supply `previousId` and `previousDigest` together to compare with the last review shown. The compact response omits raw membership, decisions, prompts and full diffs.
+
+Omit `view` for full details. Use `GET /campaigns/{id}/proposal?digest=SHA` to bind a download to the displayed revision. A stale digest returns HTTP 409. Use `--output FILE` for large responses, including explicit target selection and amendments. The helper streams the response into a temporary file before replacing the destination. Approval takes `{"digest":"SHA"}` and returns only `id`, `accepted` and `digest`. Verify all three. Send the reviewed `digest` on start to guard against a competing approval.
+
+### Local preparation
 
 Trial data lives at `trials/<number>/`, independently of server assignment. Generation and local build/metadata preparation proceed while servers are occupied, bounded by Codex permits, `preparation.localBuilds` and ready queue capacity. Local preparation has its own workers/heap. Probes/pilot still execute on the selected measurement host. Pre-tuning component repairs return to local preparation after evidence collection; tuning and later stages retain their target. Resume reuses prepared outputs and saved remote job IDs.
 
@@ -148,7 +230,7 @@ Generated irace real domains use two decimal places consistently for export, see
 
 ## Compact operations and comparison tables
 
-The operator helper defaults to compact status and mutation receipts. Use global `--json` for machine-readable output, `campaign get` for full saved state, and bounded diagnostics when needed. API/checkpoint/runner version 8 requires the matching controller and remote runner. Historical campaigns retain their matching controller/operator; version 8 does not migrate them.
+The operator helper defaults to compact status and mutation receipts. Use global `--json` for machine-readable output, `campaign get` for full saved state, and bounded diagnostics when needed. Use API 8, checkpoint schema 9 and runner protocol 8. Historical campaigns retain their original controller and operator.
 
 ```bash
 python3 .agents/skills/mork-autollm/scripts/mork_autollm.py --workspace WORKSPACE backend status
@@ -163,7 +245,7 @@ python3 .agents/skills/mork-autollm/scripts/mork_autollm.py --workspace WORKSPAC
 
 SSH reconnect policy lives under `execution.ssh.reconnect`: `initialDelayMillis` defaults to 2000, `maximumDelayMillis` to 60000 and `budgetMillis` to 1800000. Consecutive failures use exponential backoff with jitter. The continuous-disconnection budget and next attempt are persisted; successful synchronization resets backoff. Explicit SSH-agent refusal or communication failures use this reconnect policy, including when followed by `Permission denied (publickey)`. Reconnection reconciles the saved job; exhaustion leaves it detached for intervention. Authentication failures without an agent-unavailability diagnostic, configuration, host identity and integrity failures require intervention. Cancellation remains pending until confirmed remotely. Collection retries reuse the completed job rather than retuning.
 
-New campaigns use schema 8 and require a fresh workspace; historical checkpoints stay with their original controller. A trial retains its editable source, conversation, seeds and local generation evidence. Each execution assignment owns `trials/<trial>/assignments/<id>` with its frozen source input, resolved target configuration, host identity, transport, staging and remote jobs. Assignment IDs also appear in worker namespaces and attempt records. A repair may release an assignment only after all its jobs are terminal and collected; the replacement repeats host preparation. A durable pin written before tuning submission keeps tuning, export and comparison on the same assignment. Recovery, reports and cleanup resolve the recorded assignment rather than a later target definition.
+New campaigns use schema 9. Use a fresh workspace for incompatible checkpoints and keep historical checkpoints with their original controller. A trial retains its editable source, conversation, seeds and local generation evidence. Each execution assignment owns `trials/<trial>/assignments/<id>` with its frozen source input, resolved target configuration, host identity, transport, staging and remote jobs. Assignment IDs also appear in worker namespaces and attempt records. A repair may release an assignment only after all its jobs are terminal and collected; the replacement repeats host preparation. A durable pin written before tuning submission keeps tuning, export and comparison on the same assignment. Recovery, reports and cleanup resolve the recorded assignment rather than a later target definition.
 
 Version 8 runs under the existing local or SSH user account. Ownership records and a persistent workspace UUID are created automatically in each workspace's `.mork` directory. No system directory, administrator provisioning, extra account or coordinator daemon is required. Local controllers retain their existing workspace operation lock. Remote qualification and workload execution hold the configured workspace's `execution.lock`, released before collection. Separate workspaces on the same host may execute concurrently; aliases resolving to the same workspace share the lock and workspace UUID. These locks do not exclude unrelated software.
 
@@ -281,7 +363,7 @@ target resume --campaign SAVED_ID --id server-a
 target remove --campaign SAVED_ID --id server-a
 ```
 
-The server JSON uses the fields in one `execution.ssh.servers` entry. IDs and definitions are immutable; repeating an identical PUT is idempotent. New servers qualify and take pending work automatically while the campaign is active. Draining stops new assignments and lets the current trial finish. Removal requires an idle, reconciled server without an unfinished pinned trial. A removed ID cannot be reused. A pool with pending work and only drained servers remains `WAITING_FOR_TARGETS` so servers can be added or resumed.
+The server JSON uses the fields in one `execution.ssh.servers` entry. IDs and definitions are immutable; repeating an identical PUT is idempotent. New servers can qualify while the campaign is active. Review the revised host list and approve the amendment before they receive pending work. Draining stops new assignments and lets the current trial finish. Removal requires an idle, reconciled server without an unfinished pinned trial. A removed ID cannot be reused. A pool with pending work and only drained servers remains `WAITING_FOR_TARGETS` so servers can be added or resumed.
 
 Failures quarantine the affected server and preserve its trial assignment and job descriptors; healthy servers continue. Transient retries are bounded and consume no component repairs. Resume reconnects tuning and comparison jobs on their original server before dispatching preparation. An unpinned preparation assignment without an active controller runner may move to a free approved, qualified server after all its saved jobs are reconciled and collected. Running preparation jobs are joined; queued workspace waits are cancelled and collected. Unknown or unreachable jobs retain their assignment. The old assignment remains as released evidence, and the new assignment repeats host-specific build/check/probe/pilot validation while preserving local generation, local preparation and seeds. Global canonical-input integrity failures stop dispatch and cancel outstanding work. Cancel fans out to every assigned target and retains the workspace reservation until all remote jobs are reconciled. Controller shutdown interrupts local work while detached remote jobs retain their saved identities for explicit resume. The dashboard labels stale remote status and unavailable per-trial progress.
 
@@ -289,7 +371,7 @@ An operator can end a blocked or interrupted trial with `POST /api/autollm/campa
 
 ## Backend discovery and operator helper
 
-API, checkpoint and runner protocol version 8 require a fresh workspace. There is no migration or recovery adapter for older campaigns; inspect those artifacts with the original controller. `GET /api/autollm/capabilities` identifies the mode, API/checkpoint/runner versions, supported features, executable checksum, working directory, PID and workspace. Verify these before reusing a backend.
+The helper expects API 8, checkpoint schema 9 and runner protocol 8. Compact review, digest-bound details and final-scope edits require the `APPROVAL_REVIEW` capability. Rebuild the controller if that feature is missing. Inspect older checkpoint formats with their original controller. `GET /api/autollm/capabilities` identifies the mode, API/checkpoint/runner versions, supported features, executable checksum, working directory, PID and workspace. Verify these before reusing a backend.
 
 The skill includes a dependency-free Python helper:
 
@@ -326,10 +408,10 @@ campaign validate --config /absolute/campaign.json
 campaign probe --config /absolute/campaign.json
 campaign create --config /absolute/campaign.json
 campaign baseline-check --id SAVED_ID
-campaign summary --id SAVED_ID
-campaign start --id SAVED_ID
-watch --campaign SAVED_ID
+campaign proposal --id SAVED_ID --review
 ```
+
+Follow the [approval steps](#approve-the-reviewed-revision) before launching. Use `watch --campaign SAVED_ID` after launch.
 
 Configuration commands accept plain JSON and the JSON-compatible Spring YAML produced by `config --spring`. Validation prints its errors and exits with status 2 when invalid. `create` returns a saved draft without starting it. Lifecycle mutations require an explicit saved `--id`; `resume`, `cancel` and `report` use the same campaign. `probe` waits up to 120 seconds for its saved operation by default; `--timeout` sets this total wait, not a per-target allowance. Each status read is capped at ten seconds. If work is still running when the wait ends, the helper returns its ID and current state; inspect it with `campaign probe-status --id ID`. `baseline-check` defaults to a 3600-second HTTP timeout, adjustable with `--timeout`. The helper never automatically repeats a mutation after a lost response; inspect saved work before retrying.
 
@@ -469,7 +551,9 @@ All paths below are relative to `/api/autollm`; endpoints are registered when th
 | `GET /targets/probes/{id}` | Saved preflight status, per-target results and failures |
 | `GET/POST /campaigns`, `GET /campaigns/{id}` | List, save a draft, inspect checkpoints |
 | `GET /campaigns/{id}/observation` | Compact campaign/trial observations, timestamps and recovery availability |
-| `GET/POST /campaigns/{id}/proposal`, `POST /campaigns/{id}/approve` | Review selected servers, effective configuration, dataset and approve its digest |
+| `GET/POST /campaigns/{id}/proposal`, `POST /campaigns/{id}/amend-trials` | Inspect, change the selection or propose a trial increase. Add `?view=review` for compact output |
+| `GET/PUT /campaigns/{id}/final-scope` | Preview a final-only change and apply the exact preview digest |
+| `POST /campaigns/{id}/approve` | Accept a full proposal digest and return a compact receipt |
 | `PUT /campaigns/{id}/draft`, `/dataset` | Revise settings or exact dataset membership before launch |
 | `GET /objectives` | Ordered objective names and minimize/maximize directions; the dashboard selects the first and loads comparisons automatically |
 | `GET /campaigns/{id}/comparison?objective=Cost&ranking=NONE` | Host-matched aggregate tables without curve arrays; explicit optional ranking |
@@ -499,7 +583,7 @@ All paths below are relative to `/api/autollm`; endpoints are registered when th
 
 ### Canonical review, diagnostics and output
 
-`POST /api/autollm/effective-config` returns `configuration`, validation errors, summary and semantic digest. Proposal snapshots are immutable and addressed by digest. Approval identity includes budgets, ordered dataset identities, seeds, source identity and selected worker allocations; free space, heartbeats and workspace availability observations are excluded. A changed proposal returns HTTP 409 with `PROPOSAL_CHANGED` and field-level `path`, `reviewed`, `current` differences. An unknown digest returns `UNKNOWN_PROPOSAL_DIGEST` without an invented comparison.
+`POST /api/autollm/effective-config` returns `configuration`, validation errors, summary and semantic digest. Proposal snapshots are immutable and addressed by digest. Approval identity includes budgets, ordered dataset identities, seeds, source identity and selected worker allocations; free space, heartbeats and workspace availability observations are excluded. A changed proposal returns HTTP 409 with `PROPOSAL_CHANGED`. Approval conflicts include a bounded preview of field-level differences. If `differencesTruncated` is true, request the full diff with the previous review identity. An unknown digest returns `UNKNOWN_PROPOSAL_DIGEST` without an invented comparison.
 
 Failed builds record bounded execution-host compiler, test, dependency or unknown diagnostics before collection/cleanup, with source/report locations. Recognizing a failing baseline test does not establish generated-component causation; attribution remains unknown without stronger evidence.
 

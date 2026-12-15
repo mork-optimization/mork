@@ -1,6 +1,10 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { AutoLlmClient } from '../service/autollm-client';
 import {
+  CampaignReview,
+  CampaignProposal,
+  ReviewIdentity,
+  FinalScope,
   DatasetEntry,
   DatasetReview,
   ObjectiveModes,
@@ -34,7 +38,14 @@ export class AutoLlmStore {
   readonly cleanupPlan = signal<import('../model/autollm').CleanupPlan | null>(null);
   readonly cleanupReceipt = signal<import('../model/autollm').CleanupReceipt | null>(null);
   readonly approvalDifferences = signal<import('../model/autollm').ApprovalDifference[]>([]);
-  readonly proposal = signal<Awaited<ReturnType<AutoLlmClient['proposal']>> | null>(null);
+  readonly proposal = signal<CampaignReview | null>(null);
+  readonly proposalDetails = signal<CampaignProposal | null>(null);
+  readonly scopePreview = signal<FinalScope | null>(null);
+  readonly reviewProblem = signal('');
+  readonly targetsEdited = signal(false);
+  private lastReview?: ReviewIdentity;
+  private comparedWith?: ReviewIdentity;
+  private reviewRequest = 0;
   readonly startTargets = signal<string[]>([]);
   readonly campaign = computed(
     () => this.campaigns().find((c): c is AutoLlmCampaign => c.id === this.selectedId() && 'trials' in c) ?? null,
@@ -196,6 +207,7 @@ export class AutoLlmStore {
     this.polling = true;
     try {
       if (!this.config()) this.config.set(await this.client.defaults());
+      const selectedAtRequest = this.selection;
       const probe = this.targetStatus();
       const [campaignResult, screeningResult, probeResult, objectivesResult] =
         await Promise.allSettled([
@@ -227,7 +239,7 @@ export class AutoLlmStore {
           ...previous,
           readError: this.message(probeResult.reason),
         }));
-      if (campaignResult.status === 'fulfilled') {
+      if (campaignResult.status === 'fulfilled' && this.selection === selectedAtRequest) {
         const data = campaignResult.value;
         const selected = data.selected;
         const loaded = this.campaign();
@@ -239,7 +251,7 @@ export class AutoLlmStore {
           if (id) this.select(id);
         }
         this.lastUpdated.set(Date.now());
-      } else this.connectionError.set(this.message(campaignResult.reason));
+      } else if (campaignResult.status === 'rejected') this.connectionError.set(this.message(campaignResult.reason));
       if (screeningResult.status === 'fulfilled') {
         const data = screeningResult.value;
         this.screenings.set(data.jobs);
@@ -357,7 +369,9 @@ export class AutoLlmStore {
     this.detailRequest++;
     this.resultsRequest++;
     this.creating.set(false);
-    this.proposal.set(null);
+    this.leaveReview();
+    this.lastReview = undefined;
+    this.targetsEdited.set(false);
     this.cleanupPlan.set(null);
     this.cleanupReceipt.set(null);
     this.approvalDifferences.set([]);
@@ -368,7 +382,7 @@ export class AutoLlmStore {
     this.reportMode.set('MINIMIZE');
     this.reportRequest = undefined;
     this.reportInitialized = false;
-    this.startTargets.set([]);
+    this.startTargets.set(this.campaign()?.reviewedTargets ?? []);
     this.resetComparison();
     this.activeProgress.set({});
     this.summary.set(null);
@@ -659,7 +673,9 @@ export class AutoLlmStore {
   }
   useSelection(): void {
     const job = this.screening();
-    if (!job || !['READY_FOR_REVIEW'].includes(job.status) || !job.mirror) return;
+    const review = this.review();
+    if (!job || job.status !== 'READY_FOR_REVIEW' || !job.mirror || review?.jobId !== job.id ||
+        review.proposal.splitFailure || !review.proposal.trainingCount || !review.proposal.testingCount) return;
     this.config.update((config) =>
       config
         ? {
@@ -693,75 +709,177 @@ export class AutoLlmStore {
   }
   async prepareCampaign(targets: string[] = []): Promise<void> {
     const config = this.config();
-    if (!config) return;
-    await this.operate(async () => {
-      const campaign = await this.client.create(config);
-      this.campaigns.update((values) => [campaign, ...values]);
-      this.select(campaign.id);
-      await this.qualifyDraft(campaign.id, targets);
-    });
+    if (!config || this.busy()) return;
+    await this.replaceDraft(this.client.create(config), targets, true);
   }
   async retryQualification(targets: string[]): Promise<void> {
-    await this.operate(() => this.qualifyDraft(this.selectedId(), targets));
+    if (this.busy()) return;
+    await this.operate(() => this.qualifyDraft(targets));
   }
-  private async qualifyDraft(id: string, targets: string[] = []): Promise<void> {
+  private async qualifyDraft(targets: string[]): Promise<void> {
+    const id = this.selectedId(),
+      selected = this.selection;
+    this.leaveReview();
+    this.startTargets.set(targets);
     const check = await this.client.baselineCheck(id, targets);
-    this.summary.set(await this.client.summary(id));
+    if (selected !== this.selection || this.destroyed) return;
+    // Qualification pins the commit and input files. Keep those server changes out of the editor's unsaved diff.
+    const pinned = await this.client.status(id);
+    if (selected !== this.selection || this.destroyed) return;
+    this.campaigns.update((rows) => rows.map((row) => (row.id === id ? pinned : row)));
+    this.config.set(structuredClone(pinned.config));
+    this.targetsEdited.set(false);
     if (check.preparationProblem) throw new Error(check.preparationProblem.message);
     if (!check.ready) {
-      const failures = check.failedTargets.map(target => {
+      const failures = check.failedTargets.map((target) => {
         const problem = check.targets?.[target]?.problem;
         return problem ? target + ' — ' + problem.message : target;
       });
       if (!check.qualifiedTargets.length && check.parameters > check.maxParameters)
-        throw new Error(`Baseline emits ${check.parameters} parameters; limit is ${check.maxParameters}. Preserve every seed when pruning.`);
-      const message = 'Failed targets: ' + failures.join(', ');
-      if (!check.qualifiedTargets.length || check.failedTargets.includes('$preparation')) throw new Error(message);
-      this.error.set(message);
+        throw new Error(
+          `Baseline emits ${check.parameters} parameters. Limit is ${check.maxParameters}. Preserve every seed when pruning.`,
+        );
+      throw new Error(
+        'Failed targets: ' +
+          failures.join(', ') +
+          (check.qualifiedTargets.length
+            ? '. Choose a healthy subset explicitly or retry qualification.'
+            : ''),
+      );
     }
-    const proposal = check.ready ? await this.client.proposal(id) : await this.client.proposal(id, check.qualifiedTargets);
-    this.config.set(structuredClone(proposal.configuration));
-    this.proposal.set(proposal);
+    await this.readReview();
+  }
+  private async replaceDraft(
+    result: Promise<AutoLlmCampaign>,
+    targets: string[],
+    preview = false,
+  ): Promise<void> {
+    const selected = this.selection,
+      previous = this.lastReview;
+    await this.operate(async () => {
+      const campaign = await result;
+      if (selected !== this.selection || this.destroyed) return;
+      this.campaigns.update((values) => [
+        campaign,
+        ...values.filter((value) => value.id !== campaign.id),
+      ]);
+      this.select(campaign.id);
+      this.lastReview = previous;
+      this.startTargets.set(targets);
+      if (preview) {
+        const current = this.selection;
+        const scope = await this.client.finalScope(campaign.id, true);
+        if (current !== this.selection || this.destroyed) return;
+        if (scope.available) {
+          this.scopePreview.set(scope);
+          return;
+        }
+      }
+      await this.qualifyDraft(targets);
+    });
+  }
+  async previewScope(includeTrivial: boolean): Promise<void> {
+    const selected = this.selection;
+    if (this.busy()) return;
+    await this.operate(async () => {
+      const preview = await this.client.finalScope(this.selectedId(), includeTrivial);
+      if (selected === this.selection && !this.destroyed) this.scopePreview.set(preview);
+    });
+  }
+  async applyScope(): Promise<void> {
+    const preview = this.scopePreview();
+    if (!preview?.available || this.busy() || preview.id !== this.selectedId()) return;
+    await this.replaceDraft(this.client.applyFinalScope(preview), this.startTargets());
   }
   async reviseDataset(selection: DatasetSelection): Promise<void> {
-    await this.operate(async () => {
-      const campaign = await this.client.reviseDataset(this.selectedId(), selection);
-      this.campaigns.update((values) => [
-        campaign,
-        ...values.filter((value) => value.id !== campaign.id),
-      ]);
-      this.select(campaign.id);
-      await this.qualifyDraft(campaign.id);
-    });
+    if (this.busy()) return;
+    await this.replaceDraft(
+      this.client.reviseDataset(this.selectedId(), selection),
+      this.startTargets(),
+    );
   }
-  async saveDraftChanges(): Promise<void> {
-    const config = this.config();
-    if (!config) return;
-    await this.operate(async () => {
-      const campaign = await this.client.editDraft(this.selectedId(), config);
-      this.campaigns.update((values) => [
-        campaign,
-        ...values.filter((value) => value.id !== campaign.id),
-      ]);
-      this.select(campaign.id);
-      await this.qualifyDraft(campaign.id);
-    });
+  async saveDraftChanges(targets = this.startTargets()): Promise<void> {
+    const config = this.config(),
+      saved = this.campaign()?.config;
+    if (!config || this.busy()) return;
+    const inputsChanged =
+      config.comparisonPath !== saved?.comparisonPath ||
+      config.trainingPath !== saved?.trainingPath;
+    await this.replaceDraft(
+      this.client.editDraft(this.selectedId(), config),
+      targets,
+      inputsChanged,
+    );
+  }
+  leaveReview(): void {
+    this.reviewRequest++;
+    this.proposal.set(null);
+    this.proposalDetails.set(null);
+    this.scopePreview.set(null);
+    this.reviewProblem.set('');
   }
   async reviewProposal(targets: string[] = []): Promise<void> {
-    await this.operate(async () => {
-      const id = this.selectedId();
-      const proposal = await this.client.proposal(id, targets);
-      if (id === this.selectedId()) {
-        this.config.set(structuredClone(proposal.configuration));
-        this.proposal.set(proposal);
-      }
-    });
+    // A draft may have been left at the final-only choice before its first baseline check.
+    const campaign = this.campaign();
+    if (campaign?.status === 'DRAFT' && campaign.baselineCommit === null) {
+      await this.previewScope(true);
+      return;
+    }
+    await this.operate(() => this.readReview(targets));
   }
   async amendTrials(count: number): Promise<void> {
+    if (this.busy()) return;
+    await this.operate(() => this.readReview([], count));
+  }
+  private async readReview(targets: string[] = [], trials?: number): Promise<void> {
+    const id = this.selectedId(),
+      request = ++this.reviewRequest;
+    const approved = this.campaign()?.approvedProposal;
+    const previous = this.lastReview ?? (approved ? { id, digest: approved } : undefined);
+    const stale = () =>
+      request !== this.reviewRequest || this.destroyed || id !== this.selectedId();
+    let proposal: CampaignReview;
+    try {
+      proposal =
+        trials === undefined
+          ? await this.client.proposal(id, targets, previous)
+          : await this.client.amendTrials(id, trials, previous);
+    } catch (error) {
+      if (stale()) return;
+      if (this.proposal()) this.reviewProblem.set('Refresh the review before approving.');
+      throw error;
+    }
+    if (stale()) return;
+    if (proposal.id !== id || !proposal.text)
+      throw new Error(
+        'The controller did not return this campaign’s compact review. Check controller compatibility.',
+      );
+    this.comparedWith = previous;
+    this.lastReview = { id, digest: proposal.digest };
+    this.startTargets.set(
+      Object.keys(proposal.targets).filter((key) => proposal.targets[key].selected),
+    );
+    this.targetsEdited.set(false);
+    this.proposalDetails.set(null);
+    this.scopePreview.set(null);
+    this.reviewProblem.set('');
+    this.proposal.set(proposal);
+  }
+  async inspectProposal(): Promise<void> {
+    const proposal = this.proposal();
+    if (!proposal || this.busy() || this.reviewProblem()) return;
     await this.operate(async () => {
-      const proposal = await this.client.amendTrials(this.selectedId(), count);
-      this.config.set(structuredClone(proposal.configuration));
-      this.proposal.set(proposal);
+      try {
+        const details = await this.client.proposalDetails(proposal, this.comparedWith);
+        if (proposal !== this.proposal() || this.destroyed) return;
+        if (details.digest !== proposal.digest)
+          throw new Error('Proposal changed. Refresh the review.');
+        this.proposalDetails.set(details);
+      } catch (error) {
+        if (proposal !== this.proposal()) return;
+        this.reviewProblem.set('Could not verify this revision. Refresh before approving.');
+        throw error;
+      }
     });
   }
   async reviewCleanup(): Promise<void> {
@@ -791,16 +909,45 @@ export class AutoLlmStore {
   }
   async approveAndStart(): Promise<void> {
     const proposal = this.proposal();
-    if (!proposal) return;
+    if (!proposal || this.busy() || this.reviewProblem()) return;
+    const { id, digest, amendment } = proposal;
     await this.operate(async () => {
       if (!proposal.generation.ready) throw new Error(proposal.generation.approvalLine);
-      const id = this.selectedId();
-      await this.client.approve(id, proposal.digest);
-      if (this.active() !== id && this.campaign()?.status === 'DRAFT') {
-        await this.acceptReceipt(await this.client.action(id, 'start'));
-        this.active.set(id);
+      if (!proposal.ready) throw new Error(proposal.blockers.join(' '));
+      if (
+        id !== this.selectedId() ||
+        !this.campaign() ||
+        amendment !== (this.campaign()!.status !== 'DRAFT')
+      )
+        throw new Error('Campaign state changed. Refresh before approving.');
+      let approved = proposal.approvedDigest === digest;
+      try {
+        if (!approved) {
+          const receipt = await this.client.approve(id, digest);
+          if (!receipt.accepted || receipt.id !== id || receipt.digest !== digest)
+            throw new Error('Unexpected approval receipt.');
+          approved = true;
+        }
+        if (this.proposal() !== proposal || this.destroyed) return;
+        if (!amendment) {
+          const targets = Object.keys(proposal.targets).filter(
+            (key) => proposal.targets[key].selected,
+          );
+          const launch = await this.client.action(id, 'start', targets, digest);
+          if (!launch.accepted || launch.id !== id) throw new Error('Unexpected launch receipt.');
+          this.active.set(id);
+          await this.acceptReceipt(launch);
+        }
+        if (this.proposal() === proposal) this.leaveReview();
+      } catch (error) {
+        if (this.proposal() !== proposal) return;
+        this.reviewProblem.set(
+          approved && !amendment
+            ? 'Approval saved. Launch could not be confirmed. Check campaign status before retrying.'
+            : 'Approval could not be confirmed. Check campaign status and refresh the review.',
+        );
+        throw error;
       }
-      this.proposal.set(null);
     });
   }
   async probeTarget(): Promise<void> {
@@ -820,7 +967,8 @@ export class AutoLlmStore {
     });
   }
   toggleStartTarget(id: string, selected: boolean): void {
-    this.proposal.set(null);
+    this.leaveReview();
+    this.targetsEdited.set(true);
     this.startTargets.update((values) =>
       selected ? [...values, id] : values.filter((value) => value !== id),
     );

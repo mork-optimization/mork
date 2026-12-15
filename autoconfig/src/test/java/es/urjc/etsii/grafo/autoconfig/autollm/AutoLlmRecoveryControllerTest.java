@@ -31,7 +31,7 @@ class AutoLlmRecoveryControllerTest {
         verify(service).localJobs("saved", 9);
         verify(service).reconcileLocal("saved", 9, "exact-job", new AutoLlmLocalRecovery.Confirmation("exact-submission", true, "Inspected host"));
         verify(service).failTrial("saved", 9, "Sampling exhausted"); verify(service).resumeTrial("saved", 3); verify(service).requalifyTarget("saved", "worker-a");
-        verify(service, never()).start(anyString(), anyBoolean(), anySet());
+        verify(service, never()).start(anyString(), anyBoolean(), anySet(), any());
         when(mode.mode()).thenReturn(MonitorModeState.Mode.STANDARD);
         mvc.perform(post(base + "/trials/4/resume")).andExpect(status().isConflict());
         verify(service, never()).resumeTrial("saved", 4);

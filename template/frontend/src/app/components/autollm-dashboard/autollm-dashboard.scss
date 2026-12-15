@@ -57,7 +57,7 @@ h3 {
 p {
   line-height: 1.6;
 }
-:is(.eyebrow, .muted, .chart-help, .metrics span, .elapsed-summary, .campaign-outcomes) {
+:is(.eyebrow, .muted, .chart-help, .elapsed-summary, .campaign-outcomes) {
   color: var(--mat-sys-on-surface-variant);
   font-size: 0.875rem;
 }
@@ -83,19 +83,6 @@ p {
 .active-row,
 .active-row p {
   margin: 0.35rem 0;
-}
-.metrics {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
-  gap: 1rem;
-  margin: 0.5rem 0 1.25rem;
-}
-.metrics div {
-  display: grid;
-  gap: 0.4rem;
-}
-.metrics strong {
-  font: var(--mat-sys-headline-small);
 }
 .status-card h1 {
   margin: 0;
@@ -144,6 +131,7 @@ p {
 .target-card.selected {
   outline: 2px solid var(--mat-sys-primary);
 }
+.campaign-settings,
 .trial-inspector,
 app-autollm-timeline,
 .target-card,
@@ -383,9 +371,6 @@ pre {
   }
   mat-card-content {
     padding: 0.75rem;
-  }
-  .metrics {
-    grid-template-columns: repeat(2, 1fr);
   }
   .facts {
     grid-template-columns: 1fr;

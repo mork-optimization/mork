@@ -32,6 +32,27 @@ screening review --id SAVED_ID
 
 `--settings` accepts a JSON object such as `{"python":"/absolute/selector-venv/bin/python3"}` and may be omitted to use backend defaults. Creating a job saves a draft. The job finishes at `READY_FOR_REVIEW`; campaign approval or optional library publication follows a separate review. `screening get`, `list` and `cancel` inspect or manage the same saved jobs.
 
+## Choose the final comparison population
+
+Fresh screening uses retained cases for tuning selection and **all retained cases, including training**, for the final comparison. Inconclusive cases remain eligible. If you also need results for trivial cases, use the campaign's final-only option before qualification. The original screening indexes and any saved library entry stay unchanged.
+
+In the dashboard, inspect the proposed case counts and extra work. Keep the existing scope or add the eligible cases. The campaign review also offers **Review trivial cases**. The helper uses the same preview and apply operations. Substitute the current draft ID, then supply the digest from the preview only if you want to make the change.
+
+```text
+campaign final-scope --id ID --include-trivial
+campaign final-scope --id ID --include-trivial --apply PREVIEW_SHA256
+campaign baseline-check --id RETURNED_ID
+campaign proposal --id RETURNED_ID --review
+```
+
+The preview digest authorizes only the dataset edit. Follow the returned ID, qualify the intended hosts and [review the campaign](autollm.md#review-a-campaign) for a separate approval. To undo, preview with `campaign final-scope --id RETURNED_ID --undo`, then repeat with `--apply` and that new preview digest. Undo removes only cases added by this option. Training order, earlier final order and unrelated manual exclusions are preserved. Added cases follow original-pool order.
+
+For 10 trials and 30 paired repetitions, expanding 448 final cases to 543 adds 28,500 pairs and 57,000 solver runs. With 68 shared training cases, the count outside training rises from 380 to 475. The main comparison uses the entire selected final set. Time limits for added cases and storage estimates need qualification.
+
+An incomplete split, missing original payloads or unverifiable classifications disable the bulk change. Supplied and published datasets keep their exact membership. A selection without verified original screening evidence cannot infer exclusions. Use the row editor for a custom selection and account for every original input. Never edit the original screening indexes in place.
+
+The API uses `GET /api/autollm/campaigns/{id}/final-scope?includeTrivial=true` to preview and `PUT` on the same path with `{"includeTrivial":true,"digest":"PREVIEW_SHA256"}` to apply. Use `false` on both requests for undo. A stale preview requires a new review.
+
 ## Remote screening
 
 Choose local or remote workload execution before any measurements. Local preparation and approval continue to use the commands below. For SSH, use the same `autollm.project` and `autollm.execution` settings as the intended campaign, as described in [remote execution](autollm.md#remote-execution-over-ssh).
@@ -125,6 +146,6 @@ Approval verifies the reviewed hashes, original inputs, SOTA, executable and hos
 
 After approval, configure AutoLLM `trainingPath` with `train.index` and `comparisonPath` with `test.index`. Standalone AutoConfig uses `--instances.path.irace=/absolute/path/screening/run-01/train.index`; normal final experiments use their instance path setting with the approved testing index. Index entries are relative to their index files and preserve archive-entry names.
 
-Freeze this selection across all campaign trials. Approving a selection does not authorize starting a campaign, and screening is never rerun in response to generated algorithm performance. Screening timings are host-specific; screen again when moving the experiment to different hardware.
+Freeze the reviewed selection across all campaign trials. Approving a selection does not authorize starting a campaign. Never rescreen based on generated algorithm performance. Timings remain specific to the screening host. Requalify the baseline on new hardware and request a new screening only when the study calls for a new selection.
 
 AutoLLM v3 selects one `execution.ssh.screening-server-id` from the configured server list. Only that server needs selector dependencies. Reviewed manifests include the `QUALIFIED_SERVER_POOL` reuse scope: their frozen selection may be shared by independently qualified servers, while screening timings and exclusions retain the original host provenance. Qualification does not establish timing equivalence across machines. Historical approvals remain with their original controller.

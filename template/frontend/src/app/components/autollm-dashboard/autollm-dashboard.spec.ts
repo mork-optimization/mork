@@ -10,6 +10,7 @@ import { TestBed } from '@angular/core/testing';
 import { DashboardChart } from '../dashboard-chart/dashboard-chart';
 import { ChartViewModel } from '../../model/dashboard';
 import { AutoLlmStore } from '../../store/autollm-store';
+import { reviewFixture, scopeFixture } from '../../testing/autollm-review-fixture.mjs';
 import { AutoLlmDashboard } from './autollm-dashboard';
 import { AutoLlmTimeline } from '../autollm-timeline/autollm-timeline';
 import { timedAttempt, timedTrial, timingEpoch } from '../../testing/autollm-timing-fixture';
@@ -116,6 +117,12 @@ describe('AutoLLM dashboard', () => {
       reviewCleanup: vi.fn(),
       applyCleanup: vi.fn(),
       proposal: signal(null),
+      proposalDetails: signal(null),
+      scopePreview: signal(null),
+      reviewProblem: signal(''),
+      targetsEdited: signal(false),
+      inspectProposal: vi.fn(),
+      approveAndStart: vi.fn(),
       startTargets: signal([]),
       targets: signal([]),
       activeTrials: signal([]),
@@ -427,48 +434,94 @@ describe('AutoLLM dashboard', () => {
       },
     };
   }
-  it('shows generation selection before approval and blocks an unselected model', async () => {
+  it('shows the server review and blocks missing models, unsaved edits and stale approvals', async () => {
     const store = TestBed.inject(AutoLlmStore);
-    (store.campaign as WritableSignal<AutoLlmCampaign>).update(c => ({ ...c, status: 'DRAFT' }));
-    const proposal = {
-      digest: 'reviewed',
-      configuration: configuration(),
-      training: [],
-      testing: [],
-      targets: {},
-      screening: {},
-      generation: { agent: 'CODEX' as const,
-        model: null,
-        reasoningEffort: null,
-        ready: false,
-        approvalLine:
-          'Generation and repairs: model NOT SELECTED; set generation.model before approval; reasoning effort agent default (not pinned).',
-      },
-    };
-    store.proposal.set(proposal);
-    const fixture = TestBed.createComponent(AutoLlmDashboard);
-    fixture.detectChanges();
-    await fixture.whenStable();
-    const approval = () =>
-      [...fixture.nativeElement.querySelectorAll('button')].find((element: unknown) =>
-        (element as HTMLButtonElement).textContent?.includes('Approve this campaign'),
-      ) as HTMLButtonElement;
-    expect(fixture.nativeElement.textContent).toContain(proposal.generation.approvalLine);
-    expect(approval().disabled).toBe(true);
+    const config = configuration();
+    (store.campaign as WritableSignal<AutoLlmCampaign>).update((c) => ({
+      ...c,
+      status: 'DRAFT',
+      config,
+    }));
+    store.config.set(config);
+    const review = reviewFixture();
     store.proposal.set({
-      ...proposal,
-      generation: { agent: 'CODEX' as const,
-        model: 'chosen-model',
-        reasoningEffort: 'high',
-        ready: true,
-        approvalLine:
-          'Generation and repairs: model chosen-model (campaign setting); reasoning effort high (campaign setting).',
-      },
+      ...review,
+      ready: false,
+      blockers: ['Set generation.model before approval.'],
+      generation: { ...review.generation, ready: false, model: null },
     });
-    fixture.detectChanges();
+    const fixture = TestBed.createComponent(AutoLlmDashboard);
     await fixture.whenStable();
-    expect(fixture.nativeElement.textContent).toContain('model chosen-model (campaign setting)');
-    expect(approval().disabled).toBe(false);
+    const approve = () => fixture.nativeElement.querySelector('.approve') as HTMLButtonElement;
+    expect(fixture.nativeElement.textContent).toContain('Set generation.model before approval.');
+    expect(approve().disabled).toBe(true);
+    store.proposal.set(review);
+    await fixture.whenStable();
+    const text = fixture.nativeElement.querySelector('.proposal').textContent.replace(/\s+/g, ' ');
+    for (const fact of [
+      'gpt-6.2-sol',
+      '100,000',
+      '134,400',
+      '268,800',
+      '60 s each',
+      '10 s per solver',
+      '30 paired repetitions',
+      '0 of 95 trivial',
+      'Free space unknown',
+      'default (unpinned)',
+    ])
+      expect(text).toContain(fact);
+    expect(approve().disabled).toBe(false);
+    expect(store.inspectProposal).not.toHaveBeenCalled();
+    store.config.set({ ...config, trials: 42 });
+    await fixture.whenStable();
+    expect(approve().disabled).toBe(true);
+    fixture.componentInstance.cancelSettings();
+    await fixture.whenStable();
+    expect(approve().disabled).toBe(false);
+    store.reviewProblem.set('Refresh required.');
+    await fixture.whenStable();
+    expect(approve().disabled).toBe(true);
+  });
+
+  it('presents the final-only choice before qualification without an approval action', async () => {
+    const store = TestBed.inject(AutoLlmStore);
+    store.scopePreview.set(scopeFixture());
+    const fixture = TestBed.createComponent(AutoLlmDashboard);
+    await fixture.whenStable();
+    const text = fixture.nativeElement.querySelector('.scope').textContent;
+    for (const fact of [
+      '95 trivial cases',
+      'Training remains unchanged',
+      '543 final',
+      '+28,500 pairs',
+      '+57,000 solver runs',
+    ])
+      expect(text).toContain(fact);
+    expect(fixture.nativeElement.querySelector('.approve')).toBeNull();
+    store.scopePreview.set({
+      ...scopeFixture(),
+      available: false,
+      reason: 'Original files unavailable.',
+    });
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent).toContain('Original files unavailable.');
+    expect(fixture.nativeElement.querySelector('.scope button:last-child').disabled).toBe(true);
+  });
+
+  it('keeps a custom executable with the same agent and clears inherited fields on a switch', () => {
+    const store = TestBed.inject(AutoLlmStore);
+    const config = configuration();
+    config.generation.model='original';
+    config.generation.reasoningEffort='high';
+    store.config.set(config);
+    const dashboard = TestBed.createComponent(AutoLlmDashboard).componentInstance;
+    dashboard.generationAgent('CODEX');
+    expect(store.config()?.generation).toEqual(config.generation);
+    dashboard.generationAgent('CLAUDE_CODE');
+    expect(store.config()?.generation).toMatchObject({model:null, reasoningEffort:null,executable:'claude'});
+    dashboard.generationAgent('CODEX');
+    expect(store.config()?.generation).toMatchObject({model:null, reasoningEffort:null,executable:'codex'});
   });
   it('requires a location choice before creating a campaign', async () => {
     TestBed.inject(AutoLlmStore).config.set(configuration());
@@ -1017,44 +1070,26 @@ describe('AutoLLM dashboard', () => {
     );
     expect(dashboard.primaryAction().label).toBe('Resolve issue');
   });
-  it('summarizes amended trial counts and server selection against the saved campaign', async () => {
-    const store = TestBed.inject(AutoLlmStore),
-      original = configuration();
-    (store.campaign as WritableSignal<AutoLlmCampaign | null>).update((c) =>
-      c
-        ? {
-            ...c,
-            status: 'RUNNING',
-            config: original,
-            approvedTargets: ['server-1'],
-          }
-        : c,
-    );
-    const updated = { ...original, trials: original.trials + 4 };
-    store.config.set(updated);
+  it('shows amendment totals and host changes from the server instead of the saved trial total', async () => {
+    const store = TestBed.inject(AutoLlmStore);
+    (store.campaign as WritableSignal<AutoLlmCampaign>).update((c) => ({
+      ...c,
+      status: 'RUNNING',
+    }));
+    store.active.set('campaign');
     store.proposal.set({
-      digest: 'amended',
-      configuration: updated,
-      training: ['a'],
-      testing: ['a'],
-      screening: {},
-      targets: {
-        'server-1': { selected: true, ready: true },
-        'server-2': { selected: true, ready: true },
-      },
-      generation: { agent: 'CODEX' as const,
-        model: 'model',
-        reasoningEffort: null,
-        ready: true,
-        approvalLine: 'Model: model',
-      },
+      ...reviewFixture(),
+      amendment: true,
+      previousTrials: 2,
+      remainingTrials: 8,
+      changes: ['Total trials 2 → 10', 'Added worker b'],
     });
     const fixture = TestBed.createComponent(AutoLlmDashboard);
     await fixture.whenStable();
-    expect(fixture.componentInstance.proposalChanges()).toEqual([
-      { field: 'Total trials', before: String(original.trials), after: String(updated.trials) },
-      { field: 'Approved servers', before: 'server-1', after: 'server-1, server-2' },
-    ]);
-    expect(fixture.nativeElement.textContent).toContain('Changes to approve');
+    const text = fixture.nativeElement.querySelector('.proposal').textContent.replace(/\s+/g, ' ');
+    expect(text).toContain('Changes to approve');
+    expect(text).toContain('Total trials 2 → 10');
+    expect(text).toContain('Added worker b');
+    expect(text).toContain('Approve amendment and dispatch work');
   });
 });

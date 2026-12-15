@@ -16,22 +16,42 @@ spec.loader.exec_module(client)
 
 
 class OperatorClientTest(unittest.TestCase):
-    def test_host_agent_is_explicit_and_user_override_wins(self):
-        for override, expected in (({}, "CLAUDE_CODE"), ({"generation": {"agent": "CODEX"}}, "CODEX")):
-            with tempfile.TemporaryDirectory() as root:
+    def test_only_agent_switch_resets_inherited_generator_and_explicit_overrides_win(self):
+        codex = {"agent": "CODEX", "executable": "/custom/codex", "model": "codex-model", "reasoningEffort": "high"}
+        claude = {"agent": "CLAUDE_CODE", "executable": "/custom/claude", "model": "claude-model", "reasoningEffort": "low"}
+        for defaults, host, override, expected in (
+                (codex, "CLAUDE_CODE", {}, {"agent": "CLAUDE_CODE", "executable": "claude"}),
+                (claude, "CODEX", {}, {"agent": "CODEX", "executable": "codex"}),
+                (codex, "CLAUDE_CODE", {"agent": "CODEX"}, codex),
+                (claude, "CLAUDE_CODE", {"reasoningEffort": "high"}, dict(claude, reasoningEffort="high")),
+                (codex, "CODEX", claude, claude)):
+            with self.subTest(host=host, override=override), tempfile.TemporaryDirectory() as root:
                 overrides = Path(root) / "overrides.json"
-                overrides.write_text(json.dumps(override))
-                args = SimpleNamespace(agent="CLAUDE_CODE", overrides=str(overrides), workspace=root, output=str(Path(root) / "config.json"), spring=False)
-                defaults = {"workspace": root, "generation": {"agent": "CODEX", "executable": "codex", "model": "explicit-model"}}
-                def request(base, path, body=None):
-                    if path == "/defaults": return defaults
-                    self.assertEqual(body["generation"]["agent"], expected)
-                    self.assertEqual(body["generation"]["executable"], "codex" if expected == "CODEX" else "claude")
-                    self.assertEqual(body["generation"]["model"], "explicit-model")
-                    return {"configuration": body}
-                with patch.object(client, "request", side_effect=request):
+                overrides.write_text(json.dumps({"generation": override}))
+                args = SimpleNamespace(agent=host, overrides=str(overrides), workspace=root, output=str(Path(root) / "config.json"), spring=False)
+                config = {"workspace": root, "generation": dict(defaults, maxConcurrentSessions=3)}
+                with patch.object(client, "request", side_effect=[config, {"configuration": config}]) as request:
                     client.configuration(args, "http://localhost")
+                self.assertEqual(request.call_args.args[2]["generation"], dict(expected, maxConcurrentSessions=3))
 
+    def test_edit_uses_saved_proposal_configuration_without_loading_agent_defaults(self):
+        with tempfile.TemporaryDirectory() as self.root:
+            proposal = Path(self.root) / "proposal.json"
+            changes = Path(self.root) / "overrides.json"
+            output = Path(self.root) / "edited.json"
+            generation = {"agent": "CLAUDE_CODE", "executable": "/custom/claude", "model": "chosen"}
+            config = {"workspace": self.root, "generation": generation, "trials": 2, "comparison": {"repetitions": 30}}
+            proposal.write_text(json.dumps({"digest": "a" * 64, "configuration": config}))
+            changes.write_text(json.dumps({"trials": 10, "comparison": {"timeLimitMillis": 10000}}))
+            expected = dict(config, trials=10, comparison={"repetitions": 30, "timeLimitMillis": 10000})
+            _, _, request = self.cli(["config", "--base", str(proposal), "--overrides", str(changes), "--output", str(output)],
+                                     [{"configuration": expected}])
+            request.assert_called_once_with("http://localhost", "/effective-config", expected)
+            self.assertEqual(json.loads(output.read_text()), expected)
+            _, text, request = self.cli(["campaign", "edit", "--id", "old", "--config", str(output)],
+                                        [{"id": "new", "accepted": True, "status": "DRAFT"}])
+            request.assert_called_once_with("http://localhost", "/campaigns/old/draft", expected, method="PUT", timeout=30)
+            self.assertEqual(json.loads(text)["id"], "new")
 
     def test_dataset_publication_requires_the_reviewed_digest_and_does_not_launch(self):
         with tempfile.TemporaryDirectory() as self.root:
@@ -121,6 +141,70 @@ class OperatorClientTest(unittest.TestCase):
                 _, text, _ = self.cli(["--json", "campaign", "proposal", "--id", "saved"], [value])
             self.assertEqual(errors.getvalue(), "")
             self.assertEqual(json.loads(text), value)
+
+    def test_compact_review_prints_the_server_text_without_prompting_or_mutating(self):
+        digest = "f" * 64
+        review = {"id": "saved", "digest": digest, "ready": False, "blockers": ["Choose a model"],
+                  "text": "10 trials · 30 shared seeds\nChoose a model\n" + digest}
+        with tempfile.TemporaryDirectory() as self.root, patch.object(client.sys, "stdin", None), contextlib.redirect_stderr(io.StringIO()) as errors:
+            command = ["campaign", "proposal", "--id", "saved", "--review"]
+            code, text, request = self.cli(command, [review])
+            self.assertEqual(code, 0)
+            self.assertEqual(text, review["text"] + "\n")
+            request.assert_called_once_with("http://localhost", "/campaigns/saved/proposal?view=review", None, timeout=30)
+            _, text, _ = self.cli(["--json", *command], [review])
+            self.assertEqual(json.loads(text), review)
+            self.assertEqual(errors.getvalue(), "")
+            for options, expected in (([], review["text"]), (["--json"], json.dumps(review, ensure_ascii=False))):
+                path = Path(self.root) / "review"
+                _, receipt, _ = self.cli([*options, *command, "--output", str(path)], [review])
+                self.assertEqual(path.read_text().rstrip(), expected)
+                self.assertEqual(Path(json.loads(receipt)["output"]), path.resolve())
+
+    def test_review_selection_amendment_and_previous_identity_are_explicit(self):
+        self.root = "/work"
+        previous = "a" * 64
+        review = {"id": "new", "digest": "b" * 64, "ready": True, "text": "10 trials · 2 ready hosts"}
+        for action, extra, body in (("proposal", ["--target", "a", "--target", "b"], {"targets": ["a", "b"]}),
+                                    ("amend-trials", ["--trials", "10"], {"trials": 10})):
+            _, text, request = self.cli(["campaign", action, "--id", "new", "--review", "--previous-id", "old",
+                                         "--previous-digest", previous, *extra], [review])
+            self.assertEqual(text.strip(), review["text"])
+            request.assert_called_once_with("http://localhost", "/campaigns/new/" + action
+                                            + "?view=review&previousId=old&previousDigest=" + previous, body, timeout=30)
+        _, _, request = self.cli(["campaign", "proposal", "--id", "new", "--digest", review["digest"],
+                                  "--previous-id", "old", "--previous-digest", previous], [{"digest": review["digest"]}])
+        request.assert_called_once_with("http://localhost", "/campaigns/new/proposal?digest=" + review["digest"]
+                                        + "&previousId=old&previousDigest=" + previous, None, timeout=30, output=None)
+
+    def test_incomplete_or_wrong_campaign_review_is_never_presented(self):
+        self.root = "/work"
+        review = {"id": "saved", "digest": "a" * 64, "ready": True, "text": "10 trials"}
+        for invalid in (dict(review, id="other"), dict(review, digest="short"), dict(review, text=""), {}, None):
+            with self.assertRaisesRegex(RuntimeError, "mismatched approval review"):
+                self.cli(["campaign", "proposal", "--id", "saved", "--review"], [invalid])
+
+    def test_final_scope_preview_and_apply_are_distinct_and_never_approve(self):
+        self.root = "/work"
+        for flag, include in (("--include-trivial", True), ("--undo", False)):
+            command = ["campaign", "final-scope", "--id", "saved", flag]
+            preview = {"id": "saved", "digest": "e" * 64, "includeTrivial": include, "available": True}
+            _, text, request = self.cli(command, [preview])
+            self.assertEqual(json.loads(text), preview)
+            request.assert_called_once_with("http://localhost", "/campaigns/saved/final-scope?includeTrivial=" + str(include).lower(), timeout=30)
+            _, text, request = self.cli([*command, "--apply", preview["digest"]], [{"id": "replacement", "status": "DRAFT"}])
+            self.assertEqual(json.loads(text)["id"], "replacement")
+            request.assert_called_once_with("http://localhost", "/campaigns/saved/final-scope",
+                                            {"includeTrivial": include, "digest": preview["digest"]}, method="PUT", timeout=30)
+
+    def test_legacy_backend_cannot_silently_ignore_review_or_digest_options(self):
+        for action in (["proposal", "--review", "--target", "b"], ["proposal", "--digest", "a" * 64],
+                       ["amend-trials", "--trials", "10", "--review"], ["final-scope", "--undo"],
+                       ["start", "--proposal-sha256", "a" * 64]):
+            with self.subTest(action=action), patch.object(client, "capabilities", return_value={"features": []}), patch.object(client, "request") as send:
+                with self.assertRaisesRegex(RuntimeError, "APPROVAL_REVIEW"):
+                    client.main(["campaign", *action, "--id", "saved"])
+                send.assert_not_called()
 
     def test_artifact_rebuild_returns_verification_without_replaying(self):
         with tempfile.TemporaryDirectory() as self.root:
@@ -329,7 +413,7 @@ class OperatorClientTest(unittest.TestCase):
 
     def cli(self, argv, responses):
         output = io.StringIO()
-        with patch.object(client, "capabilities"), patch.object(client, "request", side_effect=responses) as request, contextlib.redirect_stdout(output):
+        with patch.object(client, "capabilities", return_value={"features": ["APPROVAL_REVIEW"]}), patch.object(client, "request", side_effect=responses) as request, contextlib.redirect_stdout(output):
             code = client.main(["--workspace", self.root, "--url", "http://localhost", *argv])
         return code, output.getvalue(), request
 
@@ -433,11 +517,24 @@ class OperatorClientTest(unittest.TestCase):
     def test_campaign_approval_sends_only_exact_supplied_digest(self):
         self.root = "/work"
         reviewed = "abc123" * 10 + "abcd"
-        _, _, request = self.cli(["campaign", "approve", "--id", "selection", "--proposal-sha256", reviewed], [{"status": "RUNNING"}])
+        receipt = {"id": "selection", "accepted": True, "digest": reviewed}
+        _, _, request = self.cli(["campaign", "approve", "--id", "selection", "--proposal-sha256", reviewed], [receipt])
         request.assert_called_once_with("http://localhost", "/campaigns/selection/approve", {"digest": reviewed}, timeout=30)
+        _, _, request = self.cli(["campaign", "start", "--id", "selection", "--proposal-sha256", reviewed, "--target", "a"],
+                                 [{"id": "selection", "accepted": True, "operation": "start", "status": "RUNNING"}])
+        request.assert_called_once_with("http://localhost", "/campaigns/selection/start", {"digest": reviewed, "targets": ["a"]}, timeout=30)
+        for invalid in (dict(receipt, id="other"), dict(receipt, accepted=False), dict(receipt, digest="f" * 64)):
+            with self.assertRaisesRegex(RuntimeError, "Unverified approve receipt"):
+                self.cli(["campaign", "approve", "--id", "selection", "--proposal-sha256", reviewed], [invalid])
 
     def test_parser_rejects_missing_ids_hashes_and_unbounded_watch_before_api_calls(self):
         for argv in (["campaign", "start"], ["screening", "approve", "--id", "selection"],
+                     ["campaign", "approve", "--id", "saved", "--proposal-sha256", "a" * 12],
+                     ["campaign", "proposal", "--id", "saved", "--review", "--previous-id", "old"],
+                     ["campaign", "proposal", "--id", "saved", "--target", "a", "--digest", "a" * 64],
+                     ["campaign", "proposal", "--id", "saved", "--target", "  "],
+                     ["campaign", "final-scope", "--id", "saved", "--undo", "--include-trivial"],
+                     ["config", "--base", "config.json", "--agent", "CODEX", "--output", "out.json"],
                      ["screening", "approve", "--id", "selection", "--proposal-sha256", "latest"],
                      ["watch", "--timeout", "nan"], ["watch", "--interval", "0"],
                      ["watch", "--campaign", "one", "--screening", "two"],
@@ -608,6 +705,34 @@ class OperatorClientTest(unittest.TestCase):
 
 
 class CampaignV8OutputTest(unittest.TestCase):
+    def test_truncated_selection_response_preserves_previous_file_and_warns_against_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "details.json"
+            path.write_text("previous")
+            response = io.BytesIO(b'{"testing":')
+            response.length = 5_000_000
+            with patch.object(client, "capabilities"), patch.object(client, "urlopen", return_value=response) as send:
+                with self.assertRaisesRegex(RuntimeError, "may have accepted"):
+                    client.main(["campaign", "proposal", "--id", "saved", "--target", "a", "--output", str(path)])
+            send.assert_called_once()
+            self.assertEqual(path.read_text(), "previous")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_full_proposals_stream_large_selected_subset_and_amendment_responses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "details.json"
+            for action, extra, body in (("proposal", [], None), ("proposal", ["--target", "a"], {"targets": ["a"]}),
+                                        ("amend-trials", ["--trials", "10"], {"trials": 10})):
+                with self.subTest(action=action, extra=extra):
+                    payload = b'{"testing":["' + b'x' * 4_316_556 + b'"]}'
+                    with patch.object(client, "capabilities"), patch.object(client, "urlopen", return_value=io.BytesIO(payload)) as send, contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(0, client.main(["campaign", action, "--id", "saved", *extra, "--output", str(path)]))
+                    send.assert_called_once()
+                    request = send.call_args.args[0]
+                    self.assertEqual(request.get_method(), "POST" if body else "GET")
+                    self.assertEqual(json.loads(request.data) if request.data else None, body)
+                    self.assertEqual(path.read_bytes(), payload)
+
     def test_large_response_streams_and_interrupted_write_preserves_destination(self):
         import io
         class Response(io.BytesIO):
