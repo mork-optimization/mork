@@ -315,12 +315,15 @@ public final class BitSet extends AbstractSet<Integer> {
         if (outside >= 0) {
             throw invalidMember(outside);
         }
-        int before = size;
+        int added = 0;
         int common = Math.min(words.length, other.words.length);
         for (int i = 0; i < common; i++) {
-            replaceWord(i, words[i] | other.words[i]);
+            long mask = other.words[i];
+            added += Long.bitCount(mask & ~words[i]);
+            words[i] |= mask;
         }
-        return size != before;
+        size += added;
+        return added != 0;
     }
 
     @Override
@@ -335,12 +338,15 @@ public final class BitSet extends AbstractSet<Integer> {
             clear();
             return true;
         }
-        int before = size;
+        int removed = 0;
         int common = Math.min(words.length, other.words.length);
         for (int i = 0; i < common; i++) {
-            replaceWord(i, words[i] & ~other.words[i]);
+            long mask = other.words[i];
+            removed += Long.bitCount(words[i] & mask);
+            words[i] &= ~mask;
         }
-        return size != before;
+        size -= removed;
+        return removed != 0;
     }
 
     @Override
@@ -357,12 +363,8 @@ public final class BitSet extends AbstractSet<Integer> {
         }
         int before = size;
         int common = Math.min(words.length, other.words.length);
-        for (int i = 0; i < common; i++) {
-            replaceWord(i, words[i] & other.words[i]);
-        }
-        for (int i = common; i < words.length; i++) {
-            replaceWord(i, 0);
-        }
+        writeIntersection(this, other, common);
+        Arrays.fill(words, common, words.length, 0L);
         return size != before;
     }
 
@@ -408,6 +410,69 @@ public final class BitSet extends AbstractSet<Integer> {
         return false;
     }
 
+    /**
+     * Counts common members without creating an intersection or changing either set.
+     * @throws IllegalArgumentException if the capacities differ
+     */
+    public int intersectionSize(BitSet other) {
+        requireSameCapacity(other);
+        if (other == this) {
+            return size;
+        }
+        if (isEmpty() || other.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (int i = 0; i < words.length; i++) {
+            count += Long.bitCount(words[i] & other.words[i]);
+        }
+        return count;
+    }
+
+    /**
+     * Visits common members in ascending order without creating an intermediate set.
+     * The action must not modify either input during traversal.
+     * @throws IllegalArgumentException if the capacities differ
+     * @throws NullPointerException if the action is null
+     */
+    public void forEachCommon(BitSet other, IntConsumer action) {
+        requireSameCapacity(other);
+        Objects.requireNonNull(action);
+        if (isEmpty() || other.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < words.length; i++) {
+            for (long bits = words[i] & other.words[i]; bits != 0; bits &= bits - 1) {
+                action.accept(i * Long.SIZE + Long.numberOfTrailingZeros(bits));
+            }
+        }
+    }
+
+    /**
+     * Replaces this set with the intersection of {@code a} and {@code b}.
+     * This set may also be either input. All three capacities must match.
+     * @throws IllegalArgumentException if the capacities differ
+     */
+    public void intersectionInto(BitSet a, BitSet b) {
+        requireSameCapacity(a);
+        requireSameCapacity(b);
+        if (a.isEmpty() || b.isEmpty()) {
+            clear();
+            return;
+        }
+        writeIntersection(a, b, words.length);
+    }
+
+    private void writeIntersection(BitSet a, BitSet b, int common) {
+        int count = 0;
+        for (int i = 0; i < common; i++) {
+            long word = a.words[i] & b.words[i];
+            words[i] = word;
+            count += Long.bitCount(word);
+        }
+        size = count;
+    }
+
     /** Keeps only members also present in the other set of equal capacity. */
     public void and(BitSet other) {
         requireSameCapacity(other);
@@ -429,15 +494,22 @@ public final class BitSet extends AbstractSet<Integer> {
     /** Toggles the members of the other set of equal capacity. */
     public void xor(BitSet other) {
         requireSameCapacity(other);
+        int count = 0;
         for (int i = 0; i < words.length; i++) {
-            replaceWord(i, words[i] ^ other.words[i]);
+            words[i] ^= other.words[i];
+            count += Long.bitCount(words[i]);
         }
+        size = count;
     }
 
     /** Returns a new intersection, leaving both inputs unchanged. */
     public static BitSet intersection(BitSet a, BitSet b) {
-        var result = a.clone();
-        result.and(b);
+        if (a == b) {
+            return a.clone();
+        }
+        a.requireSameCapacity(b);
+        var result = new BitSet(a.capacity);
+        result.writeIntersection(a, b, result.words.length);
         return result;
     }
 

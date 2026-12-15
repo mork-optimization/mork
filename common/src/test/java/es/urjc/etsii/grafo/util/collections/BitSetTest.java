@@ -524,6 +524,65 @@ public class BitSetTest {
     }
 
     @Test
+    void intersectionSizeCountsAcrossWordBoundariesWithoutChangingInputs() {
+        var a = of(129, 0, 1, 63, 64, 127, 128);
+        var b = of(129, 1, 63, 64, 65, 128);
+        assertEquals(4, a.intersectionSize(b));
+        assertEquals(4, b.intersectionSize(a));
+        assertEquals(0, a.intersectionSize(of(129, 2, 65)));
+        assertEquals(Set.of(0, 1, 63, 64, 127, 128), a);
+        assertEquals(Set.of(1, 63, 64, 65, 128), b);
+    }
+
+    @Test
+    void forEachCommonVisitsOnlySharedMembersInAscendingOrder() {
+        var a = of(257, 0, 1, 63, 64, 127, 256);
+        var b = of(257, 1, 63, 64, 65, 256);
+        var visited = new ArrayList<Integer>();
+        a.forEachCommon(b, visited::add);
+        assertEquals(List.of(1, 63, 64, 256), visited);
+        a.forEachCommon(of(257, 2, 65), i -> fail("Unexpected member " + i));
+        assertEquals(Set.of(0, 1, 63, 64, 127, 256), a);
+        assertEquals(Set.of(1, 63, 64, 65, 256), b);
+    }
+
+    @Test
+    void intersectionIntoOverwritesTheDestinationAndAllowsEitherInputAsDestination() {
+        var a = of(129, 0, 1, 63, 64, 128);
+        var b = of(129, 1, 63, 65, 128);
+        var expected = Set.of(1, 63, 128);
+        var result = of(129, 2, 3, 64, 127);
+        result.intersectionInto(a, b);
+        assertEquals(expected, result);
+        assertEquals(Set.of(0, 1, 63, 64, 128), a);
+        assertEquals(Set.of(1, 63, 65, 128), b);
+        result.intersectionInto(a, of(129, 2));
+        assertTrue(result.isEmpty());
+
+        var left = a.clone();
+        left.intersectionInto(left, b);
+        assertEquals(expected, left);
+        b.intersectionInto(a, b);
+        assertEquals(expected, b);
+        b.intersectionInto(b, b);
+        assertEquals(expected, b);
+    }
+
+    @Test
+    void intersectionOperationsValidateInputsBeforeWritingOrVisiting() {
+        var a = of(65, 64);
+        var b = of(66, 64);
+        var result = of(65, 1, 2);
+        assertThrows(IllegalArgumentException.class, () -> result.intersectionInto(a, b));
+        assertThrows(IllegalArgumentException.class, () -> result.intersectionInto(b, a));
+        assertThrows(IllegalArgumentException.class, () -> result.intersectionInto(b, b));
+        assertEquals(Set.of(1, 2), result);
+        assertThrows(IllegalArgumentException.class, () -> a.forEachCommon(b, i -> fail()));
+        var empty = new BitSet(0);
+        assertThrows(NullPointerException.class, () -> empty.forEachCommon(empty, null));
+    }
+
+    @Test
     void testContainsAll(){
         int size = 1024;
         BitSet set = new BitSet(size);
@@ -755,6 +814,20 @@ public class BitSetTest {
         assertEquals(empty, difference(full, full));
         assertEquals(empty, symmetricDifference(full, full));
         assertEquals(full, intersection(full, full));
+        assertEquals(capacity, full.intersectionSize(full));
+        assertEquals(capacity, full.intersectionSize(full.clone()));
+        assertEquals(0, empty.intersectionSize(full));
+        assertEquals(0, full.intersectionSize(empty));
+        var visited = new ArrayList<Integer>();
+        empty.forEachCommon(full, visited::add);
+        full.forEachCommon(empty, visited::add);
+        assertTrue(visited.isEmpty());
+        full.forEachCommon(full, visited::add);
+        assertEquals(new ArrayList<>(full), visited);
+        copy.intersectionInto(full, full);
+        assertEquals(full, copy);
+        copy.intersectionInto(copy, empty);
+        assertTrue(copy.isEmpty());
         assertEquals(full, union(full, empty));
         assertEquals(capacity, full.size());
         assertTrue(empty.isEmpty());
@@ -795,6 +868,20 @@ public class BitSetTest {
     }
 
     @Test
+    void bulkCardinalityHandlesUnmatchedWordsAndRepeatedUpdates() {
+        var set = of(193, 1, 63, 66, 150, 192);
+        var mask = of(65, 1, 2, 64);
+        assertTrue(set.addAll(mask));
+        assertFalse(set.addAll(mask));
+        assertEquals(Set.of(1, 2, 63, 64, 66, 150, 192), set);
+        assertTrue(set.removeAll(mask));
+        assertFalse(set.removeAll(mask));
+        assertEquals(Set.of(63, 66, 150, 192), set);
+        assertTrue(set.retainAll(of(65, 63)));
+        assertEquals(Set.of(63), set);
+    }
+
+    @Test
     void collectionOperationsWorkAcrossCapacitiesAndWrappers() {
         var mask = of(3, 1);
         for (var other : List.of(mask, Collections.unmodifiableSet(mask), Set.of(1))) {
@@ -821,6 +908,8 @@ public class BitSetTest {
         assertTrue(small.addAll(of(129, 1)));
         assertEquals(Set.of(1), small);
         assertThrows(IllegalArgumentException.class, () -> small.intersects(mask));
+        assertThrows(IllegalArgumentException.class, () -> small.intersectionSize(mask));
+        assertThrows(IllegalArgumentException.class, () -> new BitSet(0).intersectionSize(new BitSet(1)));
         var error = assertThrows(IllegalArgumentException.class, () -> small.or(mask));
         assertTrue(error.getMessage().contains("2"));
         assertTrue(error.getMessage().contains("3"));
@@ -883,6 +972,7 @@ public class BitSetTest {
                         }
                         case 1 -> {
                             bits.and(mask);
+                            assertEquals(bits.cardinality(), set.intersectionSize(other));
                             assertEquals(bits.cardinality() != before, set.retainAll(other));
                         }
                         case 2 -> {

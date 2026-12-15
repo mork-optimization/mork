@@ -13,9 +13,19 @@ the input elements are sampled without replacement, so the configured fill ratio
 matches the actual set cardinality.
 
 `SetIterationBenchmark` also measures unboxed traversal with `intIterator()`.
-`BitSetBenchmark` measures `size()`, `isEmpty()`, `addAll`, `removeAll` and
-`retainAll`. Each bulk operation starts from a copy of the even indexes in the
-universe. Timings include copying the target and consuming the change flag.
+`BitSetBenchmark` uses two independently sampled sets with the same fill
+ratio for three intersection comparisons.
+
+- `intersectionSize` and `intersectionSizeViaCopy` count common members.
+- `forEachCommon` and `forEachCommonViaCopy` sum the common IDs. The latter
+  creates an intersection and walks it with the primitive iterator.
+- `intersectionInto` reuses a destination allocated during setup.
+  `intersection` allocates a fresh result for each query.
+
+The class also measures `size()` and `isEmpty()`. Each `addAll`, `removeAll`,
+`retainAll` and `xor` invocation starts from a copy of the even indexes in
+the universe. Timings include copying the target and consuming the change
+flag when the method returns one.
 
 ### Moocore Pareto algorithms
 
