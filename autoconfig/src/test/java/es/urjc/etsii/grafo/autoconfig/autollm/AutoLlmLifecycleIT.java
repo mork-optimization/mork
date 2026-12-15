@@ -304,6 +304,9 @@ class AutoLlmLifecycleIT {
             try (var inputStream = getClass().getResourceAsStream("/autollm/source-instructions.txt")) {
                 sourceInstructions = new String(Objects.requireNonNull(inputStream).readAllBytes(), UTF_8);
             }
+            assertTrue(sourceInstructions.contains("Keep the best feasible solution separate"));
+            assertTrue(sourceInstructions.contains("TimeControl.isTimeUp()"));
+            assertTrue(sourceInstructions.contains("finish only the required construction or repair, even if it runs past the deadline"));
             for (var trial : campaign.trials) {
                 assertEquals(archiveFailure ? 0 : 1, trial.repairTurns);
                 assertEquals(archiveFailure && trial.number == 1 ? "UNAVAILABLE" : "COMPLETE", trial.generationUsage.status());
@@ -319,7 +322,9 @@ class AutoLlmLifecycleIT {
                     assertEquals(1, repair.generationEvidence.conversations().size());
                     assertEquals(20L, repair.generationEvidence.usage().tokens().totalTokens());
                     assertEquals(7L, AutoLlmEvidenceFiles.readString(store.directory(campaign.id).resolve(repair.directory).resolve(repair.generationEvidence.conversations().getFirst().path())).lines().count());
-                    assertTrue(AutoLlmEvidenceFiles.readString(store.directory(campaign.id).resolve(repair.directory).resolve("prompt.txt")).contains("Command failed"));
+                    String prompt = AutoLlmEvidenceFiles.readString(store.directory(campaign.id).resolve(repair.directory).resolve("prompt.txt"));
+                    assertTrue(prompt.contains("Command failed"));
+                    assertTrue(prompt.endsWith(sourceInstructions));
                 }
             }
             Path root = store.directory(campaign.id);

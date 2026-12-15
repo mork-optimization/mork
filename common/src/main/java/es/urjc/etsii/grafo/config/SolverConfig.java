@@ -108,6 +108,9 @@ public class SolverConfig {
      */
     private boolean autorestart = true;
 
+    /** Validate potential incumbents in automatic wrappers for tuning, AutoLLM and screening. */
+    private boolean validateRestarts = true;
+
     /**
      * Metrics tracking
      */
@@ -315,6 +318,14 @@ public class SolverConfig {
 
     public void setAutorestart(boolean autorestart) {
         this.autorestart = autorestart;
+    }
+
+    public boolean isValidateRestarts() {
+        return validateRestarts;
+    }
+
+    public void setValidateRestarts(boolean validateRestarts) {
+        this.validateRestarts = validateRestarts;
     }
 
     public int getMaxDerivationRepetition() {

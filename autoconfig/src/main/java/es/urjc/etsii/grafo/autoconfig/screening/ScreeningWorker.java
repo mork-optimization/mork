@@ -15,18 +15,23 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 import static es.urjc.etsii.grafo.autoconfig.screening.ScreeningData.*;
 
-/** One warmed JVM for both screening phases. All construction and validation are outside timing. */
+/** One warmed JVM for both screening phases. Wrapper construction and final validation are outside timing. */
 final class ScreeningWorker<S extends Solution<S,I>, I extends Instance> {
     private final InstanceManager<I> instances;
     private final AlgorithmBuilderService algorithms;
     private final SolutionBuilder<S,I> solutions;
     private final SolutionValidator<S,I> validator;
+    private final boolean validateRestarts;
     private boolean warmedUp;
     private int initialCompleted, initialTotal, confirmationsCompleted, confirmationsTotal;
     private String phase;
     ScreeningWorker(InstanceManager<I> instances, AlgorithmBuilderService algorithms, SolutionBuilder<S,I> solutions,
-            SolutionValidator<S,I> validator) {
-        this.instances = instances; this.algorithms = algorithms; this.solutions = solutions; this.validator = validator;
+            SolutionValidator<S,I> validator, boolean validateRestarts) {
+        this.instances = instances;
+        this.algorithms = algorithms;
+        this.solutions = solutions;
+        this.validator = validator;
+        this.validateRestarts = validateRestarts;
     }
     void run(Path jobFile) throws IOException {
         if (ScreeningWorker.class.desiredAssertionStatus() || Solution.class.desiredAssertionStatus()) {
@@ -136,7 +141,7 @@ final class ScreeningWorker<S extends Solution<S,I>, I extends Instance> {
             ExecutionJournalUtil.phase(id, "BUILDING", 300_000, Map.of("instance", input.path(), "seed", seed));
             Context.Configurator.resetRandom(es.urjc.etsii.grafo.util.random.RandomType.valueOf(manifest.randomType()), seed);
             Algorithm<S,I> algorithm = (Algorithm<S,I>) algorithms.buildAlgorithmFromJson(sota);
-            algorithm = AutoLlmComparisonUtil.restart("screening-SOTA", algorithm);
+            algorithm = AutoLlmComparisonUtil.restart("screening-SOTA", algorithm, validateRestarts);
             algorithm.setBuilder(solutions);
             TimeControl.setMaxExecutionTime(millis, TimeUnit.MILLISECONDS);
             ExecutionJournalUtil.phase(id, "RUNNING", millis, Map.of());

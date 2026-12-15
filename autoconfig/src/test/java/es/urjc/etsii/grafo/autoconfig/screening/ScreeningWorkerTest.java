@@ -1,23 +1,34 @@
 package es.urjc.etsii.grafo.autoconfig.screening;
 
+import es.urjc.etsii.grafo.algorithms.Algorithm;
 import es.urjc.etsii.grafo.algorithms.FMode;
 import es.urjc.etsii.grafo.autoconfig.autollm.AutoLlmFileUtil;
 import es.urjc.etsii.grafo.autoconfig.builder.AlgorithmBuilderService;
 import es.urjc.etsii.grafo.create.builder.SolutionBuilder;
 import es.urjc.etsii.grafo.io.InstanceManager;
+import es.urjc.etsii.grafo.metrics.Metrics;
 import es.urjc.etsii.grafo.metrics.TimeValue;
+import es.urjc.etsii.grafo.solution.Objective;
 import es.urjc.etsii.grafo.solution.SolutionValidator;
+import es.urjc.etsii.grafo.solution.ValidationResult;
 import es.urjc.etsii.grafo.testutil.TestInstance;
 import es.urjc.etsii.grafo.testutil.TestSolution;
+import es.urjc.etsii.grafo.util.Context;
+import es.urjc.etsii.grafo.util.TimeControl;
+import es.urjc.etsii.grafo.util.random.RandomType;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 import static es.urjc.etsii.grafo.autoconfig.screening.ScreeningData.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -45,14 +56,14 @@ class ScreeningWorkerTest {
         }
         var config = new InstanceScreeningConfig(sota.toString(), output.toString(), null, null, null,
                 2, null, null, null, null, null, 100L);
-        var manifest = new Manifest(2, "fingerprint", config, 1234, "Xoroshiro128PlusPlus", .15,
+        var manifest = new Manifest(2, "fingerprint", config, 1234, RandomType.DEFAULT.name(), .15,
                 "Cost", FMode.MINIMIZE, Map.of(), inputs, AutoLlmFileUtil.hash(sota), "jar", List.of(), "QUALIFIED_SERVER_POOL");
         job = new Job(manifest, output.toString());
         instances = mock(InstanceManager.class);
         when(instances.getInstance(anyString())).thenAnswer(call -> new TestInstance(call.getArgument(0)));
         worker = spy(new ScreeningWorker<>(instances, mock(AlgorithmBuilderService.class),
                 (SolutionBuilder<TestSolution, TestInstance>) mock(SolutionBuilder.class),
-                (SolutionValidator<TestSolution, TestInstance>) mock(SolutionValidator.class)));
+                (SolutionValidator<TestSolution, TestInstance>) mock(SolutionValidator.class), true));
         doAnswer(call -> {
             Input input = call.getArgument(1);
             long seed = call.getArgument(4), millis = call.getArgument(5);
@@ -61,6 +72,46 @@ class ScreeningWorkerTest {
             return new Run(run.fingerprint(), run.instance(), seed, true, run.objective(),
                     millis * 1_000_000, run.curve(), null);
         }).when(worker).measure(any(Manifest.class), any(Input.class), any(TestInstance.class), eq("{}"), anyLong(), anyLong());
+    }
+
+    @AfterEach
+    void cleanUp() {
+        Metrics.disableMetrics();
+        Context.reset();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    void screeningHonorsRestartPolicyAndStillValidatesTheWinner(boolean validateRestarts) {
+        var instance = new TestInstance("test");
+        var valid = new TestSolution(instance, 4);
+        var invalid = new TestSolution(instance, 1);
+        var validator = (SolutionValidator<TestSolution, TestInstance>) mock(SolutionValidator.class);
+        when(validator.validate(valid)).thenReturn(ValidationResult.ok());
+        when(validator.validate(invalid)).thenReturn(ValidationResult.fail("Invalid route"));
+        Context.Configurator.setObjectives(Objective.<TestSolution, TestInstance>ofMinimizing("Cost", TestSolution::getScore));
+        Context.Configurator.setValidator(validator);
+        Metrics.enableMetrics();
+
+        var algorithm = (Algorithm<TestSolution, TestInstance>) mock(Algorithm.class);
+        when(algorithm.algorithm(instance)).thenReturn(valid).thenAnswer(call -> {
+            TimeControl.setMaxExecutionTime(-1, TimeUnit.NANOSECONDS);
+            return invalid;
+        });
+        var builder = mock(AlgorithmBuilderService.class);
+        doReturn(algorithm).when(builder).buildAlgorithmFromJson("{}");
+        var screening = new ScreeningWorker<>(instances, builder, mock(SolutionBuilder.class), validator, validateRestarts);
+        var manifest = job.manifest();
+        var run = screening.measure(manifest, manifest.inputs().getFirst(), instance, "{}", manifest.seed(), 10_000);
+
+        if (validateRestarts) {
+            assertTrue(run.success(), run.failure());
+            assertEquals(4, run.objective());
+        } else {
+            assertFalse(run.success());
+            assertTrue(run.failure().contains("Invalid route"), run.failure());
+        }
     }
 
     private Run result(Input input, long seed) {

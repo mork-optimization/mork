@@ -334,8 +334,12 @@ If using the default JSON serializer, once the execution has finished, the JSON 
   }
 ```
 
-All algorithms implemented in Mork register the changes to the objective function. If you create new algorithm components, and want to add new datapoints to the BestObjective metric, or in general, to any metric, an statement similar to the following can be included where appropiate, for example each time the best solution is updated:
+To record a solution in the objective curves used for AUC scoring, call this method when you find a new best solution.
+
 ```java
-Metrics.add(BestObjective.class, solution.getScore());
+Metrics.addCurrentObjectives(solution);
 ```
-where `solution` is the best solution managed by the algorithm.
+
+Mork checks the project validator only when a solution could start or improve a declared objective curve. A single check covers all objectives in that call. Rejected solutions leave the curves unchanged. A tuning window with no valid point at or before its start still fails AUC scoring.
+
+Use `Metrics.add(...)` for custom numeric metrics. Raw values carry no solution to validate.

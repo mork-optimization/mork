@@ -60,8 +60,9 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
                 return;
             }
             if (arguments.containsOption("instance-screening-worker")) {
-                new ScreeningWorker<>(instances, algorithms, solutions, validator.orElseThrow(() ->
-                        new IllegalStateException("Screening requires a SolutionValidator"))).run(Path.of(settings.jobFile()));
+                var solutionValidator = validator.orElseThrow(() -> new IllegalStateException("Screening requires a SolutionValidator"));
+                var worker = new ScreeningWorker<>(instances, algorithms, solutions, solutionValidator, solver.isValidateRestarts());
+                worker.run(Path.of(settings.jobFile()));
                 return;
             }
             Path output = Path.of(settings.output()).toAbsolutePath().normalize();

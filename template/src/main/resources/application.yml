@@ -80,6 +80,8 @@ solver:
   log-scale-area: true
   #### End autoconfig properties
 
+  # Validate automatic restarts in tuning, AutoLLM and screening. Manual wrappers have their own setting.
+  validate-restarts: true
 
   # Enable or disable metrics tracking. Force enabled if using autoconfig.
   metrics: false

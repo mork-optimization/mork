@@ -1,7 +1,6 @@
 package es.urjc.etsii.grafo.metrics;
 
 import es.urjc.etsii.grafo.io.Instance;
-import es.urjc.etsii.grafo.solution.Objective;
 import es.urjc.etsii.grafo.solution.Solution;
 import es.urjc.etsii.grafo.util.Context;
 import org.slf4j.Logger;
@@ -189,20 +188,29 @@ public final class Metrics {
         return newStorage;
     }
 
+    /** Validate a solution once, when it would improve at least one declared objective. */
     public static <S extends Solution<S,I>, I extends Instance> void addCurrentObjectives(S solution){
         if(!areMetricsEnabled() || Context.isObjectiveTrackingSuspended()){
             return;
         }
-        var storage = getCurrentThreadMetrics();
-        for(var obj: Context.getObjectives().values()){
-            var objective = (Objective<?, S, I>) obj;
+        boolean validated = false;
+        for (var objective : Context.<S,I>getObjectives().values()) {
             String name = objective.getName();
-            ensureMetricInitialized(name, storage);
-            AbstractMetric metric = storage.metrics.get(name);
+            AbstractMetric metric = get(name);
             if (metric == null) {
                 throw new IllegalStateException("No metric registered for objective " + name);
             }
-            metric.add(objective.evalSol(solution));
+            double value = objective.evalSol(solution);
+            if (!validated && metric instanceof DeclaredObjective curve) {
+                if (!curve.improves(value)) {
+                    continue;
+                }
+                if (!Context.passesSolutionValidator(solution)) {
+                    return;
+                }
+                validated = true;
+            }
+            metric.add(value);
         }
     }
 

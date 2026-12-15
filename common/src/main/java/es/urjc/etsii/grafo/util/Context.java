@@ -96,6 +96,15 @@ public class Context {
         return get().objectiveTrackingSuspensionDepth > 0;
     }
 
+    /** Check a search candidate without throwing on an ordinary rejection or checking final result metadata. */
+    public static <S extends Solution<S,I>, I extends Instance> boolean passesSolutionValidator(S solution) {
+        ContextData<S,I> ctx = get();
+        if (!ctx.validationEnabled || ctx.validator == null) {
+            return true;
+        }
+        return ctx.validator.validate(solution).isValid();
+    }
+
     public static <S extends Solution<S,I>, I extends Instance> boolean validate(S solution){
         ContextData<S,I> ctx = get();
         if(!ctx.validationEnabled){
@@ -286,6 +295,10 @@ public class Context {
             ctx.validator = validator;
         }
 
+        public static <S extends Solution<S,I>, I extends Instance> SolutionValidator<S,I> getValidator(){
+            return Context.<S,I>get().validator;
+        }
+
         /**
          * Initialize or reset random only for the current thread
          * @param config solver config
@@ -349,7 +362,8 @@ public class Context {
         }
 
         /**
-         * Disables validations for the current thread. By default all validations are run.
+         * Disables Context validation checks for the current thread. Multi-start wrappers
+         * use their own restart policy and can still call the installed validator.
          */
         public static void disableValidation(){
             get().validationEnabled = false;

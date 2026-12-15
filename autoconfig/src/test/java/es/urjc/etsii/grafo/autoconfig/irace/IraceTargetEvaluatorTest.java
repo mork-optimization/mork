@@ -35,10 +35,13 @@ import java.util.concurrent.locks.LockSupport;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class IraceTargetEvaluatorTest {
@@ -210,6 +213,35 @@ class IraceTargetEvaluatorTest {
         assertNull(runState.candidate("valid"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @SuppressWarnings("unchecked")
+    void automaticRestartsAlwaysValidateTheFinalResult(boolean validateRestarts) {
+        prepareWorker(true);
+        assertTrue(solverConfig.isValidateRestarts());
+        solverConfig.setValidateRestarts(validateRestarts);
+        var previousValidator = Context.Configurator.getValidator();
+        var algorithm = (Algorithm<TestSolution, TestInstance>) mock(Algorithm.class);
+        when(algorithmBuilder.buildFromConfig(any())).thenReturn(algorithm);
+        var invalid = new TestSolution(instance, 1);
+        when(validator.validate(invalid)).thenReturn(ValidationResult.fail("Time window violation"));
+        when(algorithm.algorithm(instance)).thenReturn(new TestSolution(instance, 4)).thenAnswer(call -> {
+            TimeControl.setMaxExecutionTime(-1, TimeUnit.NANOSECONDS);
+            return invalid;
+        });
+
+        var response = evaluator.preflightBatch(List.of(configuration("restart")), 10_000L).getFirst();
+
+        if (validateRestarts) {
+            assertEquals(4, response.getCost());
+        } else {
+            assertEquals("Inf 0", response.toIraceResultString());
+        }
+        verify(validator, times(validateRestarts ? 3 : 1)).validate(any());
+        assertSame(previousValidator, Context.Configurator.getValidator());
+        assertFalse(TimeControl.isEnabled());
+    }
+
     @Test
     void automaticModeRejectsInvalidSolutionBeforeScoringAndClearsDeadline() {
         prepareWorker(true);
@@ -284,6 +316,31 @@ class IraceTargetEvaluatorTest {
         ));
 
         assertEquals(List.of(1.0, 2.0), responses.stream().map(response -> response.getCost()).toList());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void invalidIntermediateScoreCannotImproveTuningAreaEvenWithRestartChecksOff() {
+        prepareWorker(true);
+        solverConfig.setValidateRestarts(false);
+        solverConfig.setIgnoreInitialMillis(10_000);
+        solverConfig.setIntervalDurationMillis(1);
+        solverConfig.setLogScaleArea(false);
+        Metrics.register("Test", time -> new DeclaredObjective("Test", FMode.MINIMIZE, time));
+        var algorithm = (Algorithm<TestSolution, TestInstance>) mock(Algorithm.class);
+        when(algorithmBuilder.buildFromConfig(any())).thenReturn(algorithm);
+        var valid = new TestSolution(instance, 4);
+        var invalid = new TestSolution(instance, 1);
+        when(validator.validate(invalid)).thenReturn(ValidationResult.fail("Time window violation"));
+        when(algorithm.algorithm(instance)).thenAnswer(call -> {
+            Metrics.addCurrentObjectives(valid);
+            Metrics.addCurrentObjectives(invalid);
+            TimeControl.setMaxExecutionTime(-1, TimeUnit.NANOSECONDS);
+            return valid;
+        });
+
+        var response = evaluator.evaluateBatch(List.of(configuration("curve"))).getFirst();
+        assertEquals(4, response.getCost());
     }
 
     @Test

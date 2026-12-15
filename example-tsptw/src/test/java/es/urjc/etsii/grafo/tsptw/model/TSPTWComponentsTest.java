@@ -1,5 +1,8 @@
 package es.urjc.etsii.grafo.tsptw.model;
 
+import es.urjc.etsii.grafo.algorithms.Algorithm;
+import es.urjc.etsii.grafo.autoconfig.autollm.AutoLlmComparisonUtil;
+import es.urjc.etsii.grafo.metrics.MetricUtil;
 import es.urjc.etsii.grafo.metrics.Metrics;
 import es.urjc.etsii.grafo.tsptw.constructives.TSPTWFeasibleConstructive;
 import es.urjc.etsii.grafo.tsptw.constructives.TSPTWRandomConstructive;
@@ -34,6 +37,42 @@ import static org.mockito.Mockito.when;
 class TSPTWComponentsTest {
     @BeforeEach void setUp() { initialize(); }
     @AfterEach void tearDown() { cleanup(); }
+
+    @Test
+    void comparisonProtectsFeasibleTourWhenLastRestartReusesItAndMissesAWindow() throws Exception {
+        enableMetrics();
+        var instance = instance("fraction");
+        var working = tour(instance, 3, 1, 2);
+        var cheaper = tour(instance, 3, 2, 1);
+        assertEquals(0, working.constraint_violations());
+        assertTrue(cheaper.cost() < working.cost());
+        assertTrue(cheaper.constraint_violations() > 0);
+        long firstImprovement = working.getLastModifiedTime();
+        var algorithm = new Algorithm<TSPTWSolution, TSPTWInstance>("reuse") {
+            int calls;
+
+            @Override
+            public TSPTWSolution algorithm(TSPTWInstance input) {
+                if (++calls == 2) {
+                    working.copy_from(cheaper);
+                    expireTimeLimit();
+                }
+                Metrics.addCurrentObjectives(working);
+                return working;
+            }
+        };
+
+        var best = AutoLlmComparisonUtil.restart("IraceProposal", algorithm, true).algorithm(instance);
+
+        assertEquals(2, algorithm.calls);
+        assertArrayEquals(new int[]{0, 3, 1, 2, 0}, best.permutation);
+        assertEquals(firstImprovement, best.getLastModifiedTime());
+        assertTrue(new TSPTWSolutionValidator().validate(best).isValid());
+        var curve = Metrics.get("Cost");
+        long start = curve.getValues().last().instant();
+        assertEquals(best.cost(), MetricUtil.areaUnderCurve(curve, start, 1, false));
+        assertEquals(1, curve.getValues().size());
+    }
 
     @Test
     void compiledRepairClassificationDoesNotChangeCustomerIndexedValidation() {

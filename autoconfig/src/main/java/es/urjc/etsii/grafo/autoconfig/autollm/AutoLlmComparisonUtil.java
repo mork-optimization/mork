@@ -14,8 +14,11 @@ import tools.jackson.core.type.TypeReference;
 
 public final class AutoLlmComparisonUtil {
     private AutoLlmComparisonUtil() {}
-    public static <S extends Solution<S,I>, I extends Instance> Algorithm<S,I> restart(String name, Algorithm<S,I> algorithm) {
-        return new MultiStartAlgorithm<>(name, Context.getMainObjective(), algorithm, Integer.MAX_VALUE / 2, Integer.MAX_VALUE / 2, Integer.MAX_VALUE / 2);
+    public static <S extends Solution<S,I>, I extends Instance> Algorithm<S,I> restart(
+            String name, Algorithm<S,I> algorithm, boolean validateRestarts) {
+        int iterations = Integer.MAX_VALUE / 2;
+        return new MultiStartAlgorithm<>(name, Context.getMainObjective(), algorithm,
+                iterations, iterations, iterations, validateRestarts);
     }
     private static final int MAX_EVENT_BYTES = 4 * 1024 * 1024;
     private record Location(long offset, int length) {}

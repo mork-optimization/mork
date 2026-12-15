@@ -34,6 +34,8 @@ public class MultiStartAlgorithmBuilder<S extends Solution<S, I>, I extends Inst
      */
     private int maxIterationsWithoutImproving = Integer.MAX_VALUE / 2;
 
+    private boolean validateRestarts = true;
+
     private Objective<?, S, I> objective = Context.getMainObjective();
 
     /**
@@ -90,6 +92,12 @@ public class MultiStartAlgorithmBuilder<S extends Solution<S, I>, I extends Inst
         return this;
     }
 
+    /** Validate potential incumbents by default. Objective curves and final validation are independent. */
+    public MultiStartAlgorithmBuilder<S, I> withRestartValidation(boolean enabled) {
+        this.validateRestarts = enabled;
+        return this;
+    }
+
     /**
      * build a multistart algorithm with the current configuration
      *
@@ -106,6 +114,7 @@ public class MultiStartAlgorithmBuilder<S extends Solution<S, I>, I extends Inst
         if(objective == null){
             throw new IllegalArgumentException("Objective cannot be null");
         }
-        return new MultiStartAlgorithm<>(name, objective, algorithm, maxIterations, minIterations, maxIterationsWithoutImproving);
+        return new MultiStartAlgorithm<>(name, objective, algorithm, maxIterations, minIterations,
+                maxIterationsWithoutImproving, validateRestarts);
     }
 }

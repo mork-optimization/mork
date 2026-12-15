@@ -92,7 +92,8 @@ public class AutoLlmCheckOrchestrator<S extends Solution<S,I>, I extends Instanc
             if (training.isEmpty() || comparison.isEmpty()) throw new IllegalStateException("Training and comparison inputs must be nonempty");
             if (config.comparison().timeLimitMillis() <= 0 && limits.isEmpty()) throw new IllegalStateException("Comparison needs a time limit calculator or explicit limit");
             if (baselineFile == null) {
-                var sota = AutoLlmComparisonUtil.restart("SOTA", builder.buildFromJson(codec.toJson(seeds.getFirst())));
+                var sota = AutoLlmComparisonUtil.restart("SOTA", builder.buildFromJson(codec.toJson(seeds.getFirst())),
+                        solver.isValidateRestarts());
                 var budgets = new LinkedHashMap<String,Long>();
                 for (String path : comparison) {
                     long budget = config.comparison().timeLimitMillis() > 0 ? config.comparison().timeLimitMillis() : limits.orElseThrow().timeLimitInMillis(instances.getInstance(path), sota);

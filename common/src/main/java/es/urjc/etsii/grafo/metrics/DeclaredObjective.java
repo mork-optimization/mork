@@ -43,9 +43,13 @@ public class DeclaredObjective extends AbstractMetric {
         }
     }
 
+    boolean improves(double value) {
+        return values.isEmpty() || fMode.isBetter(value, values.last().value());
+    }
+
     @Override
     public void add(double value) {
-        if(values.isEmpty() || fMode.isBetter(value, values.last().value())){
+        if (improves(value)) {
             super.add(value);
         }
     }

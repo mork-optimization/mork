@@ -442,6 +442,16 @@ Each generation attempt retains `model-selection.json` with the requested model,
 4. **Tune:** a verified component set, search space, and JAR are frozen. Main tuning starts in a fresh directory with the original seeds and the fixed evaluation budget. Pilot elites and racing state are not reused.
 5. **Compare:** a separate JVM runs exactly `SOTA` and `IraceProposal`, with paired repetition seeds and the same outer restart policy and per-instance time budgets. It uses the existing validator, metrics, Excel serializer, and customization hook.
 
+### Feasibility at the time limit
+
+Generation and repair instructions ask the model to find a feasible solution early and keep a separate copy of the best one. When time runs out, the algorithm should return that solution if the current candidate is unfinished. If it still needs to restore feasibility, it may finish a bounded construction or repair pass. It must stop on stagnation and avoid starting further optimization.
+
+During automatic restarts in tuning and comparison, [`MultiStartAlgorithm`](../concepts/algorithm-components/metaheuristics/multi-start.md) validates candidates until it finds the first valid solution. It then validates only candidates with a better objective. Mork copies each accepted solution so a later start can safely reuse its working data. If every start fails validation, the caller checks the last candidate. Tuning rejects the evaluation as `INVALID_SOLUTION` and comparison records a failed run.
+
+To skip incumbent validation in automatic wrappers, add `"--solver.validate-restarts=false"` to the campaign's `project.runArguments` list. This applies to screening, automatic tuning and both sides of the comparison. Manually constructed wrappers retain their own setting. [AUC recording](serialization.md#metrics) and final validation remain independent. When selection uses only the objective, an invalid result can displace a valid one and cause the evaluation to fail.
+
+Mork considers the completed start before checking whether there is time for another one. A feasible improvement can therefore count even when repair finishes past the limit. Review overruns in the comparison workbook’s **Total Time (s)** column. The existing tuning window and watchdog limits still apply.
+
 ### Verifying a generated portfolio
 
 The agent runs the supplied Python 3 write check in the assigned checkout at the start of **every** generation and repair turn, including resumes. The check writes a temporary file in the checkout and leaves a unique receipt in `.mork-metadata`. The controller collects it and saves `write-check.json` in the attempt directory. A successful CLI exit or a receipt from an earlier turn cannot substitute for this check.

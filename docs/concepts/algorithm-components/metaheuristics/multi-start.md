@@ -4,34 +4,23 @@ Multi-Start is a simple yet effective metaheuristic strategy that repeatedly gen
 
 ## Algorithm Overview
 
-Multi-Start alternates between construction and improvement phases, typically using different random seeds or initial configurations each time.
+Each start runs the wrapped algorithm. By default, Mork validates candidates until it finds the first valid solution. After that, it compares objectives first and validates only potential improvements. Ties, worse results and rejected improvements leave the incumbent unchanged and count as starts without improvement. Mork copies each new incumbent so the next start can reuse its working solution.
+
+The time limit controls whether to start again. A feasible improvement returned by a start already in progress can still win after the limit. If all starts fail validation, Mork passes the last candidate to the caller for final validation so the failure reason is available.
+
+
+## Algorithm outline
 
 ```mermaid
 graph TD
-    A[Start] --> B[Construct Initial Solution]
-    B --> C[Improve Solution]
-    C --> D{Better than Best?}
+    A[Start] --> B[Run wrapped algorithm]
+    B --> C{No incumbent or better objective?}
+    C -->|Yes| D{Passes active validator?}
+    C -->|No| F[Leave best unchanged]
     D -->|Yes| E[Update Best Solution]
-    D -->|No| F[Discard Solution]
+    D -->|No| F
     E --> G{Stopping Criteria?}
     F --> G
     G -->|No| B
-    G -->|Yes| H[Return Best Solution]
-```
-
-## Algorithm Outline
-
-```
-best = null
-
-while (not StoppingCriteria()) {
-    s = Construct()
-    s = Improve(s)
-    
-    if (best == null || s.isBetterThan(best)) {
-        best = s
-    }
-}
-
-return best
+    G -->|Yes| H[Return best or last candidate for final validation]
 ```

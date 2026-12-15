@@ -308,6 +308,8 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
 
         log.debug("Config {}. Built algorithm: {}", config, algorithm);
         Context.Configurator.resetRandom(solverConfig.getRandomType(), config.getSeed());
+        var previousValidator = Context.Configurator.<S,I>getValidator();
+        Context.Configurator.setValidator(validator.orElse(null));
 
         try {
             Long limit = deadlineMillis;
@@ -424,6 +426,7 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
                     null
             );
         } finally {
+            Context.Configurator.setValidator(previousValidator);
             TimeControl.remove();
         }
     }
@@ -439,7 +442,8 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
                     algorithm,
                     iterations,
                     iterations,
-                    iterations
+                    iterations,
+                    solverConfig.isValidateRestarts()
             );
             algorithm.setBuilder(solutionBuilder);
         }
