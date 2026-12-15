@@ -10,6 +10,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.spec.json",
     "watch": "ng build --watch --configuration development",
     "test": "ng test --watch=false",
+    "typecheck:tsp": "tsc --noEmit -p tsconfig.tsp.json && tsc --noEmit -p tsconfig.tsp.spec.json",
+    "test:tsp": "ng test --configuration tsp --watch=false",
+    "build:tsp": "ng build --configuration production,tsp",
+    "verify:tsp": "node scripts/verify-static.mjs ../../example-tsp/src/main/resources/static",
     "test:browser": "node scripts/test-browser.mjs"
   },
   "private": true,

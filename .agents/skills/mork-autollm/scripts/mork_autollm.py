@@ -11,19 +11,21 @@ import tempfile
 import contextlib
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 import zipfile
 
+MAX_RESPONSE_BYTES = 2_000_000
 FEATURES = {"SSH", "SCREENING_JOBS", "GENERATION_PROGRESS", "BYTE_LOG_CURSORS", "STRUCTURED_FAILURES", "SSH_SERVER_POOL", "DYNAMIC_TARGETS", "ASYNC_TARGET_PREFLIGHT", "COMPACT_OBSERVATIONS", "CAMPAIGN_APPROVAL", "REMOTE_INSPECTION", "CANONICAL_CONFIG", "WORKSPACE_LOCKS", "SCOPED_CLEANUP"}
 
 
-def request(base, path, body=None, timeout=30, method=None, maximum_bytes=2_000_000, output=None):
+def request(base, path, body=None, timeout=30, method=None, maximum_bytes=MAX_RESPONSE_BYTES, output=None):
     req = Request(base.rstrip("/") + "/api/autollm" + path,
                   data=None if body is None else json.dumps(body).encode(),
                   headers={"Content-Type": "application/json"}, method=method)
@@ -33,16 +35,10 @@ def request(base, path, body=None, timeout=30, method=None, maximum_bytes=2_000_
             if output:
                 with atomic_output(output, binary=True) as target:
                     expected = getattr(response, "length", None)
-                    while True:
-                        chunk = response.read(65536)
-                        if not chunk:
-                            break
-                        target.write(chunk)
+                    shutil.copyfileobj(response, target, length=65536)
                     if expected is not None and target.tell() != expected:
                         raise OSError("Truncated HTTP response")
                 return {"output": str(Path(output).resolve()), "streamed": True}
-            if maximum_bytes is None:
-                return json.load(response)
             data = response.read(maximum_bytes + 1)
             if len(data) > maximum_bytes:
                 raise RuntimeError(f"Response from {path} exceeds the {maximum_bytes}-byte diagnostic limit.{uncertain} Use --output FILE for large responses.")
@@ -90,15 +86,11 @@ def merge(defaults, overrides):
     return result
 
 
-def write_json(path, value):
-    path = Path(path).resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    with open(temporary, "w", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as output:
-        json.dump(value, output, indent=2, ensure_ascii=False)
+def write_json(path, value, indent=2):
+    with atomic_output(path) as output:
+        json.dump(value, output, indent=indent, ensure_ascii=False)
         output.write("\n")
-    temporary.replace(path)
-    return str(path)
+    return str(Path(path).resolve())
 
 
 def fingerprint(path):
@@ -130,9 +122,28 @@ def base_url(args):
         return args.url.rstrip("/")
     for name in ("session.json", "backend-launch.json"):
         session = Path(args.workspace).resolve() / name
-        if session.exists() and json.loads(session.read_text()).get("baseUrl"):
-            return json.loads(session.read_text())["baseUrl"]
+        if session.is_file():
+            address = read_object(session).get("baseUrl")
+            if address:
+                return address
     return "http://127.0.0.1:18080"
+
+
+def saved_process(saved):
+    """Distinguish a missing PID, a reused PID and a possible live controller."""
+    pid = int(saved["pid"])
+    process = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=3)
+    if process.returncode == 1 and not process.stderr.strip():
+        return False, False
+    command = saved.get("command") or []
+    jar = saved.get("artifact")
+    if not jar and "-jar" in command:
+        jar = command[command.index("-jar") + 1]
+    if process.returncode:
+        raise RuntimeError(f"Unable to check saved backend PID {pid}: {process.stderr.strip()}")
+    if not jar or not process.stdout.strip():
+        return True, None
+    return True, jar in process.stdout and "--autollm" in process.stdout
 
 
 def backend(args):
@@ -141,7 +152,7 @@ def backend(args):
         raise RuntimeError("Provide an existing executable JAR and application working directory")
     try:
         return capabilities(base_url(args), workspace, jar, cwd)
-    except (OSError, URLError, RuntimeError, ValueError, KeyError):
+    except (OSError, RuntimeError, ValueError, KeyError):
         if args.url:
             raise RuntimeError("Requested URL is unavailable or incompatible; select another URL or port")
     with socket.socket() as probe:
@@ -155,17 +166,9 @@ def backend(args):
         saved = workspace / name
         if not saved.exists():
             continue
-        previous = json.loads(saved.read_text())
-        try:
-            os.kill(int(previous["pid"]), 0)
-        except ProcessLookupError:
-            pass
-        else:
-            process = subprocess.run(["ps", "-p", str(int(previous["pid"])), "-o", "command="], capture_output=True, text=True, timeout=3)
-            previous_command = previous.get("command") or []
-            artifact = previous.get("artifact") or (previous_command[previous_command.index("-jar") + 1] if "-jar" in previous_command else None)
-            if not artifact or artifact in process.stdout and "--autollm" in process.stdout:
-                raise RuntimeError("Saved backend process still exists; inspect ownership and reconnect before starting another")
+        exists, matches = saved_process(read_object(saved))
+        if exists and matches is not False:
+            raise RuntimeError("Saved backend process still exists; inspect ownership and reconnect before starting another")
     command = [args.java, "-jar", str(jar), "--autollm", f"--autollm.workspace={workspace}",
                "--server.address=127.0.0.1", f"--server.port={port}", "--instances.preload=false", "--solver.benchmark=false"]
     log = workspace / "backend.log"
@@ -181,7 +184,7 @@ def backend(args):
             raise RuntimeError(f"Backend exited with {process.returncode}; inspect {log}")
         try:
             info = request(base, "/capabilities")
-        except (URLError, OSError, RuntimeError):
+        except (OSError, RuntimeError):
             time.sleep(0.25)
             continue
         if info.get("pid") != process.pid:
@@ -292,7 +295,7 @@ def campaign_proposal(args, base, path):
 def lifecycle(args, base):
     root = "/campaigns" if args.command == "campaign" else "/screenings"
     if args.action == "list":
-        return request(base, root, output=getattr(args, "response_output", None))
+        return request(base, root, output=args.response_output)
     if args.action == "probe-status":
         return request(base, "/targets/probes/" + quote(args.id, safe=""), timeout=args.timeout)
     if args.action in ("validate", "probe", "create"):
@@ -317,7 +320,7 @@ def lifecycle(args, base):
             return request(base, path, {"includeTrivial": args.include_trivial, "digest": args.apply}, method="PUT", timeout=args.timeout)
         return request(base, path + "?includeTrivial=" + str(args.include_trivial).lower(), timeout=args.timeout)
     if args.action in ("get", "review", "summary", "recovery"):
-        return request(base, path if args.action == "get" else path + "/" + args.action, timeout=args.timeout, output=getattr(args, "response_output", None))
+        return request(base, path if args.action == "get" else path + "/" + args.action, timeout=args.timeout, output=args.response_output)
     if args.command == "campaign" and args.action in ("report", "report-status"):
         if args.action == "report-status":
             query = "?" + urlencode({"requestId": args.request_id}) if args.request_id else ""
@@ -355,7 +358,7 @@ def lifecycle(args, base):
 def target(args, base):
     root = f"/campaigns/{quote(args.campaign, safe='')}/targets"
     if args.action == "list":
-        return request(base, root, output=getattr(args, "response_output", None))
+        return request(base, root, output=args.response_output)
     path = root + "/" + quote(args.id, safe="")
     if args.action == "add":
         server = read_object(args.server)
@@ -644,7 +647,7 @@ def status(args, base):
         if args.campaign:
             raise ValueError("Select campaign or screening, not both")
         value = request(base, "/screenings/" + quote(args.screening, safe=""), timeout=args.timeout)
-        return {"baseUrl": base, "checkedAt": datetime.now(timezone.utc).isoformat(), "screening": value, "partial": False, "errors": {}}
+        return {"baseUrl": base, "checkedAt": datetime.now(timezone.utc).isoformat(), "screening": value, "partial": False}
     selected = args.campaign
     if not selected:
         saved = Path(args.workspace) / "campaign-session.json"
@@ -654,11 +657,9 @@ def status(args, base):
         listing = request(base, "/campaigns", timeout=args.timeout)
         selected = listing.get("active") or next((c["id"] for c in listing["campaigns"]), None)
     if not selected:
-        return {"baseUrl": base, "checkedAt": datetime.now(timezone.utc).isoformat(), "campaign": {}, "partial": False, "errors": {}}
+        return {"baseUrl": base, "checkedAt": datetime.now(timezone.utc).isoformat(), "campaign": {}, "partial": False}
     value = request(base, "/campaigns/" + quote(selected, safe="") + "/observation", timeout=args.timeout)
-    return {"baseUrl": base, "checkedAt": value["checkedAt"], "campaign": value,
-            "progress": {str(t["number"]): t.get("progress") or {} for t in value["trials"]},
-            "progressErrors": value["errors"], "errors": {}, "partial": value["partial"]}
+    return {"baseUrl": base, "checkedAt": value["checkedAt"], "campaign": value, "partial": value["partial"]}
 
 
 def status_table(value):
@@ -680,10 +681,12 @@ def status_table(value):
     campaign = value.get("campaign") or {}
     lines = [f"Checked {value['checkedAt']} | {value['baseUrl']}",
              f"Campaign {campaign.get('id', 'none')}: {campaign.get('status', 'none')}" + (" | PARTIAL STATUS" if value["partial"] else "")]
+    errors = campaign.get("errors", {})
+    details = []
     rows = [["TRIAL", "SERVER", "STATE / STAGE", "TUNING BUDGET", "ELAPSED", "LAST CONTACT", "LAST PROGRESS"]]
     for trial in campaign.get("trials", []):
         number = str(trial["number"])
-        progress = value.get("progress", {}).get(number) or {}
+        progress = trial.get("progress") or {}
         budget = (progress.get("workload") or {}).get("budget") or {}
         used, maximum = budget.get("used"), budget.get("maximum")
         budget_text = f"{used:,}/{maximum:,} ({100 * used / maximum:.1f}%)" if isinstance(used, (int, float)) and maximum else "—"
@@ -696,34 +699,27 @@ def status_table(value):
             state += f" {trial['portfolio']['status']} ({trial['portfolio']['count']} new)"
         if progress.get("substage"):
             state += "/" + progress["substage"]
-        if number in value.get("progressErrors", {}):
+        if number in errors:
             state += " (unavailable)"
         rows.append([number, trial.get("targetId") or "Unassigned", state, budget_text, elapsed,
                      remote.get("lastContactAt") or remote.get("lastSynchronizedAt") or "—", progress.get("workloadUpdatedAt") or generation.get("lastActivityAt") or "—"])
-    widths = [max(len(row[index]) for row in rows) for index in range(len(rows[0]))]
-    lines.extend("  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)) for row in rows)
-    for trial in campaign.get("trials", []):
-        number = str(trial["number"])
-        progress = value.get("progress", {}).get(number) or {}
         problem = progress.get("problem") or trial.get("problem")
         if problem:
-            lines.append(f"Trial {number}: {problem.get('category')}/{problem.get('code')}: {str(problem.get('message', ''))[:1000]}")
-        remote = progress.get("remote") or {}
+            details.append(f"Trial {number}: {problem.get('category')}/{problem.get('code')}: {str(problem.get('message', ''))[:1000]}")
         if remote.get("workspaceId"):
-            lines.append(f"Trial {number}: workspace={remote['workspaceId']} status={remote.get('status', 'UNKNOWN')}")
+            details.append(f"Trial {number}: workspace={remote['workspaceId']} status={remote.get('status', 'UNKNOWN')}")
         if progress.get("capacityWait"):
             wait = progress["capacityWait"]
-            lines.append(f"Trial {number}: model capacity retry {wait['retries']} at {wait['nextRetryAt']}; deadline {wait['deadline']}")
+            details.append(f"Trial {number}: model capacity retry {wait['retries']} at {wait['nextRetryAt']}; deadline {wait['deadline']}")
         if progress.get("quotaRetryAt"):
-            lines.append(f"Trial {number}: quota retry after {progress['quotaRetryAt']}")
+            details.append(f"Trial {number}: quota retry after {progress['quotaRetryAt']}")
+    widths = [max(len(row[index]) for row in rows) for index in range(len(rows[0]))]
+    lines.extend("  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)) for row in rows)
+    lines.extend(details)
     for identifier, worker in campaign.get("targets", {}).items():
         lines.append(f"Worker {identifier}: qualification={worker.get('qualification', 'UNKNOWN')} availability={worker.get('availability', 'UNKNOWN')} health={worker.get('health', 'UNKNOWN')}")
-    for key, error in value.get("progressErrors", {}).items():
+    for key, error in errors.items():
         lines.append(f"Trial {key} progress unavailable: {error[:1000]}")
-    for key, error in value["errors"].items():
-        lines.append(f"{key} unavailable: {error[:1000]}")
-    if value.get("screening"):
-        lines.append(f"Screening {value['screening'].get('id')}: {value['screening'].get('status')}")
     lines.append("Tuning budgets are the latest published checkpoints; unavailable values are not zero.")
     return "\n".join(lines)
 
@@ -756,7 +752,7 @@ def logs(args, base):
 
 def diagnose(args, base):
     prefix = "/campaigns/" + quote(args.campaign, safe="")
-    campaign = request(base, prefix, timeout=args.timeout, maximum_bytes=2_000_000)
+    campaign = request(base, prefix, timeout=args.timeout)
     chosen = None
     if args.trial is not None:
         chosen = next((trial for trial in campaign["trials"] if trial["number"] == args.trial), None)
@@ -765,7 +761,7 @@ def diagnose(args, base):
     artifact_query = {"hashes": "false"}
     if chosen:
         artifact_query["trial"] = args.trial
-    artifacts = request(base, prefix + "/artifacts?" + urlencode(artifact_query), timeout=args.timeout, maximum_bytes=2_000_000)
+    artifacts = request(base, prefix + "/artifacts?" + urlencode(artifact_query), timeout=args.timeout)
     if chosen:
         directory = chosen.get("directory")
         if not directory:
@@ -782,14 +778,14 @@ def diagnose(args, base):
             failures.append({"trial": item["number"], "category": problem.get("category"), "code": problem.get("code"),
                              "message": str(problem.get("message") or item.get("failure", ""))[:4000],
                              "recovery": problem.get("recovery"), "evidence": problem.get("evidence", [])[:16]})
-    output = Path(args.output).resolve(); output.parent.mkdir(parents=True, exist_ok=True)
+    output = Path(args.output).resolve()
     total, included, evidence, log_tails, omitted = 0, 0, 0, 0, 0
     errors = {}
     evidence_names = {"write-check.json", "generation-verification.json", "build-diagnostics.json", "failure.json", "dependency-differences.json", "dependencies.json", "probes.json", "deadline-probes.json", "failed-seeds.json", "seed-replay.json", "check.json", "remote-status.json", "remote-job.json", "generation-progress.json", "terminal.json"}
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+    with atomic_output(output, binary=True) as destination, zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
         def save(name, data):
             nonlocal total
-            if len(data) > 2_000_000 or total + len(data) > args.maximum_bytes:
+            if len(data) > MAX_RESPONSE_BYTES or total + len(data) > args.maximum_bytes:
                 errors[name] = "Omitted: diagnostic byte limit reached"
                 return False
             archive.writestr(name, data); total += len(data)
@@ -803,7 +799,7 @@ def diagnose(args, base):
             endpoints.append(("progress.json", prefix + f"/trials/{args.trial}/progress"))
         for name, path in endpoints:
             try:
-                save_json(name, request(base, path, timeout=args.timeout, maximum_bytes=2_000_000))
+                save_json(name, request(base, path, timeout=args.timeout))
             except (RuntimeError, OSError, ValueError) as error:
                 errors[name] = str(error)[:1000]
         candidates = sorted(artifacts, key=lambda artifact: (Path(artifact["path"]).name not in ("failure.json", "build-diagnostics.json"), not artifact["path"].endswith("stderr.log"), artifact["path"]))
@@ -813,16 +809,16 @@ def diagnose(args, base):
             is_evidence = Path(path).name in evidence_names
             if "/source/" in path or path.startswith("control/") or not (is_log or is_evidence):
                 continue
-            if included >= args.maximum_files or total >= args.maximum_bytes or is_evidence and artifact["size"] > 2_000_000:
+            if included >= args.maximum_files or total >= args.maximum_bytes or is_evidence and artifact["size"] > MAX_RESPONSE_BYTES:
                 omitted += 1; continue
             # Both the number of attempts and the archive payload are bounded, including failed reads.
             included += 1
             try:
                 if is_evidence:
-                    value = request(base, prefix + "/artifact?" + urlencode({"path": path}), timeout=args.timeout, maximum_bytes=2_000_000)
+                    value = request(base, prefix + "/artifact?" + urlencode({"path": path}), timeout=args.timeout)
                     if save_json("evidence/" + path, value): evidence += 1
                 else:
-                    page = request(base, prefix + "/preview?" + urlencode({"path": path, "lines": args.lines}), timeout=args.timeout, maximum_bytes=2_000_000)
+                    page = request(base, prefix + "/preview?" + urlencode({"path": path, "lines": args.lines}), timeout=args.timeout)
                     if save("logs/" + path + ".tail.txt", page["text"].encode()): log_tails += 1
             except (RuntimeError, OSError, ValueError) as error:
                 errors[path] = str(error)[:1000]
@@ -869,14 +865,23 @@ def reviewed_sha256(value):
     return value.lower()
 
 
+def add_command(group, name, handler=None, *, separate_output=False, **options):
+    """Declare a leaf command. Commands that produce files need a separate receipt path."""
+    parser = group.add_parser(name, **options)
+    parser.set_defaults(handler=handler)
+    flag = "--response-output" if separate_output else "--output"
+    parser.add_argument(flag, dest="response_output", metavar="FILE", help="Write the command response atomically to FILE")
+    return parser
+
+
 def lifecycle_commands(commands):
     for kind in ("campaign", "screening"):
         group = commands.add_parser(kind, help=f"Operate saved {kind}s through Mork's API")
         actions = group.add_subparsers(dest="action", required=True)
-        actions.add_parser("list")
+        add_command(actions, "list", lifecycle)
         names = ("validate", "probe", "create") if kind == "campaign" else ("create",)
         for name in names:
-            action = actions.add_parser(name)
+            action = add_command(actions, name, lifecycle)
             action.add_argument("--config", required=True, help="Complete JSON or JSON-compatible Spring YAML from config")
             action.add_argument("--timeout", type=positive_seconds, default=120 if name == "probe" else 30)
             if kind == "screening":
@@ -885,7 +890,7 @@ def lifecycle_commands(commands):
                 action.add_argument("--training-fraction", type=float)
         names = ("get", "probe-status", "baseline-check", "summary", "recovery", "proposal", "approve", "edit", "dataset", "final-scope", "amend-trials", "start", "resume", "cancel", "report", "report-status") if kind == "campaign" else ("get", "review", "resume", "cancel")
         for name in names:
-            action = actions.add_parser(name)
+            action = add_command(actions, name, lifecycle, separate_output=name == "report")
             action.add_argument("--id", required=True, help=f"Saved {kind} ID; mutating commands never select another operation")
             action.add_argument("--timeout", type=positive_seconds, default=3600 if name == "baseline-check" else 30)
             if kind == "campaign" and name in ("start", "proposal", "baseline-check"):
@@ -927,11 +932,7 @@ def backend_status(args):
         if path.exists(): result[name] = read_object(path)
     saved = result.get("session.json") or result.get("backend-launch.json") or {}
     if saved.get("pid"):
-        process = subprocess.run(["ps", "-p", str(int(saved["pid"])), "-o", "command="], capture_output=True, text=True, timeout=3)
-        result["savedPidExists"] = process.returncode == 0
-        command = saved.get("command") or []
-        expected = saved.get("artifact") or (command[command.index("-jar") + 1] if "-jar" in command else None)
-        result["savedProcessMatches"] = bool(process.returncode == 0 and expected and expected in process.stdout and "--autollm" in process.stdout)
+        result["savedPidExists"], result["savedProcessMatches"] = saved_process(saved)
     try:
         info = request(base, "/capabilities", timeout=3)
         result.update(reachable=True, observed=info)
@@ -970,49 +971,74 @@ def pair_coverage(coverage, output_format, detailed):
     comparison_table(rows, output_format)
 
 
-def operator(args, base):
+def export_trial(args, base):
+    path = f"/campaigns/{quote(args.campaign, safe='')}/trials/{args.trial}/{args.command}/{args.action}"
+    return request(base, path, {"output": str(Path(args.output).resolve())}, timeout=args.timeout)
+
+
+def campaign_storage(args, base):
+    path = f"/campaigns/{quote(args.campaign, safe='')}/storage"
+    if args.maintain:
+        return request(base, path + "/maintain", {}, timeout=args.timeout or 3600)
+    return request(base, path, timeout=args.timeout or 120, output=args.response_output)
+
+
+def recover(args, base):
+    path = f"/campaigns/{quote(args.campaign, safe='')}/recover"
+    return request(base, path, {"trials": args.trial}, timeout=args.timeout)
+
+
+def remote(args, base):
     root = "/campaigns/" + quote(args.campaign, safe="")
-    if args.command == "source":
-        return request(base, root + f"/trials/{args.trial}/source/restore", {"output": str(Path(args.output).resolve())}, timeout=args.timeout)
-    if args.command == "artifact":
-        return request(base, root + f"/trials/{args.trial}/artifact/rebuild", {"output": str(Path(args.output).resolve())}, timeout=args.timeout)
-    if args.command == "storage":
-        timeout = args.timeout if args.timeout is not None else 3600 if args.maintain else 120
-        if args.maintain: return request(base, root + "/storage/maintain", {}, timeout=timeout)
-        return request(base, root + "/storage", timeout=timeout, output=getattr(args, "response_output", None))
-    if args.command == "remote":
-        deadline = time.monotonic() + args.timeout
-        def inspect(number, output=None):
-            try:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0: raise RuntimeError("Inspection deadline expired")
-                return number, request(base, root + f"/trials/{number}/remote-inspection?" + urlencode({"timeoutMillis": min(30000, max(100, int(remaining * 1000))), **({"assignmentId": args.assignment} if args.assignment else {}), "allAssignments": str(args.all_assignments).lower()}), timeout=remaining, **({"output": output} if output else {}))
-            except (RuntimeError, OSError, ValueError) as error: return number, {"error": str(error)}
-        if getattr(args, "response_output", None):
-            with tempfile.TemporaryDirectory(prefix="mork-remote-response-") as temporary, atomic_output(args.response_output, binary=True) as destination:
-                destination.write(b"{")
-                for index, number in enumerate(args.trial):
-                    part = Path(temporary) / "response.json"
-                    _, value = inspect(number, part)
-                    if index:
-                        destination.write(b",")
-                    destination.write(json.dumps(str(number)).encode() + b":")
-                    if value.get("streamed"):
-                        with open(part, "rb") as source:
-                            for chunk in iter(lambda: source.read(65536), b""):
-                                destination.write(chunk)
-                    else:
-                        destination.write(json.dumps(value).encode())
-                destination.write(b"}\n")
-            return {"output": str(Path(args.response_output).resolve()), "streamed": True}
-        with ThreadPoolExecutor(max_workers=4) as pool: return dict(pool.map(inspect, args.trial))
-    if args.command == "recover": return request(base, root + "/recover", {"trials": args.trial}, timeout=args.timeout)
+    deadline = time.monotonic() + args.timeout
+
+    def inspect(number, output=None):
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("Inspection deadline expired")
+            query = {"timeoutMillis": min(30000, max(100, int(remaining * 1000))),
+                     "allAssignments": str(args.all_assignments).lower()}
+            if args.assignment:
+                query["assignmentId"] = args.assignment
+            path = root + f"/trials/{number}/remote-inspection?" + urlencode(query)
+            return number, request(base, path, timeout=remaining, output=output)
+        except (RuntimeError, OSError, ValueError) as error:
+            return number, {"error": str(error)}
+
+    if not args.response_output:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return dict(pool.map(inspect, args.trial))
+
+    # A failed download must never leave half a trial in the combined JSON.
+    with tempfile.TemporaryDirectory() as temporary, atomic_output(args.response_output, binary=True) as destination:
+        part = Path(temporary) / "response.json"
+        destination.write(b"{")
+        for index, number in enumerate(args.trial):
+            _, value = inspect(number, part)
+            if index:
+                destination.write(b",")
+            destination.write(json.dumps(str(number)).encode() + b":")
+            if value.get("streamed"):
+                with part.open("rb") as source:
+                    shutil.copyfileobj(source, destination)
+            else:
+                destination.write(json.dumps(value).encode())
+        destination.write(b"}\n")
+    return {"streamed": True}
+
+
+def compare(args, base):
+    root = "/campaigns/" + quote(args.campaign, safe="")
     query = {"objective": args.objective, "mode": args.mode, "ranking": args.ranking}
     if args.trial: query["trials"] = ",".join(map(str, args.trial))
     if args.coverage or (args.format != "json" and not args.instances):
         query["includeInstances"] = "false"
-    value = request(base, root + "/comparison?" + urlencode(query), timeout=args.timeout, output=getattr(args, "response_output", None) if args.format == "json" else None)
-    if args.format == "json": return value
+    value = request(base, root + "/comparison?" + urlencode(query), timeout=args.timeout, output=args.response_output if args.format == "json" else None)
+    if args.format == "json":
+        return value
+    if "coverage" not in value and (args.coverage or args.format != "csv"):
+        raise RuntimeError("Controller lacks paired comparison coverage. Use the matching rebuilt controller.")
     if args.coverage:
         pair_coverage(value["coverage"], args.format, True)
         return None
@@ -1025,7 +1051,10 @@ def operator(args, base):
         else:
             for instance in trial["instances"]:
                 sota, proposal = instance["sota"], instance["proposal"]
-                rows.append([trial["trial"], trial["targetId"], instance["instance"], sota["objective"]["mean"], proposal["objective"]["mean"], proposal["objective"]["best"], instance["improvementPercent"], f'{proposal["objective"]["count"]}/{trial["repetitions"]}', sota["executionTimeMillis"]["mean"], proposal["executionTimeMillis"]["mean"], proposal["timeToOwnBestMillis"]["mean"]])
+                rows.append([trial["trial"], trial["targetId"], instance["instance"], sota["objective"]["mean"],
+                             proposal["objective"]["mean"], proposal["objective"]["best"], instance["improvementPercent"],
+                             f'{proposal["objective"]["count"]}/{trial["repetitions"]}', sota["executionTimeMillis"]["mean"],
+                             proposal["executionTimeMillis"]["mean"], proposal["timeToOwnBestMillis"]["mean"]])
     if args.format != "csv":
         print("Reference: " + value["reference"] + "\n")
     comparison_table(rows, args.format)
@@ -1042,17 +1071,15 @@ def operator(args, base):
 def cleanup(args, base):
     if args.action == "plan":
         return request(base, "/cleanup/plan", {"kind": args.kind, "id": args.id, "export": args.export,
-                       "shutdown": args.shutdown, "retainReceipt": args.retain_receipt}, timeout=args.timeout, output=getattr(args, "response_output", None))
-    if args.action == "status":
-        return request(base, "/cleanup/status?" + urlencode({"digest": args.digest}), timeout=args.timeout)
+                       "shutdown": args.shutdown, "retainReceipt": args.retain_receipt}, timeout=args.timeout, output=args.response_output)
     return request(base, "/cleanup/apply", {"digest": args.digest}, timeout=args.timeout)
 
 
 def cleanup_local(args):
     """Read external receipts and resume an already-authorized shutdown helper."""
-    if args.command != "cleanup" or args.action == "plan":
+    if args.action == "plan":
         return None
-    digest = reviewed_sha256(args.digest)
+    digest = args.digest
     workspace = Path(args.workspace).resolve()
     key = hashlib.sha256(json.dumps(str(workspace), ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     directory = workspace.parent / ".mork-cleanup" / key
@@ -1074,14 +1101,7 @@ def cleanup_local(args):
     return {**receipt, "status": "PENDING", "pending": {"helper": "Cleanup helper started; inspect cleanup status"}}
 
 
-
-def mutation_receipt(value, operation):
-    if not isinstance(value, dict) or "id" not in value or "trials" not in value: return value
-    return {"operation": operation, "id": value["id"], "status": value["status"],
-            "next": "status --campaign " + value["id"]}
-
-
-def main(argv=None):
+def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", default="autollm-runs")
     parser.add_argument("--url")
@@ -1089,46 +1109,43 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="Machine-readable output. Add --review to campaign proposals or trial amendments for a compact response.")
     backends = commands.add_parser("backend", help="Inspect or launch an owned controller")
     backend_actions = backends.add_subparsers(dest="action", required=True)
-    health = backend_actions.add_parser("status")
-    restart = backend_actions.add_parser("restart", help="Launch using saved metadata; never kill an existing process")
+    add_command(backend_actions, "status")
+    restart = add_command(backend_actions, "restart", help="Launch using saved metadata; never kill an existing process")
     restart.add_argument("--timeout", type=positive_seconds, default=120)
-    start = backend_actions.add_parser("start")
+    start = add_command(backend_actions, "start")
     start.add_argument("--jar", required=True)
     start.add_argument("--cwd", required=True)
     start.add_argument("--java", default="java")
-    start.add_argument("--port", type=int, default=18080)
-    start.add_argument("--timeout", type=float, default=120)
-    config = commands.add_parser("config", help="Resolve JSON overrides against defaults or a saved configuration")
+    start.add_argument("--port", type=bounded_integer(0, 65535), default=18080)
+    start.add_argument("--timeout", type=positive_seconds, default=120)
+    config = add_command(commands, "config", configuration, separate_output=True, help="Resolve JSON overrides against defaults or a saved configuration")
     config.add_argument("--overrides", help="JSON settings to merge, for example generation.model, generation.reasoningEffort, generation.stockControl (true skips generation and repairs), trials, tuning.evaluations, comparison.repetitions and comparison.timeLimitMillis. Use nested objects.")
     origin = config.add_mutually_exclusive_group()
     origin.add_argument("--base", dest="config", help="Start from the reviewed full proposal or existing configuration. Preserve its agent unless overridden.")
     origin.add_argument("--agent", choices=("CODEX", "CLAUDE_CODE"), help="Hosting agent for a new configuration. Explicit generation overrides take precedence.")
     config.add_argument("--output", required=True)
     config.add_argument("--spring", action="store_true", help="Write JSON-compatible Spring YAML")
-    state = commands.add_parser("status")
+    state = add_command(commands, "status", status)
     selectors = state.add_mutually_exclusive_group()
     selectors.add_argument("--campaign")
     selectors.add_argument("--screening")
     state.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     state.add_argument("--timeout", type=positive_seconds, default=10, help="Read deadline in seconds; unavailable sections remain explicitly unknown")
-    storage = commands.add_parser("storage", help="Read campaign storage; use --maintain explicitly to retry completed-campaign cleanup")
+    storage = add_command(commands, "storage", campaign_storage, help="Read campaign storage; use --maintain explicitly to retry completed-campaign cleanup")
     storage.add_argument("--campaign", required=True)
     storage.add_argument("--maintain", action="store_true", help="Retry verified storage maintenance for a completed campaign")
     storage.add_argument("--timeout", type=positive_seconds, help="Seconds (default: 120 for inspection, 3600 for maintenance)")
-    source = commands.add_parser("source", help="Restore verified commit-plus-patch trial sources")
-    source_actions = source.add_subparsers(dest="action", required=True)
-    restore = source_actions.add_parser("restore")
-    restore.add_argument("--campaign", required=True)
-    restore.add_argument("--trial", required=True, type=bounded_integer(1, 2**31 - 1))
-    restore.add_argument("--output", required=True, help="New directory outside the controller workspace")
-    restore.add_argument("--timeout", type=positive_seconds, default=3600)
-    artifact = commands.add_parser("artifact", help="Rebuild and verify a completed trial executable from its saved sources")
-    rebuild = artifact.add_subparsers(dest="action", required=True).add_parser("rebuild")
-    rebuild.add_argument("--campaign", required=True)
-    rebuild.add_argument("--trial", required=True, type=bounded_integer(1, 2**31 - 1))
-    rebuild.add_argument("--output", required=True, help="New directory outside the controller workspace")
-    rebuild.add_argument("--timeout", type=positive_seconds, default=3600)
-    tail = commands.add_parser("logs")
+    for name, action_name, description in (
+            ("source", "restore", "Restore verified commit-plus-patch trial sources"),
+            ("artifact", "rebuild", "Rebuild and verify a completed trial executable from saved sources")):
+        group = commands.add_parser(name, help=description)
+        actions = group.add_subparsers(dest="action", required=True)
+        action = add_command(actions, action_name, export_trial, separate_output=True)
+        action.add_argument("--campaign", required=True)
+        action.add_argument("--trial", required=True, type=bounded_integer(1, 2**31 - 1))
+        action.add_argument("--output", required=True, help="New directory outside the controller workspace")
+        action.add_argument("--timeout", type=positive_seconds, default=3600)
+    tail = add_command(commands, "logs", logs)
     owner = tail.add_mutually_exclusive_group(required=True)
     owner.add_argument("--campaign")
     owner.add_argument("--screening")
@@ -1137,7 +1154,7 @@ def main(argv=None):
     tail.add_argument("--tail", "--lines", dest="lines", type=bounded_integer(1, 5000), default=500, help="Latest lines, capped at 256 KiB (default: 500)")
     tail.add_argument("--follow", action="store_true")
     tail.add_argument("--timeout", type=positive_seconds, default=10)
-    bundle = commands.add_parser("diagnose")
+    bundle = add_command(commands, "diagnose", diagnose, separate_output=True)
     bundle.add_argument("--campaign", required=True)
     bundle.add_argument("--output", required=True)
     bundle.add_argument("--trial", type=bounded_integer(1, 2**31 - 1), help="Include only this trial's evidence")
@@ -1148,7 +1165,7 @@ def main(argv=None):
     dataset = commands.add_parser("dataset", help="Review and save approved project dataset selections")
     actions = dataset.add_subparsers(dest="action", required=True)
     for name in ("list", "get", "preview", "publish"):
-        action = actions.add_parser(name)
+        action = add_command(actions, name, datasets)
         action.add_argument("--config", required=True)
         action.add_argument("--timeout", type=positive_seconds, default=120)
         if name == "get": action.add_argument("--id", required=True)
@@ -1158,7 +1175,7 @@ def main(argv=None):
     servers = commands.add_parser("target", help="List, enroll, drain, recover, or remove campaign servers")
     actions = servers.add_subparsers(dest="action", required=True)
     for name in ("list", "add", "drain", "resume", "requalify", "remove"):
-        action = actions.add_parser(name)
+        action = add_command(actions, name, target)
         action.add_argument("--campaign", required=True)
         if name != "list":
             action.add_argument("--id", required=True)
@@ -1167,7 +1184,7 @@ def main(argv=None):
     trials = commands.add_parser("trial", help="Inspect availability or recover an explicitly selected saved trial")
     actions = trials.add_subparsers(dest="action", required=True)
     for name in ("actions", "resume", "fail", "local-jobs", "reconcile-local", "repair-collection"):
-        action = actions.add_parser(name)
+        action = add_command(actions, name, trial)
         action.add_argument("--campaign", required=True)
         action.add_argument("--number", required=True, type=bounded_integer(1, 2**31 - 1))
         action.add_argument("--timeout", type=positive_seconds, default=30)
@@ -1182,7 +1199,7 @@ def main(argv=None):
             action.add_argument("--job", required=True, type=nonblank)
             action.add_argument("--assignment", type=nonblank)
             action.add_argument("--runner", required=True, help="Compatible version-8 maintenance runner; preserves saved workload configuration")
-    monitor = commands.add_parser("watch", help="Follow current progress and readable generation activity without changing work")
+    monitor = add_command(commands, "watch", watch, help="Follow current progress and readable generation activity without changing work")
     owner = monitor.add_mutually_exclusive_group()
     owner.add_argument("--campaign")
     owner.add_argument("--screening")
@@ -1191,9 +1208,9 @@ def main(argv=None):
     monitor.add_argument("--history", action="store_true", help="Start at the beginning instead of a recent tail")
     monitor.add_argument("--unlimited-output", action="store_true", help="Remove activity event and invocation display limits")
     monitor.add_argument("--once", action="store_true", help="Read one bounded status/activity batch")
-    monitor.add_argument("--json", action="store_true", help="Emit newline-delimited JSON status and activity events")
-    for name in ("remote", "recover", "compare"):
-        action = commands.add_parser(name)
+    monitor.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Emit newline-delimited JSON status and activity events")
+    for name, handler in (("remote", remote), ("recover", recover), ("compare", compare)):
+        action = add_command(commands, name, handler)
         action.add_argument("--campaign", required=True)
         action.add_argument("--trial", action="append", type=bounded_integer(1, 2**31 - 1), required=name != "compare")
         action.add_argument("--timeout", type=positive_seconds, default=30)
@@ -1208,11 +1225,11 @@ def main(argv=None):
             action.add_argument("--ranking", choices=("NONE", "COMMON_SOTA"), default="NONE")
             action.add_argument("--objective", required=True)
             action.add_argument("--mode", choices=("MINIMIZE", "MAXIMIZE"), default="MINIMIZE")
-            action.add_argument("--format", choices=("text", "markdown", "csv", "json"), default="text")
+            action.add_argument("--format", choices=("text", "markdown", "csv", "json"), help="Default is text, or JSON with global --json")
     cleaning = commands.add_parser("cleanup", help="Plan and apply complete owned-resource deletion")
     actions = cleaning.add_subparsers(dest="action", required=True)
     for name in ("plan", "apply", "status"):
-        action = actions.add_parser(name)
+        action = add_command(actions, name, cleanup)
         action.add_argument("--timeout", type=positive_seconds, default=30)
         if name == "plan":
             action.add_argument("--kind", choices=("campaign", "screening", "probe", "workspace"), required=True)
@@ -1221,54 +1238,55 @@ def main(argv=None):
             action.add_argument("--shutdown", action="store_true")
             action.add_argument("--retain-receipt", action="store_true")
         else:
-            action.add_argument("--digest", required=True)
-    def response_options(current):
-        children = [a for a in current._actions if isinstance(a, argparse._SubParsersAction)]
-        if children:
-            for child in children[0].choices.values():
-                response_options(child)
-        elif "--output" not in current._option_string_actions:
-            current.add_argument("--output", dest="response_output", help="Write response atomically to FILE; watch/log files contain their streaming output")
-        else:
-            current.add_argument("--response-output", dest="response_output", help="Write the command response atomically to FILE")
-    response_options(parser)
+            action.add_argument("--digest", required=True, type=reviewed_sha256)
     args = parser.parse_args(argv)
+    if args.command == "compare" and not args.format:
+        args.format = "json" if args.json else "text"
     if args.command == "campaign" and args.action in ("proposal", "amend-trials"):
         if bool(args.previous_id) != bool(args.previous_digest):
             parser.error("Provide --previous-id and --previous-digest together to compare revisions")
         if args.action == "proposal" and args.digest and (args.review or args.target):
             parser.error("--digest is only for full proposal inspection without --target or --review")
-    local_cleanup = cleanup_local(args)
-    if local_cleanup is not None:
-        result = local_cleanup
-    elif args.command == "backend":
-        if args.action == "status": result = backend_status(args)
-        else:
-            if args.action == "restart":
-                saved = read_object(Path(args.workspace) / "backend-launch.json")
-                command = saved["command"]
-                args.java, args.jar, args.cwd = command[0], command[command.index("-jar") + 1], saved["workingDirectory"]
-                args.port = int(saved["baseUrl"].rsplit(":", 1)[1])
-                if fingerprint(args.jar) != saved["artifactSha256"]: raise RuntimeError("Saved controller artifact changed")
-            result = backend(args)
-    else:
-        base = base_url(args)
-        info = capabilities(base, args.workspace)
-        if args.command == "campaign" and (
-                getattr(args, "review", False) or getattr(args, "previous_id", None) or args.action == "final-scope"
-                or (args.action == "proposal" and args.digest) or (args.action == "start" and args.proposal_sha256)):
-            if "APPROVAL_REVIEW" not in info.get("features", []):
-                raise RuntimeError("Backend lacks APPROVAL_REVIEW. Use the matching rebuilt controller for compact reviews, scope changes and digest checks.")
-        operation = {"cleanup": cleanup, "config": configuration, "status": status, "logs": logs, "diagnose": diagnose,
-                  "dataset": datasets, "campaign": lifecycle, "screening": lifecycle, "watch": watch, "target": target, "trial": trial, "remote": operator, "recover": operator, "compare": operator, "storage": operator, "source": operator, "artifact": operator}[args.command]
-        if args.response_output and (args.command in ("watch", "logs") or args.command == "compare" and args.format != "json"):
-            with atomic_output(args.response_output) as output_stream, contextlib.redirect_stdout(output_stream):
-                result = operation(args, base)
-                if result is not None:
-                    print(json.dumps(result, ensure_ascii=False))
-            result = {"output": str(Path(args.response_output).resolve()), "streamed": True}
-        else:
-            result = operation(args, base)
+    return args
+
+
+def run_command(args):
+    if args.command == "backend":
+        if args.action == "status":
+            return backend_status(args)
+        if args.action == "restart":
+            saved = read_object(Path(args.workspace) / "backend-launch.json")
+            command = saved["command"]
+            args.java, args.jar, args.cwd = command[0], command[command.index("-jar") + 1], saved["workingDirectory"]
+            args.port = int(saved["baseUrl"].rsplit(":", 1)[1])
+            if fingerprint(args.jar) != saved["artifactSha256"]:
+                raise RuntimeError("Saved controller artifact changed")
+        return backend(args)
+    if args.command == "cleanup":
+        receipt = cleanup_local(args)
+        if receipt is not None:
+            return receipt
+    base = base_url(args)
+    info = capabilities(base, args.workspace)
+    if args.command == "campaign" and (
+            getattr(args, "review", False) or getattr(args, "previous_id", None) or args.action == "final-scope"
+            or (args.action == "proposal" and args.digest) or (args.action == "start" and args.proposal_sha256)):
+        if "APPROVAL_REVIEW" not in info.get("features", []):
+            raise RuntimeError("Backend lacks APPROVAL_REVIEW. Use the matching rebuilt controller for compact reviews, scope changes and digest checks.")
+    streaming = args.command in ("watch", "logs") or (args.command == "compare" and args.format != "json")
+    if streaming and args.response_output:
+        with atomic_output(args.response_output) as output, contextlib.redirect_stdout(output):
+            args.handler(args, base)
+        return {"streamed": True}
+    return args.handler(args, base)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    result = run_command(args)
+    if result is None:
+        return 0
+    invalid = args.command == "campaign" and args.action == "validate" and not result["valid"]
     if getattr(args, "review", False) and not args.json:
         text = result["text"].rstrip("\n") + "\n"
         if not args.response_output:
@@ -1277,25 +1295,20 @@ def main(argv=None):
         with atomic_output(args.response_output) as output_stream:
             output_stream.write(text)
         result = {"streamed": True}
-    if result is not None and args.response_output:
+    if args.response_output:
         if not isinstance(result, dict) or not result.get("streamed"):
-            with atomic_output(args.response_output) as output_stream:
-                json.dump(result, output_stream, ensure_ascii=False)
-                output_stream.write("\n")
+            write_json(args.response_output, result, indent=None)
         print(json.dumps({"output": str(Path(args.response_output).resolve())}))
-        return 0
-    if result is not None:
-        if args.command == "campaign" and getattr(args, "action", "") == "proposal" and not args.json:
-            generation_line = result.get("generation", {}).get("approvalLine")
-            if generation_line:
-                print(generation_line, file=sys.stderr)
-            storage_line = result.get("storage", {}).get("approvalLine")
-            if storage_line:
-                print(storage_line, file=sys.stderr)
-        if not args.json and args.command not in ("status", "compare", "storage", "source", "artifact") and getattr(args, "action", "") != "get":
-            result = mutation_receipt(result, args.command + " " + str(getattr(args, "action", "")))
-        print(status_table(result) if args.command == "status" and not args.json else json.dumps(result, indent=2, ensure_ascii=False))
-    return 2 if args.command == "campaign" and args.action == "validate" and not result["valid"] else 0
+    elif args.command == "status" and not args.json:
+        print(status_table(result))
+    else:
+        if args.command == "campaign" and args.action == "proposal" and not args.json:
+            for section in ("generation", "storage"):
+                line = result.get(section, {}).get("approvalLine")
+                if line:
+                    print(line, file=sys.stderr)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 2 if invalid else 0
 
 
 if __name__ == "__main__":
@@ -1303,6 +1316,6 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except KeyboardInterrupt:
         raise SystemExit(130)
-    except (OSError, URLError, RuntimeError, ValueError, KeyError) as error:
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as error:
         print(str(error), file=sys.stderr)
         raise SystemExit(1)

@@ -22,7 +22,11 @@ class GenerationQuotaUtilTest {
         AutoLlmFileUtil.append(temp.resolve("stdout.log"), Map.of("type", "turn.failed", "error", Map.of("message", message)));
     }
     private GenerationQuotaUtil.QuotaLimitException detect() {
-        return GenerationQuotaUtil.detect(temp, STARTED, NOW, ZoneId.of("Europe/Madrid"));
+        return detect(STARTED, NOW);
+    }
+    private GenerationQuotaUtil.QuotaLimitException detect(Instant started, Instant now) {
+        var error = CodexEvidenceUtil.cli(temp.resolve("stdout.log")).error();
+        return GenerationQuotaUtil.detect(error, temp, started, now, ZoneId.of("Europe/Madrid"));
     }
     private Map<String, Object> window(double used, Instant reset) {
         return Map.of("used_percent", used, "resets_at", reset.getEpochSecond());
@@ -59,7 +63,7 @@ class GenerationQuotaUtilTest {
     @Test void handlesResetTimesAfterMidnight() {
         error(MESSAGE + " Please try again at 12:05 AM.");
         var started = Instant.parse("2026-10-24T21:00:00Z");
-        var limit = GenerationQuotaUtil.detect(temp, started, started.plusSeconds(60), ZoneId.of("Europe/Madrid"));
+        var limit = detect(started, started.plusSeconds(60));
         assertEquals(Instant.parse("2026-10-24T22:05:02Z"), limit.retryAt());
     }
     @Test void retriesPeriodicallyWhenNoResetTimeIsAvailable() {
@@ -86,7 +90,7 @@ class GenerationQuotaUtilTest {
         error(MESSAGE + " Please try again at 4:00 PM.");
         limits(Map.of("primary", window(100, NOW.minusSeconds(1))));
         assertEquals(NOW.plusSeconds(300), detect().retryAt());
-        var afterReset = GenerationQuotaUtil.detect(temp, STARTED.plusSeconds(5), NOW, ZoneId.of("Europe/Madrid"));
+        var afterReset = detect(STARTED.plusSeconds(5), NOW);
         assertEquals(NOW.plusSeconds(300), afterReset.retryAt());
     }
 }

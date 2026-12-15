@@ -37,6 +37,20 @@ class ScreeningJobServiceTest {
         assertThrows(IllegalStateException.class, () -> service.resume(job.id));
         assertNull(service.active());
     }
+    @Test void cancellingAnIdleDraftKeepsTheLatestProgress() {
+        var job = service.create(request);
+        Path root = campaigns.root().resolve("screenings").resolve(job.id);
+        job.mirror = root.toString();
+        AutoLlmFileUtil.write(root.resolve("job.json"), job);
+        ScreeningProgressUtil.update(root.resolve("proposal"), "INITIAL", Map.of("initialTotal", 2));
+        ScreeningProgressUtil.update(root.resolve("proposal"), "INITIAL", Map.of("initialCompleted", 1));
+
+        assertEquals(ScreeningJobService.ScreeningStatus.CANCELLED, service.cancel(job.id).status);
+        var saved = service.load(job.id);
+        assertEquals(2, saved.progress.path("initialTotal").asInt());
+        assertEquals(1, saved.progressObservation.counters().get("initialCompleted").asInt());
+        assertThrows(IllegalStateException.class, () -> service.cancel(job.id));
+    }
     @Test void unresolvedCampaignPreventsStartingScreening() {
         var job = service.create(request); campaigns.reserve(UUID.randomUUID().toString());
         assertThrows(IllegalStateException.class, () -> service.resume(job.id)); assertEquals("DRAFT", service.load(job.id).status.name());

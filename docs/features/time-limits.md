@@ -166,7 +166,7 @@ a cooperative limit, so warm-up components must check the deadline.
 
 Set `max-millis: 0` to use normal behavior: the calculator's budget if present, or no framework time limit
 otherwise. This setting affects warm-up only; measured repetitions use their normal budgets. See
-[JVM warm-up instance selection](instance-manager.md#jvm-warm-up-instance) for selecting a suitable instance.
+[JVM warm-up instance selection](instance-manager.md#shared-reference-instance-for-warm-up-and-probes) for selecting a suitable instance.
 
 ## Parallel execution and custom threads
 

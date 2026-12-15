@@ -3,7 +3,6 @@ package es.urjc.etsii.grafo.autoconfig.autollm;
 import es.urjc.etsii.grafo.autoconfig.autollm.AutoLlmCampaign.CampaignStatus;
 import es.urjc.etsii.grafo.autoconfig.autollm.AutoLlmCampaign.TargetStatus;
 import es.urjc.etsii.grafo.autoconfig.autollm.AutoLlmCampaign.TrialStatus;
-import es.urjc.etsii.grafo.autoconfig.autollm.AutoLlmCampaign.AttemptStatus;
 
 import es.urjc.etsii.grafo.autoconfig.builder.ComponentSpec;
 import es.urjc.etsii.grafo.autoconfig.autollm.execution.*;
@@ -13,6 +12,7 @@ import es.urjc.etsii.grafo.util.ExceptionUtil;
 import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Service;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import java.io.*;
 import java.nio.file.*;
 import java.time.Instant;
@@ -225,10 +225,15 @@ public class AutoLlmCampaignService {
         var testing = es.urjc.etsii.grafo.util.InstancePathUtil.list(c.config.comparisonPath());
         var overlap = new HashSet<>(training); overlap.retainAll(testing);
         var targets = new TreeMap<String,Object>();
+        var scope = new TreeMap<String,Object>();
         for (var e : c.targets.entrySet()) if (e.getValue().status != TargetStatus.REMOVED) {
             var t = e.getValue();
-            targets.put(e.getKey(), Map.of("definition", t.definition, "selected", c.reviewedTargets.contains(e.getKey()),
+            boolean selected = c.reviewedTargets.contains(e.getKey());
+            targets.put(e.getKey(), Map.of("definition", t.definition, "selected", selected,
                     "ready", t.baselineReady || t.status == TargetStatus.VALIDATED, "draining", t.draining));
+            scope.put(e.getKey(), Map.of("definition", t.definition, "selected", selected,
+                    "artifactSha256", t.baselineArtifactSha256 == null ? "" : t.baselineArtifactSha256,
+                    "allocation", t.host == null ? Map.of() : Map.of("identity", t.host.identity(), "workers", t.host.effectiveWorkers())));
         }
         Object screening = Map.of();
         if (c.screeningPath != null) {
@@ -253,8 +258,6 @@ public class AutoLlmCampaignService {
         Object datasetOrigin = Files.isRegularFile(origin) ? AutoLlmFileUtil.read(origin, Object.class) : Map.of();
         var evidence = new TreeMap<String,Object>();
         evidence.put("datasetOrigin", datasetOrigin);
-        var scope = new TreeMap<String,Object>();
-        for (var e : c.targets.entrySet()) if (e.getValue().status != TargetStatus.REMOVED) scope.put(e.getKey(), Map.of("definition", e.getValue().definition, "selected", c.reviewedTargets.contains(e.getKey()), "artifactSha256", e.getValue().baselineArtifactSha256 == null ? "" : e.getValue().baselineArtifactSha256, "allocation", e.getValue().host == null ? Map.of() : Map.of("identity", e.getValue().host.identity(), "workers", e.getValue().host.effectiveWorkers())));
         var proposedConfig = AutoLlmNormalization.normalize(c.proposedTrials == null ? c.config : c.config.withTrials(c.proposedTrials));
         evidence.put("configuration", proposedConfig); evidence.put("targets", scope); evidence.put("screening", screening);
         evidence.put("canonical", AutoLlmFileUtil.read(store.directory(c.id).resolve("control/canonical-hashes.json"), Object.class));
@@ -721,7 +724,7 @@ public class AutoLlmCampaignService {
         }
         Path canonical = root.resolve("control/baseline-fingerprint.json");
         if (Files.exists(canonical)) {
-            if (!AutoLlmFileUtil.JSON.readTree(AutoLlmFileUtil.JSON.writeValueAsBytes(fingerprint)).equals(AutoLlmFileUtil.JSON.readTree(read(canonical))))
+            if (!AutoLlmFileUtil.JSON.readTree(AutoLlmFileUtil.JSON.writeValueAsBytes(fingerprint)).equals(AutoLlmFileUtil.read(canonical, JsonNode.class)))
                 throw new IllegalStateException("Target baseline metadata or dependencies differ from the qualified pool");
         } else {
             AutoLlmFileUtil.write(canonical, fingerprint);
@@ -1069,10 +1072,10 @@ public class AutoLlmCampaignService {
             Path directory = store.directory(id).resolve(target.directory);
             Integer parameters = AutoLlmApprovalReview.parameterCount(directory);
             boolean withinLimit = parameters != null && parameters <= c.config.maxParameters();
-            boolean passed = target.problem == null && (target.baselineReady || target.status == TargetStatus.VALIDATED) && withinLimit;
+            boolean baselineReady = target.problem == null && (target.baselineReady || target.status == TargetStatus.VALIDATED);
             if (parameters != null) maximum = Math.max(maximum, parameters);
-            (passed ? qualified : failed).add(entry.getKey());
-            targets.put(entry.getKey(), new TargetCheck(parameters, target.problem == null && (target.baselineReady || target.status == TargetStatus.VALIDATED), withinLimit, directory.resolve("baseline-preflight/check/execution").toString(), target.problem));
+            (baselineReady && withinLimit ? qualified : failed).add(entry.getKey());
+            targets.put(entry.getKey(), new TargetCheck(parameters, baselineReady, withinLimit, directory.resolve("baseline-preflight/check/execution").toString(), target.problem));
         }
         if (c.config.execution().target() == AutoLlmConfig.Target.SSH && !c.localPreparation.baselineReady) failed.add(PREPARATION_TARGET);
         boolean ready = c.status == CampaignStatus.DRAFT && !qualified.isEmpty() && failed.isEmpty();
@@ -1081,7 +1084,6 @@ public class AutoLlmCampaignService {
         return new BaselineCheck(maximum, c.config.maxParameters(), withinLimit, ready, List.copyOf(qualified), List.copyOf(failed), Map.copyOf(targets), c.localPreparation.problem);
     }
 
-    private static String read(Path path) { try { return Files.readString(path); } catch (IOException e) { throw new UncheckedIOException(e); } }
     public AutoLlmTargetProbeService.Probe probeTarget(AutoLlmConfig config) { return targetProbes.start(config); }
     public boolean hasSelectedTargetProbes() { return targetProbes.selectedActive(); }
     public AutoLlmTargetProbeService.Probe targetProbe(String id) { return targetProbes.load(id); }
@@ -1111,23 +1113,16 @@ public class AutoLlmCampaignService {
         var target = c.targets.get(id); if (target == null) throw new NoSuchElementException("Unknown target " + id); return target;
     }
     public AutoLlmCampaign resumeTarget(String id, String targetId) {
-        return invoke(() -> {
-            if (!id.equals(active)) throw new IllegalStateException("Resume the stopped campaign explicitly before recovering a target");
-            requireTarget(current, targetId);
-            recoveryInternal(current).targets().get(targetId).resume().requireAllowed();
-            return resumeTargetInternal(id, targetId, false);
-        });
+        return invoke(() -> resumeTargetInternal(id, targetId, false));
     }
     public AutoLlmCampaign requalifyTarget(String id, String targetId) {
-        return invoke(() -> {
-            if (!id.equals(active)) throw new IllegalStateException("Resume the stopped campaign explicitly before recovering a target");
-            requireTarget(current, targetId);
-            recoveryInternal(current).targets().get(targetId).requalify().requireAllowed();
-            return resumeTargetInternal(id, targetId, true);
-        });
+        return invoke(() -> resumeTargetInternal(id, targetId, true));
     }
     private AutoLlmCampaign resumeTargetInternal(String id, String targetId, boolean requalify) {
+        if (!id.equals(active)) throw new IllegalStateException("Resume the stopped campaign explicitly before recovering a target");
         var target = requireTarget(current, targetId);
+        var recovery = recoveryInternal(current).targets().get(targetId);
+        (requalify ? recovery.requalify() : recovery.resume()).requireAllowed();
         target.resume(requalify, ++current.poolRevision);
         store.event(id, requalify ? "target-requalification-requested" : "target-resumed", Map.of("targetId", targetId, "revision", current.poolRevision));
         for (var trial : current.trials) if (targetId.equals(trial.targetId) && trial.status.recoverable()) { trial.queueForResume(); }

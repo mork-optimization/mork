@@ -1,8 +1,7 @@
 import { normalDetail, normalResult } from '../testing/normal-experiment-fixture';
 import { NormalChartUtil } from './normal-chart-util';
 import type Highcharts from 'highcharts/esm/highcharts';
-import { ObjectiveMode } from '../model/Events';
-import { InstanceDetail } from '../model/normal-experiment';
+import { InstanceDetail, ObjectiveMode } from '../model/normal-experiment';
 
 describe('Normal chart views', () => {
   function charts(detail: InstanceDetail, mode: ObjectiveMode, showReference = true) {
@@ -103,6 +102,25 @@ describe('Normal chart views', () => {
       NormalChartUtil.instance({ ...detail, objective: 'Cost' }, 'MINIMIZE').bestSolution?.resultId,
     ).toBe('better');
   });
+  it('keeps per-algorithm best scores across missing samples and preserves result order for ties', () => {
+    const first = normalResult({ algorithmName: 'B', resultId: 'first' });
+    const detail = normalDetail('instance-0', 'Cost', {
+      results: [
+        first,
+        normalResult(),
+        normalResult({ ordinal: 2, objectives: { Cost: NaN } }),
+        normalResult({ algorithmName: 'B', ordinal: 2, objectives: { Cost: 9 } }),
+        normalResult({ ordinal: 3, objectives: { Cost: 8 } }),
+      ],
+    });
+    const chart = NormalChartUtil.instance(detail, 'MINIMIZE');
+    const series = chart.convergenceChart.options.series as Highcharts.SeriesLineOptions[];
+    expect(series.map((row) => row.name)).toEqual(['Algorithm A', 'B']);
+    expect(series[0].data).toMatchObject([{ y: 5 }, { y: null }, { y: 5 }]);
+    expect(series[1].data).toMatchObject([{ y: 5 }, { y: 5 }]);
+    expect(chart.bestSolution?.resultId).toBe('first');
+  });
+
   it('builds distribution and runtime views without failed score samples', () => {
     expect(
       (

@@ -11,6 +11,7 @@ import { extname, join, resolve } from 'node:path';
 // Production-bundle smoke test, using Chromium's native CDP and no extra npm dependencies.
 // MORK_MONITOR_URL optionally tests a running real standard-experiment backend instead.
 const artifacts = await mkdtemp(join(tmpdir(), 'mork-normal-browser-'));
+const tspView = process.env.MORK_TSP_VIEW === '1';
 const root = resolve(process.env.MORK_STATIC_ROOT ?? 'dist');
 const candidates = [
   process.env.MORK_BROWSER,
@@ -232,7 +233,12 @@ const comparisonConfig = {
   initialConfigurationsFile: null,
   trainingPath: '/train.index',
   comparisonPath: '/test.index',
-  generation: { agent: 'CODEX', executable: 'codex', model: 'fixture-model', maxConcurrentSessions: 1 },
+  generation: {
+    agent: 'CODEX',
+    executable: 'codex',
+    model: 'fixture-model',
+    maxConcurrentSessions: 1,
+  },
   preparation: { probeDurationMillis: 1000, pilotDurationMillis: 1000, maxRepairs: 1 },
   tuning: {
     evaluations: 10000,
@@ -653,7 +659,22 @@ if (!process.env.MORK_MONITOR_URL) {
         runId: status.runId,
         revision: status.revision,
         result,
-        rendering: { state: 'UNSUPPORTED', rendererId: null, data: {} },
+        rendering:
+          tspView && result.state === 'SUCCEEDED'
+            ? {
+                state: 'AVAILABLE',
+                rendererId: 'tsp',
+                data: {
+                  version: 1,
+                  cities: [
+                    { x: 0, y: 0 },
+                    { x: 1, y: 0 },
+                    { x: 1, y: 1 },
+                  ],
+                  tour: [2, 0, 1],
+                },
+              }
+            : { state: 'UNSUPPORTED', rendererId: null, data: {} },
         issues: result.resultId === issue.resultId ? [issue] : [],
       };
     } else if (url.pathname === '/api/experiments/issues') body = page([issue], url.searchParams);
@@ -808,14 +829,27 @@ try {
     evaluate(
       `Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(el => el.textContent.trim() === ${JSON.stringify(text)}).click()`,
     );
+  const useDesktop = (height) =>
+    send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+  const usePhone = () =>
+    send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 1,
+      mobile: true,
+    });
+  const capture = async (name, options) => {
+    const { data } = await send('Page.captureScreenshot', options);
+    await writeFile(join(artifacts, name), Buffer.from(data, 'base64'));
+  };
   await send('Runtime.enable');
   await send('Page.enable');
-  await send('Emulation.setDeviceMetricsOverride', {
-    width: 1440,
-    height: 1000,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
+  await useDesktop(1000);
   await send('Page.navigate', { url: address });
   await waitFor(`document.querySelectorAll('.highcharts-root').length === 4`);
   await waitFor(
@@ -823,13 +857,40 @@ try {
   );
   assert.equal(await evaluate(`document.querySelectorAll('mat-progress-bar').length`), 3);
   await waitFor(`document.querySelector('mat-chip').textContent.trim() === 'Live'`);
-  await writeFile(
-    join(artifacts, 'desktop.png'),
-    Buffer.from(
-      (await send('Page.captureScreenshot', { captureBeyondViewport: true })).data,
-      'base64',
-    ),
-  );
+  await capture(tspView ? 'tsp-dashboard.png' : 'desktop.png', { captureBeyondViewport: true });
+  if (tspView) {
+    // Mork retains the best result per algorithm. An arbitrary ledger row may have no route.
+    const best = `Array.from(document.querySelectorAll('tbody button:enabled'))
+      .filter(button => button.textContent.trim() === 'Best result')`;
+    await waitFor(`(${best}).length`);
+    await evaluate(
+      `(${best}.find(button => button.closest('tr').textContent.includes('RandomBIInsert')) ?? ${best}[0]).click()`,
+    );
+    await waitFor(`document.querySelector('custom-tsp-solution-view polyline.route')`);
+    const points = await evaluate(
+      `document.querySelector('polyline.route').getAttribute('points').split(' ')`,
+    );
+    const cities = await evaluate(`document.querySelectorAll('.route-view .city').length`);
+    assert.equal(points.length, cities + 1);
+    assert.equal(points[0], points.at(-1), 'the tour must return to the first city');
+    if (server) {
+      assert.equal(cities, 3);
+      assert.match(
+        await evaluate(`document.querySelector('.visit-order').textContent`),
+        /3 → 1 → 2 → 3/,
+      );
+    }
+    const captureRoute = async (file) => {
+      await evaluate(`document.querySelector('.route-view').scrollIntoView({block: 'center'})`);
+      await waitFor('document.documentElement.scrollWidth <= window.innerWidth + 1');
+      await capture(file);
+    };
+    await captureRoute('tsp-route.png');
+    await usePhone();
+    await captureRoute('tsp-route-mobile.png');
+    await useDesktop(1000);
+    await clickText('.result-heading button', 'Close');
+  }
   if (server) {
     assert.ok(
       await evaluate(
@@ -944,14 +1005,14 @@ try {
       await fetch(address + `/api/experiments/artifacts?runId=${statusResponse.runId}`)
     ).json();
     assert.ok(files.artifacts.length > 0, 'real backend registered exported artifacts');
+    const verifyDownload = async (url) => {
+      const response = await fetch(url);
+      await response.body?.cancel();
+      assert.equal(response.status, 200, String(url));
+    };
     for (const artifact of files.artifacts)
-      assert.equal(
-        (
-          await fetch(
-            address + `/api/experiments/artifacts/${artifact.id}?runId=${statusResponse.runId}`,
-          )
-        ).status,
-        200,
+      await verifyDownload(
+        address + `/api/experiments/artifacts/${artifact.id}?runId=${statusResponse.runId}`,
       );
     await clickText('[role=tab]', 'Results');
     await waitFor(`document.querySelector('.browser tbody button')`);
@@ -961,14 +1022,9 @@ try {
     await clickText('[role=tab]', 'Overview');
     const html = await (await fetch(address)).text();
     for (const match of html.matchAll(/(?:src|href)="([^"]+\.(?:js|css|svg))"/g))
-      assert.equal((await fetch(new URL(match[1], address))).status, 200);
+      await verifyDownload(new URL(match[1], address));
   }
-  await send('Emulation.setDeviceMetricsOverride', {
-    width: 390,
-    height: 844,
-    deviceScaleFactor: 1,
-    mobile: true,
-  });
+  await usePhone();
   await waitFor(`document.querySelectorAll('.highcharts-root').length === 4`);
   await waitFor(
     `Array.from(document.querySelectorAll('highcharts-chart')).every(el => Math.abs(el.clientWidth - el.querySelector('.highcharts-root').getBoundingClientRect().width) < 2)`,
@@ -978,21 +1034,10 @@ try {
     true,
     'mobile page must not overflow',
   );
-  await writeFile(
-    join(artifacts, 'mobile.png'),
-    Buffer.from(
-      (await send('Page.captureScreenshot', { captureBeyondViewport: true })).data,
-      'base64',
-    ),
-  );
+  await capture('mobile.png', { captureBeyondViewport: true });
   if (server) {
     autollmMode = true;
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1100,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+    await useDesktop(1100);
     await send('Page.navigate', { url: address });
     await waitFor(`document.querySelector('app-autollm-dashboard main > mat-tab-group')`);
     assert.equal(
@@ -1036,17 +1081,11 @@ try {
     await waitFor(
       `location.hash.includes('axis=clock') && location.hash.includes('sort=TUNING') && location.hash.includes('search=1')`,
     );
-    await writeFile(
-      join(artifacts, 'autollm-overview.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-overview.png');
     await evaluate(
       `document.querySelector('app-autollm-timeline').scrollIntoView({block:'start'})`,
     );
-    await writeFile(
-      join(artifacts, 'autollm-timeline.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-timeline.png');
     const segment = await evaluate(
       `(() => {const r = document.querySelector('app-autollm-timeline .highcharts-partfill-original[fill="#1565c0"]').getBoundingClientRect(); return {x:r.x + r.width/2, y:r.y + r.height/2};})()`,
     );
@@ -1103,12 +1142,7 @@ try {
     await evaluate(
       `Array.from(document.querySelectorAll('.summary-counts button')).find(button => button.textContent.trim().startsWith('All trials')).click()`,
     );
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 1,
-      mobile: true,
-    });
+    await usePhone();
     await evaluate(
       `document.querySelector('app-autollm-timeline').scrollIntoView({block:'start'})`,
     );
@@ -1120,16 +1154,8 @@ try {
       true,
       'timeline fits a mobile viewport',
     );
-    await writeFile(
-      join(artifacts, 'autollm-timeline-mobile.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1100,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+    await capture('autollm-timeline-mobile.png');
+    await useDesktop(1100);
     await clickText('main > mat-tab-group > mat-tab-header [role=tab]', 'Trials');
     await waitFor(`document.querySelector('.trial-table button')`);
     assert.equal(
@@ -1147,31 +1173,15 @@ try {
       await evaluate(`document.querySelectorAll('.stage-timeline [aria-current="step"]').length`),
       1,
     );
-    await writeFile(
-      join(artifacts, 'autollm-trial-stages.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 1,
-      mobile: true,
-    });
+    await capture('autollm-trial-stages.png');
+    await usePhone();
     assert.equal(
       await evaluate(`document.documentElement.scrollWidth <= innerWidth + 1`),
       true,
       'stage indicator fits a mobile viewport',
     );
-    await writeFile(
-      join(artifacts, 'autollm-trial-stages-mobile.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1100,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+    await capture('autollm-trial-stages-mobile.png');
+    await useDesktop(1100);
     assert.equal(
       await evaluate(`!!document.querySelector('.trial-table')`),
       false,
@@ -1316,17 +1326,9 @@ try {
     await evaluate(
       `document.querySelector('.comparison-controls').scrollIntoView({block:'start'})`,
     );
-    await writeFile(
-      join(artifacts, 'autollm-comparison.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-comparison.png');
 
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 1,
-      mobile: true,
-    });
+    await usePhone();
     await waitFor(
       `Math.abs(document.querySelector('highcharts-chart').clientWidth - document.querySelector('.highcharts-root').getBoundingClientRect().width) < 2`,
     );
@@ -1335,17 +1337,9 @@ try {
       true,
       'comparison controls fit a mobile viewport',
     );
-    await writeFile(
-      join(artifacts, 'autollm-mobile.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-mobile.png');
 
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1100,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+    await useDesktop(1100);
     await clickText('button', 'Back to campaign');
     await clickText('main > mat-tab-group > mat-tab-header [role=tab]', 'Artifacts');
     await waitFor(`document.querySelector('.artifact button')`);
@@ -1378,10 +1372,7 @@ try {
     assert.match(fullLog.headers.get('content-disposition'), /attachment/);
     assert.equal(await fullLog.text(), fixtureLog, 'download contains the full 10,000-line log');
     await evaluate(`document.querySelector('.log-preview').scrollIntoView({block:'start'})`);
-    await writeFile(
-      join(artifacts, 'autollm-log-preview.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-log-preview.png');
     await clickText('.log-preview button', 'Close preview');
     await waitFor(`!document.querySelector('.log-preview')`);
 
@@ -1415,10 +1406,7 @@ try {
     );
     assert.equal(await evaluate(`!!document.querySelector('.stage-timeline li.waiting')`), true);
     assert.equal(await evaluate(`!!document.querySelector('.trial-recovery')`), false);
-    await writeFile(
-      join(artifacts, 'autollm-automatic-wait.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-automatic-wait.png');
     comparisonCampaign.trials[1].status = 'BLOCKED';
     comparisonCampaign.trials[1].problem = {
       category: 'INFRASTRUCTURE',
@@ -1432,10 +1420,7 @@ try {
       `document.querySelector('.trial-notice.attention')?.textContent.includes('SSH authentication failed') && document.querySelector('.trial-recovery')`,
     );
     assert.equal(await evaluate(`document.querySelector('.trial-recovery').open`), false);
-    await writeFile(
-      join(artifacts, 'autollm-action-required.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-action-required.png');
     await evaluate(
       `document.querySelector('.trial-recovery summary').click(); document.querySelector('.fail-trial-options summary').click()`,
     );
@@ -1474,10 +1459,7 @@ try {
       await evaluate(`document.querySelector('.pair-coverage').textContent`),
       /classification unavailable/,
     );
-    await writeFile(
-      join(artifacts, 'autollm-results.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-results.png');
     await evaluate(
       `const objective=document.querySelector('main > mat-tab-group select'); objective.value='Quality'; objective.dispatchEvent(new Event('change',{bubbles:true}))`,
     );
@@ -1529,26 +1511,13 @@ try {
     await waitFor(`document.body.textContent.includes('Review digest:')`);
     assert.equal(datasetMutations.length, 0, 'review never publishes a dataset');
     await clickText('summary', 'Exact membership, checksums and historical provenance');
-    await writeFile(
-      join(artifacts, 'autollm-dataset-library.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 1,
-      mobile: true,
-    });
+    await capture('autollm-dataset-library.png');
+    await usePhone();
     assert.ok(
       await evaluate('document.documentElement.scrollWidth <= innerWidth + 2'),
       'dataset review fits a mobile viewport',
     );
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1100,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+    await useDesktop(1100);
     await clickText('button', 'Approve and save selection');
     await waitFor(`!document.body.textContent.includes('Review digest:')`);
     assert.equal(datasetMutations.length, 1);
@@ -1560,10 +1529,7 @@ try {
     );
     await clickText('mat-step-header .mat-step-text-label', 'Budget');
     await evaluate(`document.querySelector('mat-stepper').scrollIntoView({block:'start'})`);
-    await writeFile(
-      join(artifacts, 'autollm-setup.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-setup.png');
     assert.equal(approvalMutations.length, 0, 'setup navigation never launches a campaign');
     await clickText('mat-step-header .mat-step-text-label', 'Execution');
     await evaluate(
@@ -1577,10 +1543,7 @@ try {
       'Offers scope before qualification',
     );
     assert.ok(await evaluate(`!document.querySelector('.approve')`));
-    await writeFile(
-      join(artifacts, 'autollm-final-scope.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-final-scope.png');
     await clickText('button', 'Keep current selection and qualify');
     await waitFor(`document.activeElement === document.querySelector('.proposal h2')`);
     assert.ok(await evaluate(`!document.querySelector('.approve').disabled`));
@@ -1593,25 +1556,14 @@ try {
     for (const expected of ['268,800', '134,400', 'gpt-6.2-sol', '0 of 95 trivial'])
       assert.ok(reviewText.includes(expected), 'Review shows ' + expected);
     assert.ok(!reviewText.includes('trivial-0.txt'), 'Does not load raw evidence on review');
-    await writeFile(
-      join(artifacts, 'autollm-campaign-approval.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 1,
-      mobile: true,
-    });
+    await capture('autollm-campaign-approval.png');
+    await usePhone();
     await evaluate(`document.querySelector('.proposal').scrollIntoView({block:'start'})`);
     assert.ok(
       await evaluate('document.documentElement.scrollWidth <= innerWidth + 2'),
       'Mobile review fits',
     );
-    await writeFile(
-      join(artifacts, 'autollm-campaign-approval-mobile.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-campaign-approval-mobile.png');
     const model = approval.generation.model,
       targets = approval.targets;
     approval.generation.model = 'model-' + 'long'.repeat(50);
@@ -1642,12 +1594,7 @@ try {
       await evaluate(`document.activeElement.textContent.includes('Review trivial cases')`),
       'Tab reaches scope control',
     );
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1100,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+    await useDesktop(1100);
     await clickText('.proposal button', 'Review trivial cases');
     await waitFor(`document.activeElement === document.querySelector('.scope h2')`);
     assert.ok(
@@ -1686,10 +1633,7 @@ try {
       ),
       'both,both',
     );
-    await writeFile(
-      join(artifacts, 'autollm-dataset-editor.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await capture('autollm-dataset-editor.png');
     await evaluate(
       `{ const membership=document.querySelectorAll('app-autollm-dataset-editor select')[1]; membership.value='excluded'; membership.dispatchEvent(new Event('change',{bubbles:true})); }`,
     );
@@ -1729,16 +1673,8 @@ try {
       await evaluate(`document.querySelector('.proposal').textContent.includes('162,900')`),
     );
     assert.equal(approvalMutations.length, 0, 'Scope changes never approve or launch');
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1200,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await writeFile(
-      join(artifacts, 'autollm-campaign-expanded.png'),
-      Buffer.from((await send('Page.captureScreenshot')).data, 'base64'),
-    );
+    await useDesktop(1200);
+    await capture('autollm-campaign-expanded.png');
     await clickText('button', 'Approve 10 trials on 1 host and launch');
     await waitFor(`!document.body.textContent.includes('Review campaign before launch')`);
     assert.deepEqual(approvalMutations, [
@@ -1749,12 +1685,7 @@ try {
   if (process.env.MORK_REPORT_HTML) {
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['http://*', 'https://*'] });
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 1440,
-      height: 1000,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+    await useDesktop(1000);
     await send('Page.navigate', { url: pathToFileURL(resolve(process.env.MORK_REPORT_HTML)).href });
     await waitFor(
       `document.querySelector('#trial-2') && document.body.textContent.includes('Campaign token usage')`,
@@ -1828,15 +1759,10 @@ try {
       await evaluate(`document.documentElement.scrollWidth <= innerWidth`),
       'report fits the viewport',
     );
-    const screenshot = await send('Page.captureScreenshot', { format: 'png' });
-    await writeFile(join(artifacts, 'portable-report.png'), Buffer.from(screenshot.data, 'base64'));
+    await capture('portable-report.png');
     for (const section of ['timing', 'tokens', 'performance']) {
       await evaluate(`document.getElementById('${section}').scrollIntoView()`);
-      const chartScreenshot = await send('Page.captureScreenshot', { format: 'png' });
-      await writeFile(
-        join(artifacts, 'portable-report-' + section + '.png'),
-        Buffer.from(chartScreenshot.data, 'base64'),
-      );
+      await capture('portable-report-' + section + '.png');
     }
     const printed = await send('Page.printToPDF', {
       printBackground: true,
@@ -1845,12 +1771,7 @@ try {
     const pdf = Buffer.from(printed.data, 'base64');
     assert.ok(pdf.subarray(0, 5).toString() === '%PDF-' && pdf.length > 10000);
     await writeFile(join(artifacts, 'portable-report.pdf'), pdf);
-    await send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 1,
-      mobile: true,
-    });
+    await usePhone();
     assert.ok(
       await evaluate(`document.documentElement.scrollWidth <= innerWidth`),
       'mobile report fits viewport',
@@ -1865,6 +1786,7 @@ try {
       progressBars: 3,
       mobile: true,
       autollmComparison: Boolean(server),
+      tspView,
       artifacts,
     }),
   );

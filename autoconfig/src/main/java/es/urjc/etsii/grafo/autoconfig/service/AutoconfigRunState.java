@@ -225,21 +225,9 @@ public class AutoconfigRunState {
             long slowOverrunMillis
     ) {
         var evaluation = runningEvaluation(evaluationId);
-        evaluation.state = EvaluationState.SUCCEEDED;
         evaluation.cost = cost;
         evaluation.timeSeconds = timeSeconds;
-        evaluation.finishedAt = Instant.now();
-        recordSlow(evaluation, slowOverrunMillis);
-
-        running--;
-        succeeded++;
-        var candidate = candidates.get(evaluation.configurationId);
-        candidate.running--;
-        candidate.succeeded++;
-        if (evaluation.slow) {
-            candidate.slow++;
-        }
-        recordEvaluationChange(evaluation);
+        finishEvaluation(evaluation, EvaluationState.SUCCEEDED, slowOverrunMillis);
     }
 
     public synchronized void evaluationRejected(
@@ -249,35 +237,36 @@ public class AutoconfigRunState {
             long slowOverrunMillis
     ) {
         var evaluation = runningEvaluation(evaluationId);
-        evaluation.state = EvaluationState.REJECTED;
         evaluation.reasonCode = code;
         evaluation.message = message;
-        evaluation.finishedAt = Instant.now();
-        recordSlow(evaluation, slowOverrunMillis);
-
-        running--;
-        rejected++;
-        var candidate = candidates.get(evaluation.configurationId);
-        candidate.running--;
-        candidate.rejected++;
-        if (evaluation.slow) {
-            candidate.slow++;
-        }
-        recordEvaluationChange(evaluation);
+        finishEvaluation(evaluation, EvaluationState.REJECTED, slowOverrunMillis);
     }
 
     public synchronized void evaluationFailed(long evaluationId, Throwable throwable) {
         var evaluation = runningEvaluation(evaluationId);
-        evaluation.state = EvaluationState.FAILED;
         evaluation.reasonCode = "EXECUTION_ERROR";
         evaluation.message = safeMessage(throwable);
-        evaluation.finishedAt = Instant.now();
+        finishEvaluation(evaluation, EvaluationState.FAILED, 0);
+    }
 
-        running--;
-        failed++;
+    private void finishEvaluation(MutableEvaluation evaluation, EvaluationState state, long slowOverrunMillis) {
         var candidate = candidates.get(evaluation.configurationId);
+        switch (state) {
+            case SUCCEEDED -> { succeeded++; candidate.succeeded++; }
+            case REJECTED -> { rejected++; candidate.rejected++; }
+            case FAILED -> { failed++; candidate.failed++; }
+            case RUNNING -> throw new IllegalArgumentException("Expected a finished evaluation");
+        }
+        running--;
         candidate.running--;
-        candidate.failed++;
+        evaluation.state = state;
+        evaluation.finishedAt = Instant.now();
+        if (slowOverrunMillis > 0) {
+            evaluation.slow = true;
+            evaluation.slowOverrunMillis = slowOverrunMillis;
+            slow++;
+            candidate.slow++;
+        }
         recordEvaluationChange(evaluation);
     }
 
@@ -731,15 +720,6 @@ public class AutoconfigRunState {
             throw new IllegalStateException("Evaluation %s is already complete".formatted(evaluationId));
         }
         return evaluation;
-    }
-
-    private void recordSlow(MutableEvaluation evaluation, long slowOverrunMillis) {
-        if (slowOverrunMillis <= 0) {
-            return;
-        }
-        evaluation.slow = true;
-        evaluation.slowOverrunMillis = slowOverrunMillis;
-        slow++;
     }
 
     private static String safeMessage(Throwable throwable) {

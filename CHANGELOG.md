@@ -1,10 +1,24 @@
 # Developing
+- (New) [AutoLLM campaigns](docs/features/autollm.md) support local and SSH workers, instance screening, reusable datasets, tuning and paired comparisons. Codex, Claude Code and the dashboard share the same campaign review and approval digest.
+- (New) The experiment dashboard shows live progress, per-instance results, exported files and custom solution views. See the [TSP example](example-tsp/frontend/README.md).
 - (New) CMSA (Construct, Merge, Solve & Adapt) algorithm. See CMSA, CMSAConstructive, CMSASolver and CMSABuilder in the algorithms.cmsa package, and the new metaheuristics/cmsa.md doc page.
 - (New) Properly document TimeControl
-- (New) Docs: example of how to execute experiment on Marenostrum cluster or any other SLURM like cluster.
+- (New) Docs: example of how to execute experiment on Marenostrum cluster or any other SLURM based cluster.
+- (New) Docs: example of how to quickly deploy OpenStack instances using a custom cloud-init file for Mork experiments.
+- (New) Use Context.suspendObjectiveTracking inside a try block to temporarily disable tracking of objective function. Used for example by Strategic Oscillation implementations.
+- (New) Autoconfig improvement: Categorical and ordinal params now pick all values by default if none are explicitly provided and target type is an enum.
+- (New) Autoconfig improvement: Optimize number of generated parameters when algorithm components receive arrays or list of components.
+- (New) Autoconfig improvement: Integrate irace forbidden parameters / combinations with mork
+- (New) Autoconfig improvement: Allow users to provide initial configurations (for example, the current state of the art) for both irace and autoconfig modes.
+- (New) AlgorithmBuilder::buildFromStringParams(name, config) that sets a custom algorithm name (by default a rando one is generated).
+- (New) Experimental Moocore Java module: fast multiobjective metrics without using native C libraries or bridges to other programming languages. 
+- (New) Function to score move deltas was optional but not obvious, added two new Objective overloads: Objective::ofMinimizing(name, function), Objective::ofMaximizing(name, function)
+- (Changed) MultiStart algorithm validates the first candidate and potential improvements by default. Set `solver.validate-restarts=false` to skip these checks in automatic wrappers used in irace, autollm or autoconfig; or configure via MultiStartBuilder::withRestartValidation for your own instances if you do not want this behavior. Final solution validation still runs.
+- (Fix) Execution journaling no longer counts against the algorithm's time budget in comparisons.
 - (Breaking) Remove the obsolete `irace.shell` property; R execution is selected through `RLangRunner` implementations.
-- (Breaking) Replace Spring-annotated Mork event listener methods with direct `MorkEventListener` implementations.
-- (Breaking) Reimplement TimeStats, do not keep in memory, flush them to CSV files. New docs page.
+- (Breaking) Custom `SolutionSerializer.export(String, String, WorkUnitResult)` implementations must return the exported files as a `List<Path>`. The writer overload is unchanged.
+- (Breaking) Replace Spring-annotated Mork event listener methods with direct `MorkEventListener` implementations. To migrate just replace the annotation.
+- (Breaking) TimeStats now writes timing data to CSV. Remove the `timeData` argument from `WorkUnitResult` construction if you manually built it and read the CSV files for component timings.
 - (Fix) Instance paths did not work in --irace or --autoconfig if path was a file with a list of paths instead of a directory.
 - (Fix) Progress bar in console was drawn incorrectly while printing logs to console.
 - (Fix) Make the custom `BitSet` follow the `Set` equality and hash-code contract, with specialized fast paths for `BitSet` instances.
@@ -13,14 +27,7 @@
 - (Fix) Build Excel pivot table from the generated raw-data table instead of reserving rows beforehand.
 - (Fix) Move artifact signing to a specific profile
 - (Fix) If running autoconfig/irace with port 0 (random port), find the correct port and correctly replace it in the scenario file.
-- (New) Use Context.suspendObjectiveTracking inside a try block to temporarily disable tracking of objective function. Used for example by Strategic Oscillation implementations.
-- (New) Autoconfig improvement: Categorical and ordinal params now pick all values by default if none are explicitly provided and target type is an enum.
-- (New) Autoconfig improvement: Optimize number of generated parameters when algorithm components receive arrays or list of components.
-- (New) Autoconfig improvement: Integrate irace forbidden parameters / combinations with mork
-- (New) Autoconfig improvement: Allow users to provide initial configurations (for example, the current state of the art) for both irace and autoconfig modes.
-- (New) AlgorithmBuilder::buildFromStringParams(name, config) that sets a custom algorithm name (by default a rando one is generated).
-- (New) Experimental Moocore Java module
-- (New) Function to score move deltas was optional but not obvious, added two new Objective overloads: Objective::ofMinimizing(name, function), Objective::ofMaximizing(name, function)
+
 
 # v0.22
 - (Breaking) Simplify VNS implementation. New doc page for VNS.

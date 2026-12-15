@@ -957,12 +957,12 @@ export class AutoLlmStore {
       this.targetStatus.set(await this.client.probeTarget(config));
     });
   }
-  async action(action: 'start' | 'resume' | 'cancel', targets: string[] = []): Promise<void> {
+  async action(action: 'resume' | 'cancel'): Promise<void> {
     await this.operate(async () => {
       const id = this.selectedId();
-      const campaign = await this.client.action(id, action, targets);
+      const campaign = await this.client.action(id, action);
       await this.acceptReceipt(campaign);
-      if (action === 'start' || action === 'resume') this.active.set(id);
+      if (action === 'resume') this.active.set(id);
       await this.refreshRecovery();
     });
   }

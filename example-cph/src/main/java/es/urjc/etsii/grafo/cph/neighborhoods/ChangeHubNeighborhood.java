@@ -34,9 +34,9 @@ public class ChangeHubNeighborhood extends Neighborhood<ChangeHubMove, CPHSoluti
         int numNodes = solution.getInstance().getNumNodes();
 
         Stream<ChangeHubMove> moves = solution.getHubs().stream()
-                .flatMap(oldHub -> IntStream.range(0, numNodes).boxed()
+                .flatMap(oldHub -> IntStream.range(0, numNodes)
                         .filter(newHub -> !solution.isHub(newHub))
-                        .map(newHub -> new ChangeHubMove(solution, oldHub, newHub)));
+                        .mapToObj(newHub -> new ChangeHubMove(solution, oldHub, newHub)));
 
         if (randomized) {
             List<ChangeHubMove> list = moves.collect(Collectors.toList());

@@ -1,5 +1,7 @@
 package es.urjc.etsii.grafo.autoconfig.autollm;
 
+import tools.jackson.databind.JsonNode;
+
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -10,7 +12,7 @@ public final class CodexEvidenceUtil {
     private CodexEvidenceUtil() {}
 
     public record Before(String codexHome, boolean known, Map<String, Set<String>> responseIds, Map<String,Tokens> counters) {}
-    public record Cli(String sessionId, boolean completed, List<Map<String,Object>> usage) {}
+    public record Cli(String sessionId, boolean completed, List<Map<String,Object>> usage, JsonNode error) {}
     private record Session(Path path, String id, String parent, String cwd, String version) {}
     private static class Parsed {
         final Map<String, Tokens> responses = new LinkedHashMap<>();
@@ -130,22 +132,31 @@ public final class CodexEvidenceUtil {
     /** CLI tool events can be large; retain only control events while streaming the log. */
     public static Cli cli(Path file) {
         String thread = null; boolean completed = false;
+        JsonNode error = null;
         var usage = new ArrayList<Map<String,Object>>();
-        if (!AutoLlmEvidenceFiles.exists(file)) return new Cli(null, false, usage);
+        if (!AutoLlmEvidenceFiles.exists(file)) return new Cli(null, false, usage, null);
         try (var reader = AutoLlmEvidenceFiles.reader(file)) {
             for (String line; (line = reader.readLine()) != null;) {
                 Map<String,Object> event;
                 try { event = AutoLlmFileUtil.parseObject(line); } catch (RuntimeException e) { continue; /* Interrupted output remains in the raw log. */ }
-                if ("thread.started".equals(event.get("type")) && event.get("thread_id") instanceof String actual) {
-                    if (thread != null && !thread.equals(actual)) throw new IllegalStateException("Codex emitted multiple conversation IDs");
-                    thread = actual;
-                }
-                if ("turn.completed".equals(event.get("type"))) {
-                    completed = true;
-                    if (event.get("usage") instanceof Map<?,?> reported) usage.add(AutoLlmFileUtil.objectMap(reported));
+                if (event == null || !(event.get("type") instanceof String type)) continue;
+                switch (type) {
+                    case "thread.started" -> {
+                        if (!(event.get("thread_id") instanceof String actual)) continue;
+                        if (thread != null && !thread.equals(actual)) throw new IllegalStateException("Codex emitted multiple conversation IDs");
+                        thread = actual;
+                    }
+                    case "turn.started" -> error = null;
+                    case "turn.completed" -> {
+                        completed = true;
+                        error = null;
+                        if (event.get("usage") instanceof Map<?,?> reported) usage.add(AutoLlmFileUtil.objectMap(reported));
+                    }
+                    case "error" -> error = AutoLlmFileUtil.JSON.valueToTree(event);
+                    case "turn.failed" -> error = AutoLlmFileUtil.JSON.valueToTree(event.get("error"));
                 }
             }
-            return new Cli(thread, completed, usage);
+            return new Cli(thread, completed, usage, error);
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
     private static ArchiveException failure(Path output, String thread, List<Map<String,Object>> cli, String message, Throwable cause) {

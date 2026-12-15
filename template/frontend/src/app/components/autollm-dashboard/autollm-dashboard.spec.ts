@@ -17,7 +17,6 @@ import { timedAttempt, timedTrial, timingEpoch } from '../../testing/autollm-tim
 import {
   AutoLlmComparison,
   ComparisonInstance,
-  AutoLlmActivity,
   AutoLlmCampaign,
   AutoLlmConfig,
   AutoLlmTrial,
@@ -583,9 +582,10 @@ describe('AutoLLM dashboard', () => {
     fixture.componentInstance.executionTarget({ target: { value: 'SSH' } } as unknown as Event);
     fixture.componentInstance.addServer();
     expect(store.config()?.execution.ssh?.servers).toHaveLength(2);
-    fixture.componentInstance.update('execution.ssh.servers.1.host', {
-      target: { value: 'second' },
-    } as unknown as Event);
+    fixture.componentInstance.updateServer(1, {
+      ...store.config()!.execution.ssh!.servers[1],
+      host: 'second',
+    });
     expect(store.config()?.execution.ssh?.servers[1].host).toBe('second');
     fixture.componentInstance.advanced({
       target: { value: JSON.stringify({ execution: { ssh: { runnerArtifact: '/runner.jar' } } }) },
@@ -991,9 +991,10 @@ describe('AutoLLM dashboard', () => {
       'server-1',
     ]);
     expect(store.config()?.execution.ssh?.screeningServerId).toBe('server-2');
-    component.update('execution.ssh.servers.0.id', {
-      target: { value: 'renamed' },
-    } as unknown as Event);
+    component.updateServer(0, {
+      ...store.config()!.execution.ssh!.servers[0],
+      id: 'renamed',
+    });
     expect(store.config()?.execution.ssh?.screeningServerId).toBe('renamed');
   });
   it('links local preparation to its actual build log', async () => {

@@ -137,10 +137,27 @@ class NormalExperimentRunStateTest {
     }
     @Test void largeChartsAreSampledButStatisticsAndResultQueriesAreExact() {
         prepare(1, 5001);
-        for (int i = 0; i < 5001; i++) { var unit = unit("instance-0", i); state.started(unit); finish(unit, true, i); }
+        for (int i = 0; i < 5001; i++) {
+            var unit = unit("instance-0", i);
+            state.started(unit);
+            double score = switch (i) {
+                case 2 -> -1;
+                case 3 -> 6000;
+                default -> i;
+            };
+            finish(unit, i != 1, score);
+        }
         var detail = state.instance(run(), instanceId(), "Cost");
         assertTrue(detail.sampled()); assertEquals(5001, detail.resultCount()); assertTrue(detail.results().size() <= 4000);
-        assertEquals(5001, detail.algorithms().getFirst().objective().count());
+        var stats = detail.algorithms().getFirst().objective();
+        assertEquals(5000, stats.count());
+        assertEquals(-1.0, stats.best());
+        assertEquals(6000.0, stats.worst());
+        // The first bucket keeps its endpoints, the failed run and both score extrema in planned order.
+        var ordinals = new ArrayList<Integer>();
+        for (var row : detail.results().subList(0, 5)) ordinals.add(row.ordinal());
+        assertEquals(List.of(1, 2, 3, 4, 7), ordinals);
+        assertEquals(NormalExperimentRunState.WorkState.FAILED, detail.results().get(1).state());
         assertEquals(5001, state.results(run(), instanceId(), null, null, null, NormalExperimentRunState.ResultOrder.PLANNED, 0, 25).total());
         assertEquals(5001, detail.results().getLast().ordinal());
     }

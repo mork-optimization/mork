@@ -1,8 +1,6 @@
 package es.urjc.etsii.grafo.autoconfig.autollm;
 
 import tools.jackson.databind.JsonNode;
-import java.io.*;
-import java.nio.file.Path;
 import java.time.*;
 import java.util.Locale;
 import java.util.function.DoubleSupplier;
@@ -14,22 +12,7 @@ public final class GenerationCapacityUtil {
     public static final class CapacityException extends IllegalStateException {
         public CapacityException(String message) { super(message); }
     }
-    public static CapacityException detect(Path output) {
-        JsonNode error = null;
-        Path log = output.resolve("stdout.log");
-        if (!AutoLlmEvidenceFiles.exists(log)) return null;
-        try (var reader = AutoLlmEvidenceFiles.reader(log)) {
-            for (String line; (line = reader.readLine()) != null;) {
-                JsonNode event;
-                try { event = AutoLlmFileUtil.JSON.readTree(line); } catch (RuntimeException ignored) { continue; }
-                switch (event.path("type").asString("")) {
-                    case "turn.started", "turn.completed" -> error = null;
-                    case "error" -> error = event;
-                    case "turn.failed" -> error = event.path("error");
-                    default -> { }
-                }
-            }
-        } catch (IOException e) { throw new UncheckedIOException(e); }
+    static CapacityException detect(JsonNode error) {
         if (error == null) return null;
         String message = error.path("message").asString("");
         String code = error.path("code").asString("");

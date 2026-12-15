@@ -1,6 +1,6 @@
-import { ObjectiveMode } from './Events';
 import { SolutionViewResult } from '../../extension-api/public-api';
 
+export type ObjectiveMode = 'MINIMIZE' | 'MAXIMIZE';
 export type ExecutionPhase =
   | 'IDLE'
   | 'PLANNING'

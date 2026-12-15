@@ -404,12 +404,6 @@ export interface AutoLlmComparison {
   [key: string]: unknown;
 }
 
-export interface EffectiveConfiguration {
-  configuration: AutoLlmConfig;
-  errors: string[];
-  summary: Record<string, unknown>;
-  digest: string;
-}
 export interface ApprovalDifference {
   path: string;
   reviewed: unknown;

@@ -2,6 +2,7 @@ package es.urjc.etsii.grafo.autoconfig.autollm;
 
 import org.springframework.stereotype.Service;
 import org.springframework.core.env.Environment;
+import tools.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.*;
@@ -73,7 +74,7 @@ public class GenerationTaskRunner {
         if (process.exitCode() != 0) return null;
         try {
             return completedResult(output, sessionId, process, Instant.parse(
-                    AutoLlmFileUtil.JSON.readTree(read(output.resolve("generation-launch.json"))).path("startedAt").asString()));
+                    AutoLlmFileUtil.read(output.resolve("generation-launch.json"), JsonNode.class).path("startedAt").asString()));
         } catch (AutoLlmFailureUtil.StageException e) {
             if (!e.failure().code().startsWith("GENERATION_")) throw e;
             return null;
@@ -81,11 +82,8 @@ public class GenerationTaskRunner {
     }
     private GenerationBackend backend(Path output) {
         if (!Files.isRegularFile(output.resolve("generation-launch.json"))) throw new GenerationEvidence.ArchiveException("Generation launch identity is missing", null);
-        var agent = AutoLlmFileUtil.JSON.readTree(read(output.resolve("generation-launch.json"))).path("agent").asString();
+        var agent = AutoLlmFileUtil.read(output.resolve("generation-launch.json"), JsonNode.class).path("agent").asString();
         return switch (AutoLlmConfig.Agent.valueOf(agent)) { case CODEX -> codexBackend; case CLAUDE_CODE -> claudeBackend; };
-    }
-    private static String read(Path file) {
-        try { return Files.readString(file); } catch (IOException e) { throw new UncheckedIOException(e); }
     }
     private Result completedResult(Path output, String sessionId, AutoLlmProcessRunner.Result result, Instant startedAt) {
         String actualThread = backend(output).completed(output, sessionId, result, startedAt);

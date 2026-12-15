@@ -115,7 +115,7 @@ Transport metadata remains in `EventEnvelope`; payload objects are never modifie
 
 The backend records actual starts and completions before ordered export handling. Successful and failed results count as completed repetitions; cancelled work does not. Failed/missing/non-finite scores do not enter statistics or best calculations. The first ordered status objective is selected by default; switching changes raw scores, references, best-across-repetitions, distributions, runtime plots and best-result selection using `MINIMIZE`/`MAXIMIZE`.
 
-All instances are server-paginated. The browser caches at most ten visited details and refreshes chart data at most every two seconds, with immediate selection/reconnect/final updates. Large charts are labelled sampled; statistics and result exports remain exact. See [normal experiment monitoring](normal-experiment-monitoring.md) for APIs, counter semantics and solution-view retention.
+All instances are server-paginated. The browser caches at most ten visited details and refreshes chart data at most every two seconds, with immediate selection/reconnect/final updates. Large charts are labelled sampled. Statistics and result exports remain exact. Select **Best result** to inspect a retained solution. See [custom solution rendering](https://github.com/mork-optimization/mork/blob/master/template/frontend/README.md#custom-solution-rendering) for retention limits.
 
 From `template/frontend`, run `npm start` for development, `npm run typecheck`, `npm test`, or `npm run build`. Release builds use `npm run build:static` and commit the generated `template/src/main/resources/static` files so generated projects require no Node.js installation.
 

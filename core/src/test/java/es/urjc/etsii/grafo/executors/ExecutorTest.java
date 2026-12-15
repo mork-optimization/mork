@@ -27,6 +27,8 @@ import es.urjc.etsii.grafo.testutil.TestInstance;
 import es.urjc.etsii.grafo.testutil.TestMove;
 import es.urjc.etsii.grafo.testutil.TestSolution;
 import es.urjc.etsii.grafo.util.Context;
+import es.urjc.etsii.grafo.util.ExecutionJournalUtil;
+import es.urjc.etsii.grafo.util.TimeControl;
 import es.urjc.etsii.grafo.util.random.RandomType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -203,6 +205,31 @@ class ExecutorTest {
         assertEquals(2, algorithm.calls.get());
         verify(ioManager, never()).exportSolution(any(), any());
         verifyNoInteractions(warmupExecutor.timeStats);
+    }
+
+    @Test
+    void solverClockExcludesJournalWrites() {
+        executor.solverConfig.setRandomType(RandomType.DEFAULT);
+        var algorithm = new CountingAlgorithm("timed") {
+            @Override
+            public TestSolution algorithm(TestInstance instance) {
+                assertTrue(TimeControl.isEnabled());
+                return super.algorithm(instance);
+            }
+        };
+        var work = new WorkUnit<>(java.util.UUID.randomUUID(), "exp", "inst1", algorithm, 0);
+        try (var journal = mockStatic(ExecutionJournalUtil.class)) {
+            journal.when(ExecutionJournalUtil::enabled).thenReturn(true);
+            journal.when(() -> ExecutionJournalUtil.withMetadata(any())).thenAnswer(call -> call.getArgument(0));
+            journal.when(() -> ExecutionJournalUtil.phase(anyString(), anyString(), anyLong(), anyMap()))
+                    .thenAnswer(call -> {
+                        assertFalse(TimeControl.isEnabled(), "Clock running during " + call.getArgument(1));
+                        return null;
+                    });
+            assertTrue(executor.doWork(work, 10, true).success());
+            journal.verify(() -> ExecutionJournalUtil.phase(eq(work.resultId().toString()), eq("RUNNING"), eq(10L), anyMap()));
+        }
+        assertFalse(TimeControl.isEnabled());
     }
 
     @Test

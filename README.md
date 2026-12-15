@@ -90,13 +90,13 @@ Releases require a clean Git working tree, a configured GPG key with a primed ag
 Specify both the release version and the following development version:
 
 ```shell
-./release.sh 0.23.1 0.24-SNAPSHOT
+./release.sh 0.23 0.24-SNAPSHOT
 ```
 
 Validate the version changes and release preparation without committing, tagging, pushing, signing, or deploying:
 
 ```shell
-./release.sh --dry-run 0.23.1 0.24-SNAPSHOT
+./release.sh --dry-run 0.23 0.24-SNAPSHOT
 ```
 
 Dry-run files are intentionally left for inspection and can be removed with `./mvnw release:clean`. The real release

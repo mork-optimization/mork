@@ -24,22 +24,7 @@ public final class GenerationQuotaUtil {
     }
     private GenerationQuotaUtil() {}
 
-    public static QuotaLimitException detect(Path output, Instant startedAt, Instant now, ZoneId zone) {
-        JsonNode error = null;
-        Path log = output.resolve("stdout.log");
-        if (!AutoLlmEvidenceFiles.exists(log)) return null;
-        try (var reader = AutoLlmEvidenceFiles.reader(log)) {
-            for (String line; (line = reader.readLine()) != null;) {
-                JsonNode event = parse(line);
-                if (event == null) continue;
-                switch (event.path("type").asString("")) {
-                    case "turn.started", "turn.completed" -> error = null;
-                    case "error" -> error = event;
-                    case "turn.failed" -> error = event.path("error");
-                    default -> { }
-                }
-            }
-        } catch (IOException e) { throw new UncheckedIOException(e); }
+    static QuotaLimitException detect(JsonNode error, Path output, Instant startedAt, Instant now, ZoneId zone) {
         if (error == null) return null;
         String message = error.path("message").asString("");
         String normalized = message.replace('\u2019', '\'').toLowerCase(Locale.ROOT);
@@ -66,7 +51,7 @@ public final class GenerationQuotaUtil {
     private static Instant archivedReset(Path output, Instant now) {
         Path evidence = output.resolve("evidence.json");
         if (!Files.isRegularFile(evidence)) return null;
-        var archive = AutoLlmFileUtil.JSON.readTree(read(evidence));
+        var archive = AutoLlmFileUtil.read(evidence, JsonNode.class);
         var latest = new LinkedHashMap<String, JsonNode>();
         for (var conversation : archive.path("conversations")) {
             if (!conversation.path("sessionId").asString("").equals(archive.path("sessionId").asString(""))) continue;
@@ -90,10 +75,6 @@ public final class GenerationQuotaUtil {
             } catch (DateTimeException ignored) { /* Invalid reset metadata uses the fallback. */ }
         }
         return reset;
-    }
-    private static String read(Path file) {
-        try { return Files.readString(file); }
-        catch (IOException e) { throw new UncheckedIOException(e); }
     }
     private static JsonNode parse(String line) {
         try { return AutoLlmFileUtil.JSON.readTree(line); }

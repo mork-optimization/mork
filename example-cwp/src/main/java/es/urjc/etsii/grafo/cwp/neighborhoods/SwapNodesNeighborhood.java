@@ -31,9 +31,9 @@ public class SwapNodesNeighborhood extends Neighborhood<SwapNodesMove, CWPSoluti
         int numNodes = solution.getInstance().getNumNodes();
 
         Stream<SwapNodesMove> moves = solution.getOrder().stream()
-                .flatMap(oldNode -> IntStream.range(0, numNodes).boxed()
-                        .filter(newNode -> oldNode != newNode.intValue())
-                        .map(newNode -> new SwapNodesMove(solution, oldNode, newNode)));
+                .flatMap(oldNode -> IntStream.range(0, numNodes)
+                        .filter(newNode -> oldNode != newNode)
+                        .mapToObj(newNode -> new SwapNodesMove(solution, oldNode, newNode)));
 
         if (randomized) {
             List<SwapNodesMove> list = moves.collect(Collectors.toList());

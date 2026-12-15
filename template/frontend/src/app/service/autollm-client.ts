@@ -81,17 +81,11 @@ export class AutoLlmClient {
   objectives(): Promise<ObjectiveModes> {
     return this.get('/objectives');
   }
-  validate(config: AutoLlmConfig): Promise<{ valid: boolean; errors: string[] }> {
-    return this.post('/validate', config);
-  }
   probeTarget(config: AutoLlmConfig): Promise<Record<string, unknown>> {
     return this.post('/targets/probe', config);
   }
   targetProbe(id: string): Promise<Record<string, unknown>> {
     return this.get(`/targets/probes/${encodeURIComponent(id)}`);
-  }
-  list(): Promise<{ active: string; campaigns: AutoLlmCampaign[] }> {
-    return this.get('/campaigns');
   }
   picker(selected: string): Promise<{
     active: string;
@@ -119,7 +113,7 @@ export class AutoLlmClient {
   }
   async create(config: AutoLlmConfig): Promise<AutoLlmCampaign> {
     const receipt = await this.post<{ id: string }>('/campaigns', config);
-    return this.get(`/campaigns/${encodeURIComponent(receipt.id)}/status`);
+    return this.status(receipt.id);
   }
   private reviewQuery(previous?: ReviewIdentity): string {
     const params = new URLSearchParams({ view: 'review' });
@@ -152,32 +146,26 @@ export class AutoLlmClient {
       120000,
     );
   }
-  async applyFinalScope({ id, digest, includeTrivial }: FinalScope): Promise<AutoLlmCampaign> {
+  applyFinalScope({ id, digest, includeTrivial }: FinalScope): Promise<AutoLlmCampaign> {
+    return this.replaceDraft(id, 'final-scope', { digest, includeTrivial });
+  }
+  reviseDataset(id: string, selection: DatasetSelection): Promise<AutoLlmCampaign> {
+    return this.replaceDraft(id, 'dataset', selection);
+  }
+  editDraft(id: string, config: AutoLlmConfig): Promise<AutoLlmCampaign> {
+    return this.replaceDraft(id, 'draft', config);
+  }
+  private async replaceDraft(
+    id: string,
+    operation: 'final-scope' | 'dataset' | 'draft',
+    body: unknown,
+  ): Promise<AutoLlmCampaign> {
     const receipt = await firstValueFrom(
       this.http
-        .put<CampaignReceipt>(`${this.base}/campaigns/${encodeURIComponent(id)}/final-scope`, {
-          digest,
-          includeTrivial,
-        })
+        .put<CampaignReceipt>(`${this.base}/campaigns/${encodeURIComponent(id)}/${operation}`, body)
         .pipe(takeUntilDestroyed(this.destroy)),
     );
     return this.status(receipt.id);
-  }
-  async reviseDataset(id: string, selection: DatasetSelection): Promise<AutoLlmCampaign> {
-    const receipt = await firstValueFrom(
-      this.http
-        .put<{ id: string }>(`${this.base}/campaigns/${encodeURIComponent(id)}/dataset`, selection)
-        .pipe(takeUntilDestroyed(this.destroy)),
-    );
-    return this.get(`/campaigns/${encodeURIComponent(receipt.id)}/status`);
-  }
-  async editDraft(id: string, config: AutoLlmConfig): Promise<AutoLlmCampaign> {
-    const receipt = await firstValueFrom(
-      this.http
-        .put<{ id: string }>(`${this.base}/campaigns/${encodeURIComponent(id)}/draft`, config)
-        .pipe(takeUntilDestroyed(this.destroy)),
-    );
-    return this.get(`/campaigns/${encodeURIComponent(receipt.id)}/status`);
   }
   amendTrials(id: string, trials: number, previous?: ReviewIdentity): Promise<CampaignReview> {
     return this.post(
@@ -269,9 +257,6 @@ export class AutoLlmClient {
   failTrial(id: string, trial: number, reason: string): Promise<CampaignReceipt> {
     return this.post(`/campaigns/${encodeURIComponent(id)}/trials/${trial}/fail`, { reason });
   }
-  effective(config: AutoLlmConfig): Promise<import('../model/autollm').EffectiveConfiguration> {
-    return this.post('/effective-config', config);
-  }
   cleanupPlan(
     selection: import('../model/autollm').CleanupSelection,
   ): Promise<import('../model/autollm').CleanupPlan> {
@@ -279,9 +264,6 @@ export class AutoLlmClient {
   }
   cleanupApply(digest: string): Promise<import('../model/autollm').CleanupReceipt> {
     return this.post('/cleanup/apply', { digest });
-  }
-  cleanupStatus(digest: string): Promise<import('../model/autollm').CleanupReceipt> {
-    return this.get(`/cleanup/status?digest=${encodeURIComponent(digest)}`);
   }
   summary(id: string): Promise<Record<string, unknown>> {
     return this.get(`/campaigns/${encodeURIComponent(id)}/summary`);

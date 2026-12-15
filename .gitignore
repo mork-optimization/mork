@@ -58,3 +58,10 @@ log.txt
 
 # Mork-managed local data (including approved datasets and benchmark measurements)
 .mork/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# scratch doc file
+tmp.md

@@ -276,12 +276,29 @@ class OperatorClientTest(unittest.TestCase):
                     client.backend(args)
                 launch.assert_not_called()
 
+    def test_saved_process_distinguishes_reused_and_unreadable_pids(self):
+        saved = {"pid": 42, "command": ["java", "-jar", "app.jar", "--autollm"]}
+        with patch.object(client.subprocess, "run") as process:
+            process.return_value = SimpleNamespace(returncode=0, stdout="java -jar app.jar --autollm")
+            self.assertEqual((True, True), client.saved_process(saved))
+            process.return_value.stdout = "another command"
+            self.assertEqual((True, False), client.saved_process(saved))
+            process.return_value.stdout = ""
+            self.assertEqual((True, None), client.saved_process(saved))
+            process.return_value = SimpleNamespace(returncode=1, stderr="")
+            self.assertEqual((False, False), client.saved_process(saved))
+            process.return_value.stderr = "ps failed"
+            with self.assertRaisesRegex(RuntimeError, "Unable to check"):
+                client.saved_process(saved)
+
     def test_status_reads_saved_work_without_mutation(self):
         campaign = {"id": "saved", "status": "NEEDS_ATTENTION", "checkedAt": "now", "errors": {}, "partial": False, "trials": [{"number": 1, "status": "BLOCKED", "repairTurns": 0}]}
         args = SimpleNamespace(workspace="/work", campaign="saved", timeout=10)
         with patch.object(client, "request", return_value=campaign) as request:
             result = client.status(args, "http://localhost")
-        self.assertEqual(result["campaign"]["status"], "NEEDS_ATTENTION")
+        self.assertEqual(result["campaign"], campaign)
+        self.assertNotIn("progress", result)
+        self.assertNotIn("progressErrors", result)
         request.assert_called_once_with("http://localhost", "/campaigns/saved/observation", timeout=10)
 
     def test_backend_waits_for_ready_mode_and_starts_without_workloads(self):
@@ -346,6 +363,8 @@ class OperatorClientTest(unittest.TestCase):
         _, output, request = self.cli([*args, "--format", "json"], [result])
         self.assertNotIn("includeInstances", request.call_args.args[1])
         self.assertEqual(result, json.loads(output))
+        with self.assertRaisesRegex(RuntimeError, "paired comparison coverage"):
+            self.cli(args, [{"trials": []}])
         _, _, request = self.cli([*args, "--instances"], [result])
         self.assertNotIn("includeInstances", request.call_args.args[1])
 
@@ -458,6 +477,24 @@ class OperatorClientTest(unittest.TestCase):
         path = root / ("config.yml" if spring else "config.json")
         path.write_text(json.dumps({"autollm": value} if spring else value))
         return str(path)
+
+    def test_invalid_campaign_remains_unsuccessful_when_saved(self):
+        with tempfile.TemporaryDirectory() as self.root:
+            config = self.configuration_file(Path(self.root))
+            destination = Path(self.root) / "validation.json"
+            result = {"valid": False, "errors": ["missing SOTA"]}
+            code, output, _ = self.cli(["campaign", "validate", "--config", config, "--output", str(destination)], [result])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output)["output"], str(destination.resolve()))
+            self.assertEqual(json.loads(destination.read_text()), result)
+
+    def test_global_json_applies_to_watch_and_compare(self):
+        self.root = "/work"
+        _, output, _ = self.cli(["--json", "watch", "--screening", "saved", "--once"], [{"status": "DRAFT"}])
+        self.assertEqual([json.loads(line)["type"] for line in output.splitlines()], ["status", "watch-ended"])
+        result = {"trials": [], "excluded": {}}
+        _, output, _ = self.cli(["--json", "compare", "--campaign", "saved", "--objective", "Cost"], [result])
+        self.assertEqual(json.loads(output), result)
 
     def test_campaign_validation_reports_invalid_configuration_with_nonzero_exit(self):
         with tempfile.TemporaryDirectory() as self.root:
@@ -572,6 +609,9 @@ class OperatorClientTest(unittest.TestCase):
                      ["campaign", "final-scope", "--id", "saved", "--undo", "--include-trivial"],
                      ["config", "--base", "config.json", "--agent", "CODEX", "--output", "out.json"],
                      ["screening", "approve", "--id", "selection", "--proposal-sha256", "latest"],
+                     ["backend", "start", "--jar", "app.jar", "--cwd", ".", "--timeout", "nan"],
+                     ["backend", "start", "--jar", "app.jar", "--cwd", ".", "--port", "65536"],
+                     ["cleanup", "status", "--digest", "../escape"],
                      ["watch", "--timeout", "nan"], ["watch", "--interval", "0"],
                      ["watch", "--campaign", "one", "--screening", "two"],
                      ["trial", "fail", "--campaign", "saved", "--number", "9"],
@@ -809,8 +849,10 @@ class CampaignV8OutputTest(unittest.TestCase):
         self.assertEqual(result["screening"]["id"], "screening-id")
         self.assertNotIn("Campaign none", client.status_table(result))
         self.assertEqual(request.call_args.args[1], "/screenings/screening-id")
-        value = {"baseUrl": "localhost", "checkedAt": "now", "campaign": {"id": "id", "status": "RUNNING", "trials": [{"number": 1, "status": "WAITING_FOR_CAPACITY"}]},
-                 "progress": {"1": {"capacityWait": {"retries": 2, "nextRetryAt": "soon", "deadline": "later"}, "quotaRetryAt": "tomorrow"}}, "partial": False, "errors": {}}
+        progress = {"capacityWait": {"retries": 2, "nextRetryAt": "soon", "deadline": "later"}, "quotaRetryAt": "tomorrow"}
+        trial = {"number": 1, "status": "WAITING_FOR_CAPACITY", "progress": progress}
+        value = {"baseUrl": "localhost", "checkedAt": "now", "partial": False,
+                 "campaign": {"id": "id", "status": "RUNNING", "trials": [trial]}}
         self.assertIn("retry 2 at soon", client.status_table(value))
         self.assertIn("tomorrow", client.status_table(value))
 
@@ -836,9 +878,9 @@ class CampaignV8OutputTest(unittest.TestCase):
             client.write_json(receipts / (digest + ".receipt.json"), receipt)
             args = SimpleNamespace(command="cleanup", action="status", digest=digest, workspace=str(workspace))
             self.assertEqual(receipt, client.cleanup_local(args))
-            args.digest = "../escape"
-            with self.assertRaises(Exception):
-                client.cleanup_local(args)
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                client.main(["--workspace", str(workspace), "cleanup", "apply", "--digest", "../escape"])
+            self.assertEqual(error.exception.code, 2)
 
     def test_remote_assignments_stream_directly_to_combined_output(self):
         import io
@@ -853,7 +895,7 @@ class CampaignV8OutputTest(unittest.TestCase):
                                    assignment=None, all_assignments=True, response_output=str(path))
             payload = b'{"jobs":"' + b'x' * 3_000_000 + b'"}'
             with patch.object(client, "urlopen", side_effect=lambda *a, **k: Response(payload)):
-                result = client.operator(args, "http://localhost")
+                result = client.remote(args, "http://localhost")
             self.assertTrue(result["streamed"])
             self.assertEqual({"1", "2"}, set(json.loads(path.read_text())))
 

@@ -24,7 +24,6 @@ export class EventClient {
   private readonly destroyRef = inject(DestroyRef);
   private readonly envelopeSubject = new Subject<MorkEventEnvelope>();
   private readonly connectedSubject = new Subject<void>();
-  private readonly disconnectedSubject = new Subject<void>();
   private readonly errorSubject = new Subject<unknown>();
   private readonly stateSubject = new BehaviorSubject<EventConnectionState>('connecting');
   private readonly pending = new Map<string, MorkEventEnvelope>();
@@ -40,7 +39,6 @@ export class EventClient {
   private cursor = -1;
   readonly envelopes$: Observable<MorkEventEnvelope> = this.envelopeSubject.asObservable();
   readonly connected$: Observable<void> = this.connectedSubject.asObservable();
-  readonly disconnected$: Observable<void> = this.disconnectedSubject.asObservable();
   readonly errors$: Observable<unknown> = this.errorSubject.asObservable();
   readonly state$: Observable<EventConnectionState> = this.stateSubject.asObservable();
   get lastEventId(): number {
@@ -80,7 +78,6 @@ export class EventClient {
       this.connected = false;
       this.generation++;
       this.stateSubject.next('disconnected');
-      this.disconnectedSubject.next();
       this.clearTimer();
     };
     client.onWebSocketError = (error) => this.fail(error);

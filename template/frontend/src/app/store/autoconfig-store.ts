@@ -132,7 +132,6 @@ export class AutoconfigStore {
   readonly instanceSummaries: Signal<readonly InstanceEvaluationSummary[]> = computed(() =>
     AutoconfigChartUtil.instanceSummaries(this.evaluationsSignal()),
   );
-  readonly recentEvaluations = computed(() => this.evaluationsSignal().slice(-100).reverse());
   readonly unseenAlertCount = computed(() => {
     let unseen = 0;
     for (const alert of this.alertsSignal()) {

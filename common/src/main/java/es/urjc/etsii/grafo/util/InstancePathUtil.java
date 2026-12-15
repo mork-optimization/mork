@@ -2,7 +2,6 @@ package es.urjc.etsii.grafo.util;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -13,7 +12,7 @@ public final class InstancePathUtil {
     private InstancePathUtil() {}
 
     public static String resolve(Path parent, String token) {
-        int split = token.indexOf('!');
+        int split = token.indexOf(Compression.SEP);
         String container = split < 0 ? token : token.substring(0, split);
         return parent.resolve(container).toAbsolutePath().normalize() + (split < 0 ? "" : token.substring(split));
     }
@@ -22,10 +21,13 @@ public final class InstancePathUtil {
         Path path = Path.of(input).toAbsolutePath().normalize();
         var result = new ArrayList<String>();
         if (Files.isRegularFile(path) && input.endsWith(".index")) {
-            try {
-                for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
-                    line = line.replaceFirst("^\\uFEFF", "").trim();
-                    if (!line.isBlank() && !line.startsWith("#")) result.add(IOUtil.checkLoadPathExists(resolve(path.getParent(), line)));
+            try (var reader = Files.newBufferedReader(path)) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.startsWith("\uFEFF")) line = line.substring(1);
+                    line = line.trim();
+                    if (line.isBlank() || line.startsWith("#")) continue;
+                    result.add(IOUtil.checkLoadPathExists(resolve(path.getParent(), line)));
                 }
             } catch (IOException e) { throw new UncheckedIOException(e); }
         } else {

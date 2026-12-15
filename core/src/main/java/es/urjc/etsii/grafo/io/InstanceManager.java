@@ -2,7 +2,6 @@ package es.urjc.etsii.grafo.io;
 
 import es.urjc.etsii.grafo.config.InstanceConfiguration;
 import es.urjc.etsii.grafo.executors.Executor;
-import es.urjc.etsii.grafo.util.Compression;
 import es.urjc.etsii.grafo.util.IOUtil;
 import es.urjc.etsii.grafo.util.InstancePathUtil;
 import es.urjc.etsii.grafo.util.InstanceSelectionUtil;
@@ -16,7 +15,6 @@ import org.springframework.stereotype.Service;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.stream.Collectors;
 
 import static es.urjc.etsii.grafo.util.IOUtil.checkExists;
 
@@ -80,18 +78,17 @@ public class InstanceManager<I extends Instance> {
     }
 
     protected List<String> validateAndSort(String expName, List<String> instancePaths) {
-        List<String> sortedInstances;
         log.info("Loading all instances to check correctness...");
-        List<I> instances = new ArrayList<>();
+        List<I> instances = new ArrayList<>(instancePaths.size());
         var iterator = ProgressBar.wrap(instancePaths, Executor.getPBarBuilder("Instance validation"));
         for (var path : iterator) {
             log.debug("Loading instance: {}", path);
-            I instance = loadInstance(path);
-            instances.add(instance);
+            instances.add(loadInstance(path));
         }
         Collections.sort(instances);
         validate(instances, expName);
-        sortedInstances = instances.stream().map(Instance::getPath).collect(Collectors.toList());
+        var sortedInstances = new ArrayList<String>(instances.size());
+        for (var instance : instances) sortedInstances.add(instance.getPath());
         logInstances(sortedInstances);
         return sortedInstances;
     }
@@ -175,11 +172,11 @@ public class InstanceManager<I extends Instance> {
         }
 
         var authorizedLoadPaths = this.authorizedLoadPathsByExperiment.computeIfAbsent(expName, this::buildAuthorizedLoadPaths);
-        var canonicalRequestedPath = canonicalizeForAuthorization(requestedPath);
+        var canonicalRequestedPath = InstancePathUtil.resolve(Path.of("."), requestedPath);
         var authorizedPath = authorizedLoadPaths.get(canonicalRequestedPath);
         if (authorizedPath == null) {
             var relativeToConfiguredPath = InstancePathUtil.resolve(configuredPathBase(expName), requestedPath);
-            authorizedPath = authorizedLoadPaths.get(canonicalizeForAuthorization(relativeToConfiguredPath));
+            authorizedPath = authorizedLoadPaths.get(relativeToConfiguredPath);
         }
         if (authorizedPath == null) {
             throw new IllegalArgumentException("Requested instance path is not configured for experiment %s: %s".formatted(expName, requestedPath));
@@ -194,7 +191,7 @@ public class InstanceManager<I extends Instance> {
 
         Map<String, String> authorizedLoadPaths = new HashMap<>();
         for (String path : instancePaths) {
-            authorizedLoadPaths.put(canonicalizeForAuthorization(path), path);
+            authorizedLoadPaths.put(InstancePathUtil.resolve(Path.of("."), path), path);
         }
         return authorizedLoadPaths;
     }
@@ -207,17 +204,6 @@ public class InstanceManager<I extends Instance> {
         return Optional.ofNullable(configuredPath.getParent()).orElse(Path.of("."));
     }
 
-    private static String canonicalizeForAuthorization(String loadPath) {
-        int index = loadPath.indexOf(Compression.SEP);
-        if (index < 0) {
-            return Path.of(loadPath).toAbsolutePath().normalize().toString();
-        }
-        String container = loadPath.substring(0, index);
-        String entry = loadPath.substring(index);
-        return Path.of(container).toAbsolutePath().normalize() + entry;
-    }
-
-
     protected void validate(List<I> instances, String expName) {
         if (instances.isEmpty()) {
             throw new IllegalArgumentException("Could not load any instance for experiment: " + expName);
@@ -225,10 +211,9 @@ public class InstanceManager<I extends Instance> {
         Set<String> names = new HashSet<>();
         for (var instance : instances) {
             var name = instance.getId();
-            if (names.contains(name)) {
+            if (!names.add(name)) {
                 throw new IllegalArgumentException("Duplicated instance name in instance folder, check that there aren't multiple instances with name: " + name);
             }
-            names.add(name);
         }
     }
 

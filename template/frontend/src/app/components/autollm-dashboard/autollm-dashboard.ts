@@ -872,15 +872,6 @@ export class AutoLlmDashboard {
     }
     const text = (event.target as HTMLInputElement).value;
     target[keys[keys.length - 1]] = numeric ? (text ? Number(text) : null) : text || null;
-    if (
-      /^execution\.ssh\.servers\.\d+\.id$/.test(path) &&
-      config.execution.ssh &&
-      current.execution.ssh
-    ) {
-      const index = Number(keys[3]);
-      if (current.execution.ssh.screeningServerId === current.execution.ssh.servers[index]?.id)
-        config.execution.ssh.screeningServerId = text;
-    }
     this.store.config.set(config);
   }
   buildCommand(event: Event): void {

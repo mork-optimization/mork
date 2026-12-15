@@ -199,13 +199,20 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
         return recordResult(computeResult(workUnit, overrideMaxMillis, recordTiming), recordTiming);
     }
 
+    private Long executionLimit(WorkUnit<S, I> workUnit, I instance, long overrideMaxMillis) {
+        if (overrideMaxMillis > 0) return overrideMaxMillis;
+        Long frozen = ExecutionJournalUtil.timeLimit(workUnit.instancePath());
+        if (frozen != null) return frozen;
+        if (timeLimitCalculator.isEmpty()) return null;
+        return timeLimitCalculator.get().timeLimitInMillis(instance, workUnit.algorithm());
+    }
+
     private WorkUnitResult<S, I> computeResult(WorkUnit<S, I> workUnit, long overrideMaxMillis, boolean recordTiming) {
         if (ExecutionJournalUtil.enabled()) ExecutionJournalUtil.phase(workUnit.resultId().toString(), "LOADING",
                 Long.getLong("mork.execution.phase-timeout", 300_000L), java.util.Map.of("instance", workUnit.instancePath(), "algorithm", workUnit.algorithm().getName(), "measured", recordTiming, "iteration", Integer.toString(workUnit.i()), "seed", solverConfig.getSeed() + workUnit.i()));
         S solution = null;
         I instance = null;
         Algorithm<S, I> algorithm = workUnit.algorithm();
-        boolean timeControlEnabled = false;
 
         long startTime = UNDEF_TIME, endTime = UNDEF_TIME;
 
@@ -217,55 +224,40 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
                     resultId, workUnit.experimentName(), workUnit.instancePath(), instance.getId(),
                     algorithm.getName(), workUnit.i(), solverConfig.getSeed() + workUnit.i())) : null;
             try (var timing = TimeStatsUtil.bind(recorder)) {
-            // Preparate current work unit
-            Context.Configurator.resetRandom(solverConfig, workUnit.i());
-            if (overrideMaxMillis > 0) {
-                TimeControl.setMaxExecutionTime(overrideMaxMillis, TimeUnit.MILLISECONDS);
-                TimeControl.start();
-                timeControlEnabled = true;
-            } else if (System.getProperty("mork.execution.time-limits") != null || this.timeLimitCalculator.isPresent()) {
-                Long override = ExecutionJournalUtil.timeLimit(workUnit.instancePath());
-                long maxDuration = override != null ? override : this.timeLimitCalculator.orElseThrow().timeLimitInMillis(instance, algorithm);
-                TimeControl.setMaxExecutionTime(maxDuration, TimeUnit.MILLISECONDS);
-                TimeControl.start();
-                timeControlEnabled = true;
-            }
+                Context.Configurator.resetRandom(solverConfig, workUnit.i());
+                Long limitMillis = executionLimit(workUnit, instance, overrideMaxMillis);
+                if (solverConfig.isMetrics()) {
+                    Metrics.enableMetrics();
+                    Metrics.resetMetrics();
+                }
 
-            if (solverConfig.isMetrics()) {
-                Metrics.enableMetrics();
-                Metrics.resetMetrics();
-            }
+                // Synchronous journal writes must not consume the algorithm's time budget.
+                long phaseTimeout = Long.getLong("mork.execution.phase-timeout", 300_000L);
+                if (ExecutionJournalUtil.enabled()) {
+                    ExecutionJournalUtil.phase(resultId.toString(), "RUNNING",
+                            limitMillis == null ? phaseTimeout : Math.max(1, limitMillis),
+                            Map.of("instance", workUnit.instancePath(), "instanceId", instance.getId(), "algorithm", algorithm.getName()));
+                }
+                if (limitMillis != null) {
+                    TimeControl.setMaxExecutionTime(limitMillis, TimeUnit.MILLISECONDS);
+                    TimeControl.start();
+                }
+                startTime = System.nanoTime();
+                try {
+                    solution = algorithm.algorithm(instance);
+                } finally {
+                    endTime = System.nanoTime();
+                    endTimeControl(limitMillis != null, workUnit);
+                }
 
-            // Do real work
-            if (ExecutionJournalUtil.enabled()) ExecutionJournalUtil.phase(workUnit.resultId().toString(), "RUNNING",
-                    timeControlEnabled ? Math.max(1, TimeUnit.NANOSECONDS.toMillis(TimeControl.remaining())) : Long.getLong("mork.execution.phase-timeout", 300_000L),
-                    java.util.Map.of("instance", workUnit.instancePath(), "instanceId", instance.getId(), "algorithm", algorithm.getName()));
-            startTime = System.nanoTime();
-            solution = algorithm.algorithm(instance);
-            endTime = System.nanoTime();
-
-            // Prepare work unit results and cleanup
-            ExecutionJournalUtil.phase(workUnit.resultId().toString(), "VALIDATING", Long.getLong("mork.execution.phase-timeout", 300_000L), java.util.Map.of());
-            endTimeControl(timeControlEnabled, workUnit);
-            timeControlEnabled = false;
-            Context.validate(solution);
-
-            long timeToTarget = solution.getLastModifiedTime() - startTime;
-            long executionTime = endTime - startTime;
-            var metrics = Metrics.areMetricsEnabled()? Metrics.getCurrentThreadMetrics() : null;
-            return WorkUnitResult.ok(resultId, workUnit, instance.getId(), solution, executionTime, timeToTarget, metrics);
+                ExecutionJournalUtil.phase(resultId.toString(), "VALIDATING", phaseTimeout, Map.of());
+                Context.validate(solution);
+                long timeToTarget = solution.getLastModifiedTime() - startTime;
+                var metrics = Metrics.areMetricsEnabled() ? Metrics.getCurrentThreadMetrics() : null;
+                return WorkUnitResult.ok(resultId, workUnit, instance.getId(), solution, endTime - startTime, timeToTarget, metrics);
             }
         } catch (Exception e) {
-            long totalTime = UNDEF_TIME;
-            if(startTime != UNDEF_TIME){
-                if(endTime == UNDEF_TIME){
-                    endTime = System.nanoTime();
-                }
-                totalTime = endTime - startTime;
-            }
-            if (timeControlEnabled && TimeControl.isEnabled()) {
-                endTimeControl(true, workUnit);
-            }
+            long totalTime = startTime == UNDEF_TIME ? UNDEF_TIME : endTime - startTime;
             String name = instance == null ? org.apache.commons.io.FilenameUtils.getName(workUnit.instancePath()) : instance.getId();
             var failed = WorkUnitResult.failure(resultId, workUnit, name, totalTime, UNDEF_TIME);
             if (recordTiming) runState.issue("ERROR", "COMPUTATION", e, resultId, workUnit.experimentName());

@@ -53,9 +53,9 @@ final class CodexBackend implements GenerationBackend {
             if (actualThread != null) Files.writeString(output.resolve("session-id.txt"), actualThread);
             if (sessionId != null && !sessionId.equals(actualThread)) throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INTEGRITY, "CONVERSATION_CHANGED", "Codex resumed a different conversation", output);
             if (result.exitCode() != 0 || !events.completed() || actualThread == null || !Files.isRegularFile(output.resolve("manifest.json"))) {
-                var quota = GenerationQuotaUtil.detect(output, startedAt, java.time.Instant.now(), java.time.ZoneId.systemDefault());
+                var quota = GenerationQuotaUtil.detect(events.error(), output, startedAt, Instant.now(), java.time.ZoneId.systemDefault());
                 if (quota != null) throw quota;
-                var capacity = GenerationCapacityUtil.detect(output);
+                var capacity = GenerationCapacityUtil.detect(events.error());
                 if (capacity != null) throw capacity;
                 throw AutoLlmFailureUtil.error(AutoLlmFailureUtil.Category.INFRASTRUCTURE, "CODEX_FAILED", "Codex task failed; inspect generation logs", output);
             }

@@ -12,7 +12,7 @@ Open its usual frontend URL, for example `http://localhost:8080`. AutoLLM binds 
 
 ## Configure with the shared skill
 
-This repository includes the [mork-autollm skill](../../.agents/skills/mork-autollm/SKILL.md). Invoke it in a Codex or Claude Code conversation working in this checkout, for example:
+This repository includes the [mork-autollm skill](https://github.com/mork-optimization/mork/blob/master/.agents/skills/mork-autollm/SKILL.md). Invoke it in a Codex or Claude Code conversation working in this checkout, for example:
 
 ```text
 $mork-autollm Configure AutoLLM for example-bmssc with 10 independent trials.
@@ -380,15 +380,17 @@ The skill includes a dependency-free Python helper:
 python3 .agents/skills/mork-autollm/scripts/mork_autollm.py --workspace /absolute/new-workspace \
   backend start --jar /absolute/app.jar --cwd /absolute/application --port 0
 python3 .agents/skills/mork-autollm/scripts/mork_autollm.py --workspace /absolute/new-workspace \
-  config --overrides /absolute/choices.json --output /absolute/campaign.json
+  config --agent CODEX --overrides /absolute/choices.json --output /absolute/campaign.json
 python3 .agents/skills/mork-autollm/scripts/mork_autollm.py --workspace /absolute/new-workspace status
 ```
+
+Use `--agent CLAUDE_CODE` when preparing a new configuration in Claude Code. An explicit `generation.agent` in the overrides takes precedence. For edits, use `config --base` to preserve the saved generator.
 
 `backend` reuses only a matching executable and workspace, otherwise starts a detached owned process with stdin closed and redirected logs. `--port 0` selects a free port without replacing unrelated backends. The backend maintains `session.json`, `campaign-session.json` and `screening-session.json`; the launcher retains `backend-launch.json`. The helper writes the configuration returned by the server effective-configuration endpoint. Record constructors supply defaults; the server normalizes optional blanks, equivalent local paths, inherited server allocations and equivalent heap sizes. Commands, seed lists and dataset order remain significant; remote paths never resolve through the controller filesystem. Add `--spring` with a `.yml`/`.yaml` output to write JSON-compatible Spring YAML.
 
 `logs --campaign ID --path targets/SERVER/trials/.../stdout.log --follow` reads bounded byte cursors. `diagnose --campaign ID --output diagnostics.zip` exports status, failure evidence, an artifact index and bounded log tails without changing the experiment. The API's `/effective-config` and campaign `/summary` expose tuning/comparison horizons, resolved comparison limits, requested/effective workers and workload estimates. Estimates exclude generation, builds and repairs and do not guarantee wall time. Unspecified settings retain backend defaults; explicit user choices take precedence.
 
-`status --campaign ID` uses one compact observation request for the selected campaign, with explicit progress timestamps and partial errors. Terminal trials do not refresh generation activity. Text is the default; global `--json` returns the compact machine-readable observation. Full checkpoints are available through `campaign get`. Watch output includes available budgets and isolates unavailable progress/activity endpoints.
+`status --campaign ID` uses one compact observation request for the selected campaign, with explicit progress timestamps and partial errors. Terminal trials do not refresh generation activity. For machine-readable output, place `--json` before the command. Read progress from `campaign.trials[].progress` and per-trial errors from `campaign.errors`. The same flag selects newline-delimited JSON for `watch` and JSON for `compare` unless an explicit `--format` overrides it. Full checkpoints are available through `campaign get`. Watch output includes available budgets and isolates unavailable progress/activity endpoints.
 
 `campaign recovery --id ID` and `trial actions --campaign ID --number N` show current recovery eligibility, blocking reasons and effects. The dashboard uses the same backend rules. `trial resume --campaign ID --number N` resumes only that blocked/interrupted trial using its saved checkpoints and the assignment rules above; `target requalify --campaign ID --id SERVER` runs qualification before resuming that server's blocked work. Requalification is unavailable while the server has an active workload or uncollected remote jobs. Resume existing work to reconcile those jobs first. A stopped campaign must be resumed explicitly before trial/server execution resumes.
 
@@ -414,7 +416,7 @@ campaign proposal --id SAVED_ID --review
 
 Follow the [approval steps](#approve-the-reviewed-revision) before launching. Use `watch --campaign SAVED_ID` after launch.
 
-Configuration commands accept plain JSON and the JSON-compatible Spring YAML produced by `config --spring`. Validation prints its errors and exits with status 2 when invalid. `create` returns a saved draft without starting it. Lifecycle mutations require an explicit saved `--id`; `resume`, `cancel` and `report` use the same campaign. `probe` waits up to 120 seconds for its saved operation by default; `--timeout` sets this total wait, not a per-target allowance. Each status read is capped at ten seconds. If work is still running when the wait ends, the helper returns its ID and current state; inspect it with `campaign probe-status --id ID`. `baseline-check` defaults to a 3600-second HTTP timeout, adjustable with `--timeout`. The helper never automatically repeats a mutation after a lost response; inspect saved work before retrying.
+Configuration commands accept plain JSON and the JSON-compatible Spring YAML produced by `config --spring`. Invalid configurations give exit status 2 even when `--output FILE` saves the validation errors. `create` returns a saved draft without starting it. Lifecycle mutations require an explicit saved `--id`; `resume`, `cancel` and `report` use the same campaign. `probe` waits up to 120 seconds for its saved operation by default; `--timeout` sets this total wait, not a per-target allowance. Each status read is capped at ten seconds. If work is still running when the wait ends, the helper returns its ID and current state; inspect it with `campaign probe-status --id ID`. `baseline-check` defaults to a 3600-second HTTP timeout, adjustable with `--timeout`. The helper never automatically repeats a mutation after a lost response; inspect saved work before retrying.
 
 `watch` selects an active campaign or screening job, or the latest backend-maintained session when idle. Explicit `--campaign ID` or `--screening ID` pins the selection. It shows all active trials, their server assignments, generation counters, separate repair/retry counts, target state and structured failures. Readable activity follows each active trial’s latest generation/repair attempt through preparation, with independent byte cursors and partial-line buffering. Each poll reads at most four activity pages per tracked attempt; `activityCaughtUp` indicates whether that batch reached the end. Watching starts from a recent tail. Use `--history` to start at the beginning. Events are limited to 4 KiB and displayed activity to 256 KiB per invocation, with explicit truncation notices; `--unlimited-output` removes these display limits. Use transcripts or logs for complete history.
 

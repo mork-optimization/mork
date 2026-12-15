@@ -60,7 +60,6 @@ describe('AutoLLM campaign lifecycle store', () => {
     picker: ReturnType<typeof vi.fn>;
     progress: ReturnType<typeof vi.fn>;
     comparison: ReturnType<typeof vi.fn>;
-    validate: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     baselineCheck: ReturnType<typeof vi.fn>;
     action: ReturnType<typeof vi.fn>;
@@ -189,7 +188,6 @@ describe('AutoLLM campaign lifecycle store', () => {
       picker: vi.fn().mockResolvedValue({ active: campaign.id, selected: campaign, campaigns: [campaign] }),
       progress: vi.fn().mockResolvedValue({ status: 'GENERATION' }),
       comparison: vi.fn().mockResolvedValue({ status: 'NOT_STARTED' }),
-      validate: vi.fn().mockResolvedValue({ valid: true, errors: [] }),
       create: vi.fn().mockResolvedValue({ ...campaign, status: 'DRAFT' }),
       baselineCheck: vi.fn().mockResolvedValue({
         parameters: 10,
@@ -618,9 +616,9 @@ describe('AutoLLM campaign lifecycle store', () => {
       reviewFixture().digest,
     );
     await store.action('cancel');
-    expect(client.action).toHaveBeenLastCalledWith(campaign.id, 'cancel', []);
+    expect(client.action).toHaveBeenLastCalledWith(campaign.id, 'cancel');
     await store.action('resume');
-    expect(client.action).toHaveBeenLastCalledWith(campaign.id, 'resume', []);
+    expect(client.action).toHaveBeenLastCalledWith(campaign.id, 'resume');
   });
   it('does not start when a target failed qualification even if parameter limits passed', async () => {
     store.config.set(config);

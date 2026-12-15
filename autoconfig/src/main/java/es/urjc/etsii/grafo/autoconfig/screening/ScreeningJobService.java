@@ -7,6 +7,7 @@ import es.urjc.etsii.grafo.config.*;
 import jakarta.annotation.*;
 import org.springframework.stereotype.Service;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import tools.jackson.databind.JsonNode;
 import java.io.*;
 import java.nio.file.*;
 import java.time.Instant;
@@ -36,7 +37,7 @@ public class ScreeningJobService {
         public Request request;
         public AutoLlmConfig executionConfig;
         public Map<String,Object> activity;
-        public Object progress;
+        public JsonNode progress;
         public EvaluationProgress.Observation progressObservation;
         public AutoLlmFailureUtil.Failure problem;
     }
@@ -61,10 +62,12 @@ public class ScreeningJobService {
         Path file = directory(id).resolve("job.json"); if (!Files.exists(file)) throw new NoSuchElementException("Screening job unavailable");
         Job job = AutoLlmFileUtil.read(file, Job.class);
         if (job.version != 8) throw new IllegalStateException("Use a fresh screening workspace");
-        if (job.mirror != null && Files.exists(Path.of(job.mirror).resolve("proposal/screening-progress.json"))) {
+        if (job.mirror != null) {
             Path progress = Path.of(job.mirror).resolve("proposal/screening-progress.json");
-            job.progress = AutoLlmFileUtil.read(progress, Object.class);
-            job.progressObservation = EvaluationProgress.observe(progress, AutoLlmFileUtil.JSON.valueToTree(job.progress));
+            if (Files.exists(progress)) {
+                job.progress = AutoLlmFileUtil.read(progress, JsonNode.class);
+                job.progressObservation = EvaluationProgress.observe(progress, job.progress);
+            }
         }
         return job;
     }
@@ -101,8 +104,7 @@ public class ScreeningJobService {
         job.executionConfig = config.execution().target() == AutoLlmConfig.Target.SSH ? config.forServer(config.execution().ssh().screeningServer()) : config;
         save(job); return job;
     }
-    public synchronized Job resume(String id) { return start(id); }
-    private Job start(String id) {
+    public synchronized Job resume(String id) {
         if (active != null) throw new IllegalStateException("A screening job is active");
         var job = load(id);
         if (job.status == ScreeningStatus.READY_FOR_REVIEW) throw new IllegalStateException("Screening is complete; review its evidence with the campaign proposal");
@@ -147,7 +149,13 @@ public class ScreeningJobService {
             return job;
             } catch (RuntimeException | Error e) { release(lease); throw e; }
         }
-        if (active == null && load(id).status.cancelWithoutWork()) { var job = load(id); job.status = ScreeningStatus.CANCELLED; save(job); return job; }
+        if (active == null) {
+            var job = load(id);
+            if (!job.status.cancelWithoutWork()) throw new IllegalStateException("Screening is not active");
+            job.status = ScreeningStatus.CANCELLED;
+            save(job);
+            return job;
+        }
         if (!id.equals(active)) throw new IllegalStateException("Screening is not active");
         cancelled = true; return load(id);
     }

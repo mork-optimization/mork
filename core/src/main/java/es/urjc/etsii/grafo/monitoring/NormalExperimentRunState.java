@@ -156,7 +156,7 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
             if (result.timeToTarget() >= 0) entry.algorithm.bestTimes.add(result.timeToTarget() / 1_000_000.0);
             previousBest.removeAll(entry.algorithm.best.values());
             for (var old : previousBest) renderings.remove(old);
-            captureRendering(result);
+            if (entry.algorithm.best.containsValue(entry.id)) captureRendering(result);
         }
         entry.algorithm.cached.clear();
     }
@@ -169,23 +169,17 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
     }
 
     private void captureRendering(WorkUnitResult<S, I> result) {
-        boolean retained = false;
-        var entry = work.get(result.resultId());
-        for (var id : entry.algorithm.best.values()) if (id.equals(entry.id)) retained = true;
-        if (retained) {
-            try {
-                var provider = renderer.getIfAvailable();
-                if (provider != null) {
-                    var mapper = new JsonMapper();
-                    String json = mapper.writeValueAsString(provider.describe(result.solution()));
-                    if (json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 256_000) throw new IllegalArgumentException("Solution view exceeds 256 KB");
-                    @SuppressWarnings("unchecked") var data = (Map<String, Object>) mapper.readValue(json, Map.class);
-                    renderings.put(result.resultId(), new Rendering("AVAILABLE", provider.rendererId(), Collections.unmodifiableMap(data)));
-                    while (renderings.size() > 128) renderings.remove(renderings.keySet().iterator().next());
-                }
-            } catch (RuntimeException e) {
-                issue("WARNING", "RENDERING", e, result.resultId(), result.experimentName());
-            }
+        try {
+            var provider = renderer.getIfAvailable();
+            if (provider == null) return;
+            var mapper = new JsonMapper();
+            String json = mapper.writeValueAsString(provider.describe(result.solution()));
+            if (json.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 256_000) throw new IllegalArgumentException("Solution view exceeds 256 KB");
+            @SuppressWarnings("unchecked") var data = (Map<String, Object>) mapper.readValue(json, Map.class);
+            renderings.put(result.resultId(), new Rendering("AVAILABLE", provider.rendererId(), Collections.unmodifiableMap(data)));
+            while (renderings.size() > 128) renderings.remove(renderings.keySet().iterator().next());
+        } catch (RuntimeException e) {
+            issue("WARNING", "RENDERING", e, result.resultId(), result.experimentName());
         }
     }
 
@@ -276,38 +270,38 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
         if (instance == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown instance");
         if (!objectives.containsKey(objective)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown objective");
         var algorithms = new ArrayList<AlgorithmSummary>();
-        var completed = new ArrayList<WorkEntry>();
+        var results = new ArrayList<ResultView>();
+        int perAlgorithm = Math.max(5, 4000 / Math.max(1, instance.algorithms.size()));
+        int resultCount = 0;
         for (var alg : instance.algorithms.values()) {
             algorithms.add(alg.cached.computeIfAbsent(objective, ignored -> algorithmSummary(instance, alg, objective)));
+            var completed = new ArrayList<WorkEntry>();
             for (var item : alg.work.values()) if (item.state == WorkState.SUCCEEDED || item.state == WorkState.FAILED) completed.add(item);
+            resultCount += completed.size();
+            for (var entry : sample(completed, objective, perAlgorithm)) results.add(resultView(entry));
         }
-        int resultCount = completed.size();
-        var results = new ArrayList<ResultView>();
-        for (var entry : sample(completed, objective, Math.max(5, 4000 / Math.max(1, algorithms.size())))) results.add(resultView(entry));
         return new InstanceDetail(runId, instance.revision, summary(instance), objective, List.copyOf(algorithms), List.copyOf(results), resultCount, results.size() < resultCount);
     }
 
     /** First/last and score extrema per bucket, retaining failures as visible gaps. Statistics remain exact. */
-    private ArrayList<WorkEntry> sample(List<WorkEntry> results, String objective, int perAlgorithm) {
-        var grouped = new LinkedHashMap<String, List<WorkEntry>>();
-        for (var result : results) grouped.computeIfAbsent(result.algorithm.name, ignored -> new ArrayList<>()).add(result);
+    private List<WorkEntry> sample(List<WorkEntry> rows, String objective, int perAlgorithm) {
+        if (rows.size() <= perAlgorithm) return rows;
         var sampled = new ArrayList<WorkEntry>();
-        for (var rows : grouped.values()) {
-            if (rows.size() <= perAlgorithm) { sampled.addAll(rows); continue; }
-            int bucketSize = Math.max(1, (int) Math.ceil(rows.size() / (double) Math.max(1, perAlgorithm / 5)));
-            for (int from = 0; from < rows.size(); from += bucketSize) {
-                int to = Math.min(rows.size(), from + bucketSize), min = from, max = from, failure = -1;
-                for (int i = from; i < to; i++) {
-                    var row = rows.get(i); var value = objectiveValue(row, objective);
-                    if (row.state == WorkState.FAILED && failure == -1) failure = i;
-                    if (value == null) continue;
-                    var low = objectiveValue(rows.get(min), objective); var high = objectiveValue(rows.get(max), objective);
-                    if (low == null || value < low) min = i; if (high == null || value > high) max = i;
-                }
-                var indices = new TreeSet<Integer>(List.of(from, to - 1, min, max));
-                if (failure >= 0) indices.add(failure);
-                for (var index : indices) sampled.add(rows.get(index));
+        int bucketSize = Math.ceilDiv(rows.size(), perAlgorithm / 5);
+        for (int from = 0; from < rows.size(); from += bucketSize) {
+            int to = Math.min(rows.size(), from + bucketSize), min = from, max = from, failure = -1;
+            double low = Double.POSITIVE_INFINITY, high = Double.NEGATIVE_INFINITY;
+            for (int i = from; i < to; i++) {
+                var row = rows.get(i);
+                var value = objectiveValue(row, objective);
+                if (row.state == WorkState.FAILED && failure == -1) failure = i;
+                if (value == null) continue;
+                if (value < low) { low = value; min = i; }
+                if (value > high) { high = value; max = i; }
             }
+            var indices = new TreeSet<Integer>(List.of(from, to - 1, min, max));
+            if (failure >= 0) indices.add(failure);
+            for (var index : indices) sampled.add(rows.get(index));
         }
         return sampled;
     }
@@ -327,12 +321,11 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
         requireRun(expectedRun);
         validatePage(offset, limit);
         var items = new ArrayList<ResultView>();
-        int total = 0;
-        for (var entry : matchingWork(instanceId, algorithm, state, search, order)) {
-            if (total >= offset && items.size() < limit) items.add(resultView(entry));
-            total++;
+        var matches = matchingWork(instanceId, algorithm, state, search, order);
+        for (int i = offset; i < matches.size() && items.size() < limit; i++) {
+            items.add(resultView(matches.get(i)));
         }
-        return new Page<>(runId, revision, total, offset, limit, List.copyOf(items));
+        return new Page<>(runId, revision, matches.size(), offset, limit, List.copyOf(items));
     }
 
     public synchronized List<ResultView> exportResults(String expectedRun, String instanceId, String algorithm, WorkState state, String search, ResultOrder order) {
@@ -344,12 +337,13 @@ public class NormalExperimentRunState<S extends Solution<S, I>, I extends Instan
 
     private List<WorkEntry> matchingWork(String instanceId, String algorithm, WorkState state, String search, ResultOrder order) {
         var matches = new ArrayList<WorkEntry>();
-        var source = new ArrayList<WorkEntry>();
+        Collection<WorkEntry> source = work.values();
         if (instanceId != null && !instanceId.isBlank()) {
             var instance = instances.get(instanceId);
             if (instance == null) return matches;
+            source = new ArrayList<>();
             for (var alg : instance.algorithms.values()) source.addAll(alg.work.values());
-        } else source.addAll(work.values());
+        }
         String query = search == null ? "" : search.toLowerCase(Locale.ROOT);
         for (var entry : source) {
             if (algorithm != null && !algorithm.isBlank() && !entry.algorithm.name.equals(algorithm)) continue;

@@ -34,9 +34,9 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 import static es.urjc.etsii.grafo.orchestrator.AbstractOrchestrator.decideImplementation;
@@ -94,12 +94,7 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
      * @return results in request order
      */
     public List<ExecuteResponse> evaluateBatch(List<IraceExecuteConfig> configurations) {
-        if (isolatedWorker != null) return isolatedBatch(configurations, false);
-        boolean automaticMode = runState.isAutomaticMode();
-        return executeBatch(
-                configurations,
-                config -> evaluateAndRecord(new IraceRuntimeConfiguration(config), automaticMode)
-        );
+        return executeBatch(configurations, false, null);
     }
 
     /**
@@ -113,12 +108,7 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
     }
 
     public List<ExecuteResponse> preflightBatch(List<IraceExecuteConfig> configurations, Long deadlineMillis) {
-        if (isolatedWorker != null && deadlineMillis == null) return isolatedBatch(configurations, true);
-        boolean automaticMode = runState.isAutomaticMode();
-        return executeBatch(
-                configurations,
-                config -> evaluateAndRecord(new IraceRuntimeConfiguration(config), automaticMode, false, deadlineMillis)
-        );
+        return executeBatch(configurations, true, deadlineMillis);
     }
 
     @PreDestroy
@@ -129,13 +119,13 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
     void serveWorker(java.nio.file.Path directory) {
         IsolatedIraceWorker.serve(directory, solverConfig.getnWorkers(), task ->
                 evaluateAndRecord(new IraceRuntimeConfiguration(task.configuration()), runState.isAutomaticMode(),
-                        !task.preflight(), null, task.id()));
+                        task.preflight(), null, task.id()));
     }
 
     private synchronized List<ExecuteResponse> isolatedBatch(List<IraceExecuteConfig> configurations, boolean preflight) {
         var tasks = new ArrayList<IsolatedIraceWorker.Task>();
         for (var request : configurations)
-            tasks.add(new IsolatedIraceWorker.Task(java.util.UUID.randomUUID().toString(), request, preflight));
+            tasks.add(new IsolatedIraceWorker.Task(UUID.randomUUID().toString(), request, preflight));
         var revisions = new java.util.HashMap<String,Long>();
         var starts = new java.util.HashMap<String,java.util.Map<String,Object>>();
         var replies = new java.util.HashMap<String,ExecuteResponse>();
@@ -182,8 +172,13 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
 
     private List<ExecuteResponse> executeBatch(
             List<IraceExecuteConfig> configurations,
-            Function<IraceExecuteConfig, ExecuteResponse> evaluator
+            boolean preflight,
+            Long deadlineMillis
     ) {
+        if (isolatedWorker != null && deadlineMillis == null) return isolatedBatch(configurations, preflight);
+        boolean automaticMode = runState.isAutomaticMode();
+        Function<IraceExecuteConfig, ExecuteResponse> evaluator = config -> evaluateAndRecord(
+                new IraceRuntimeConfiguration(config), automaticMode, preflight, deadlineMillis, UUID.randomUUID().toString());
         if (solverConfig.isParallelExecutor()) {
             try (var executor = Executors.newFixedThreadPool(solverConfig.getnWorkers())) {
                 var futures = new ArrayList<Future<ExecuteResponse>>(configurations.size());
@@ -201,14 +196,6 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
         return results;
     }
 
-    private ExecuteResponse evaluateAndRecord(IraceRuntimeConfiguration config, boolean automaticMode) {
-        return evaluateAndRecord(config, automaticMode, true, null);
-    }
-
-    private ExecuteResponse evaluateAndRecord(IraceRuntimeConfiguration config, boolean automaticMode, boolean tuning, Long deadlineMillis) {
-        return evaluateAndRecord(config, automaticMode, tuning, deadlineMillis, java.util.UUID.randomUUID().toString());
-    }
-
     private java.util.Map<String,Object> requestMetadata(IraceRuntimeConfiguration config, String id, boolean preflight) {
         var metadata = new java.util.LinkedHashMap<String, Object>();
         metadata.put("id", id);
@@ -220,11 +207,11 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
         return metadata;
     }
 
-    private ExecuteResponse evaluateAndRecord(IraceRuntimeConfiguration config, boolean automaticMode, boolean tuning, Long deadlineMillis, String id) {
-        boolean account = tuning && System.getProperty(IsolatedIraceWorker.FOLLOWER) == null;
+    private ExecuteResponse evaluateAndRecord(IraceRuntimeConfiguration config, boolean automaticMode, boolean preflight, Long deadlineMillis, String id) {
+        boolean account = !preflight && System.getProperty(IsolatedIraceWorker.FOLLOWER) == null;
         long evaluationId = account ? runState.evaluationStarted(config) : -1;
         journalId.set(id);
-        var metadata = requestMetadata(config, id, !tuning);
+        var metadata = requestMetadata(config, id, preflight);
         if (deadlineMillis != null) metadata.put("timeLimitMillis", deadlineMillis);
         ExecutionJournalUtil.append("evaluation-start", metadata);
         phase("LOADING", Long.getLong("mork.execution.phase-timeout", 300_000L));
@@ -364,28 +351,22 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
                     );
                 }
             }
-            if (deadlineMillis != null) {
+            boolean useAuc = deadlineMillis == null && (automaticMode || iraceConfig.isAuc());
+            if (!useAuc) {
                 score = mainObj.evalSol(solution);
-            } else if (automaticMode) {
+            } else {
                 try {
                     score = MetricUtil.areaUnderCurve(
                             mainObj,
-                            TimeUtil.convert(
-                                    solverConfig.getIgnoreInitialMillis(),
-                                    MILLISECONDS,
-                                    NANOSECONDS
-                            ),
-                            TimeUtil.convert(
-                                    solverConfig.getIntervalDurationMillis(),
-                                    MILLISECONDS,
-                                    NANOSECONDS
-                            ),
+                            TimeUtil.convert(solverConfig.getIgnoreInitialMillis(), MILLISECONDS, NANOSECONDS),
+                            TimeUtil.convert(solverConfig.getIntervalDurationMillis(), MILLISECONDS, NANOSECONDS),
                             solverConfig.isLogScaleArea()
                     );
-                    if (!solverConfig.isLogScaleArea()) {
+                    if (automaticMode && !solverConfig.isLogScaleArea()) {
                         score /= TimeUtil.NANOS_IN_MILLISECOND;
                     }
                 } catch (IllegalArgumentException e) {
+                    if (!automaticMode) throw e;
                     log.debug("Error while calculating AUC: ", e);
                     return new ExecutionResult(
                             new ExecuteResponse(),
@@ -394,23 +375,6 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
                             e.getMessage()
                     );
                 }
-            } else if (iraceConfig.isAuc()) {
-                score = MetricUtil.areaUnderCurve(
-                        mainObj,
-                        TimeUtil.convert(
-                                solverConfig.getIgnoreInitialMillis(),
-                                MILLISECONDS,
-                                NANOSECONDS
-                        ),
-                        TimeUtil.convert(
-                                solverConfig.getIntervalDurationMillis(),
-                                MILLISECONDS,
-                                NANOSECONDS
-                        ),
-                        solverConfig.isLogScaleArea()
-                );
-            } else {
-                score = mainObj.evalSol(solution);
             }
 
             if (mainObj.getFMode() == FMode.MAXIMIZE) {

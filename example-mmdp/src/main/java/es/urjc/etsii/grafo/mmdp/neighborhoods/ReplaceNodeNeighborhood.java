@@ -31,9 +31,9 @@ public class ReplaceNodeNeighborhood extends Neighborhood<ReplaceNodeMove, MMDPS
         int numNodes = solution.getInstance().getNumNodes();
 
         Stream<ReplaceNodeMove> moves = solution.getNodes().stream()
-                .flatMap(oldNode -> IntStream.range(0, numNodes).boxed()
+                .flatMap(oldNode -> IntStream.range(0, numNodes)
                         .filter(newNode -> !solution.contains(newNode))
-                        .map(newNode -> new ReplaceNodeMove(solution, oldNode, newNode)));
+                        .mapToObj(newNode -> new ReplaceNodeMove(solution, oldNode, newNode)));
 
         if (randomized) {
             List<ReplaceNodeMove> list = moves.collect(Collectors.toList());

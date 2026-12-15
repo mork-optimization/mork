@@ -37,6 +37,9 @@ class PackagedBackendTest(unittest.TestCase):
                 backend = json.loads(run("backend", "start", "--jar", str(jar), "--cwd", str(cwd), "--port", "0", "--timeout", "90"))
                 again = json.loads(run("backend", "start", "--jar", str(jar), "--cwd", str(cwd), "--port", "0"))
                 self.assertEqual(again["pid"], backend["pid"])
+                health = json.loads(run("backend", "status"))
+                for field in ("compatible", "identityMatches", "savedPidExists", "savedProcessMatches"):
+                    self.assertTrue(health[field], field)
                 self.assertEqual(backend["apiVersion"], 8)
                 self.assertIn("APPROVAL_REVIEW", backend["features"])
                 sota, instance = workspace / "sota.json", workspace / "fixture.txt"
@@ -46,7 +49,7 @@ class PackagedBackendTest(unittest.TestCase):
                 overrides.write_text(json.dumps({"project": {"repository": str(repo), "artifact": str(jar.relative_to(repo))},
                     "execution": {"workers": 32}, "sotaFile": str(sota), "trainingPath": str(instance), "comparisonPath": str(instance)}))
                 configuration = workspace / "configuration.yml"
-                run("config", "--overrides", str(overrides), "--spring", "--output", str(configuration))
+                run("config", "--agent", "CODEX", "--overrides", str(overrides), "--spring", "--output", str(configuration))
                 stock = workspace / "stock.json"
                 overrides.write_text(json.dumps({"generation": {"stockControl": True}}))
                 run("config", "--base", str(configuration), "--overrides", str(overrides), "--output", str(stock))
@@ -68,7 +71,7 @@ class PackagedBackendTest(unittest.TestCase):
                 self.assertEqual(review.returncode, 1, review.stdout + review.stderr)
                 self.assertIn("baseline", review.stderr.lower())
                 self.assertFalse((workspace / identifier / "control" / "campaign-proposal.json").exists())
-                watch = [json.loads(line) for line in run("watch", "--once", "--json").splitlines()]
+                watch = [json.loads(line) for line in run("watch", "--once").splitlines()]
                 self.assertEqual(watch[0]["id"], identifier)
                 self.assertEqual(watch[0]["status"], "DRAFT")
                 self.assertEqual(watch[-1]["reason"], "once")

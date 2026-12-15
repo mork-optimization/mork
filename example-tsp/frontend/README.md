@@ -44,7 +44,7 @@ that real backend:
 MORK_MONITOR_URL=http://localhost:8080 MORK_TSP_VIEW=1 npm run test:browser
 ```
 
-It verifies the route against the backend snapshot, checks closure and mobile layout, and writes
+It checks the number of route points, tour closure and mobile layout, then writes
 `tsp-dashboard.png`, `tsp-route.png`, and `tsp-route-mobile.png` to the temporary directory printed on
 completion. Use the real-run images for documentation, not the triangle fixture images. Copy the first
 two to `docs/examples/TSP/img/dashboard.png` and `docs/examples/TSP/img/route.png`; the homepage copies are

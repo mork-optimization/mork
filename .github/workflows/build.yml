@@ -103,6 +103,8 @@ jobs:
           java-version: '25'
           distribution: 'graalvm'
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Test AutoLLM operator helper
+        run: python3 -B -m unittest discover -s .agents/skills/mork-autollm/scripts
       - name: Prepare SSH and Python integration fixtures
         run: |
           sudo apt-get update

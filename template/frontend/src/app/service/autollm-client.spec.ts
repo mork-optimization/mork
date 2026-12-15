@@ -141,9 +141,9 @@ describe('AutoLlmClient file previews', () => {
       });
       const client = TestBed.inject(AutoLlmClient),
         http = TestBed.inject(HttpTestingController);
-      const pending = client.list();
+      const pending = client.status('saved');
       const rejected = expect(pending).rejects.toThrow('Timeout');
-      const request = http.expectOne('http://localhost:8080/api/autollm/campaigns');
+      const request = http.expectOne('http://localhost:8080/api/autollm/campaigns/saved/status');
       await vi.advanceTimersByTimeAsync(10000);
       await rejected;
       expect(request.cancelled).toBe(true);

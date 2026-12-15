@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const frontendDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const staticDirectory = resolve(frontendDirectory, '../src/main/resources/static');
+const staticDirectory = resolve(frontendDirectory, process.argv[2] ?? '../src/main/resources/static');
 const indexPath = resolve(staticDirectory, 'index.html');
 const index = await readFile(indexPath, 'utf8');
 const references = [...index.matchAll(/(?:src|href)="([^"]+)"/g)].map((match) => match[1]);

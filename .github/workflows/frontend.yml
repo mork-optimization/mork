@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - "template/frontend/**"
+      - "example-tsp/frontend/**"
+      - "example-tsp/src/main/resources/static/**"
       - "template/src/main/resources/static/**"
       - ".github/workflows/frontend.yml"
       - "core/src/main/java/es/urjc/etsii/grafo/**"
@@ -12,6 +14,8 @@ on:
   pull_request:
     paths:
       - "template/frontend/**"
+      - "example-tsp/frontend/**"
+      - "example-tsp/src/main/resources/static/**"
       - "template/src/main/resources/static/**"
       - ".github/workflows/frontend.yml"
       - "core/src/main/java/es/urjc/etsii/grafo/**"
@@ -44,8 +48,18 @@ jobs:
         env:
           MORK_STATIC_ROOT: ../src/main/resources/static
           MORK_BROWSER: /usr/bin/google-chrome
+      - run: npm run typecheck:tsp
+      - run: npm run test:tsp
+      - run: npm run build:tsp
+      - run: npm run verify:tsp
+      - name: TSP solution browser smoke test
+        run: npm run test:browser
+        env:
+          MORK_STATIC_ROOT: ../../example-tsp/src/main/resources/static
+          MORK_TSP_VIEW: "1"
+          MORK_BROWSER: /usr/bin/google-chrome
       - name: Verify committed Spring assets
         working-directory: .
         run: |
-          git diff --exit-code -- template/src/main/resources/static
-          test -z "$(git ls-files --others --exclude-standard -- template/src/main/resources/static)"
+          git diff --exit-code -- template/src/main/resources/static example-tsp/src/main/resources/static
+          test -z "$(git ls-files --others --exclude-standard -- template/src/main/resources/static example-tsp/src/main/resources/static)"

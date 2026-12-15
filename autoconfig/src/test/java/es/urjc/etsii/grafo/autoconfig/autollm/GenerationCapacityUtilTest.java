@@ -11,19 +11,24 @@ class GenerationCapacityUtilTest {
     @TempDir Path root;
     private final Instant start = Instant.parse("2026-11-01T00:00:00Z");
     private Clock clock(Instant instant) { return Clock.fixed(instant, ZoneOffset.UTC); }
+    private GenerationCapacityUtil.CapacityException detect() {
+        return GenerationCapacityUtil.detect(CodexEvidenceUtil.cli(root.resolve("stdout.log")).error());
+    }
     @Test void identifiesOnlyActualCapacityErrors() {
         for (String message : new String[]{"Authentication failed", "insufficient_quota", "rate_limit_exceeded"}) {
             AutoLlmFileUtil.append(root.resolve("stdout.log"), Map.of("type", "turn.failed", "error", Map.of("message", message)));
-            assertNull(GenerationCapacityUtil.detect(root));
+            assertNull(detect());
         }
         AutoLlmFileUtil.append(root.resolve("stdout.log"), Map.of("type", "item.completed", "item", Map.of("text", "Selected model is at capacity")));
-        assertNull(GenerationCapacityUtil.detect(root));
+        assertNull(detect());
         AutoLlmFileUtil.append(root.resolve("stdout.log"), Map.of("type", "turn.failed", "error", Map.of("code", "model_at_capacity")));
-        assertNotNull(GenerationCapacityUtil.detect(root));
+        assertNotNull(detect());
         AutoLlmFileUtil.append(root.resolve("stdout.log"), Map.of("type", "turn.completed"));
-        assertNull(GenerationCapacityUtil.detect(root));
+        assertNull(detect());
         AutoLlmFileUtil.append(root.resolve("stdout.log"), Map.of("type", "error", "message", "Selected model is at capacity. Try again."));
-        assertNotNull(GenerationCapacityUtil.detect(root));
+        assertNotNull(detect());
+        AutoLlmFileUtil.append(root.resolve("stdout.log"), Map.of("type", "turn.started"));
+        assertNull(detect());
     }
     @Test void backoffIsBoundedAndCheckpointDoesNotResetDeadline() {
         var wait = GenerationCapacityUtil.schedule(null, "capacity", clock(start), () -> 0);
