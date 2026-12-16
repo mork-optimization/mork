@@ -1,32 +1,42 @@
 # Developing
-- (New) [AutoLLM campaigns](docs/features/autollm.md) support local and SSH workers, instance screening, reusable datasets, tuning and paired comparisons. Codex, Claude Code and the dashboard share the same campaign review and approval digest.
-- (New) The experiment dashboard shows live progress, per-instance results, exported files and custom solution views. See the [TSP example](example-tsp/frontend/README.md).
-- (New) CMSA (Construct, Merge, Solve & Adapt) algorithm. See CMSA, CMSAConstructive, CMSASolver and CMSABuilder in the algorithms.cmsa package, and the new metaheuristics/cmsa.md doc page.
-- (New) Properly document TimeControl
+- None yet!
+
+# v0.23
+
+## New features
+
+- [AutoLLM campaigns](docs/features/autollm.md) supporting both local and remote workers via SSH workers, automatic instance screening and selection, tuning and performance comparisons. Currently Codex and Claude Code are supported. 
+- New experiment dashboard shows live progress, per-instance results, exported files and custom solution views. See the [TSP example](example-tsp/frontend/README.md). The new Tool dashboard also integrates the existing complexity analysis, instance selection and instance screening tools.
+- CMSA Metaheuristic (Construct, Merge, Solve & Adapt) algorithm. See CMSA, CMSAConstructive, CMSASolver and CMSABuilder in the algorithms.cmsa package, and the new metaheuristics/cmsa.md doc page. Thanks @isaaclo97 for the contribution!
+- MultiStart algorithm validates the first candidate and potential improvements by default. Set `solver.validate-restarts=false` to skip these checks in automatic wrappers used in irace, autollm or autoconfig; or configure via MultiStartBuilder::withRestartValidation for your own instances if you do not want this behavior. Final solution validation will still run even if this is disabled after the multistart algorithm finishes.
+
+## Breaking changes
+
+- Remove the obsolete `irace.shell` config property; R execution is selected through `RLangRunner` implementations. This has not been used for several mork versions, if you have it on your application.yml or custom configurations you can just remove it.
+- Custom `SolutionSerializer::export(String, String, WorkUnitResult)` implementations must return the exported files as a `List<Path>`. The writer overload used by most implementations is unchanged. If you were previously returning one path, after updating the signature you can just replace `return path` with `return List.of(path)`.
+- Replaced Spring listener implementation with a custom one. If you have implemented any custom listeners using `@EventListener` or similar annotations, migration is simple, just replace the annotation with `@MorkEventListener`.
+- TimeStats now writes timing data to CSV. Remove the `timeData` argument from `WorkUnitResult` construction if you manually built it and read the CSV files for component timings.
+
+## Other Changes and bugfixes
+
+- (New) Docs: TimeControl
 - (New) Docs: example of how to execute experiment on Marenostrum cluster or any other SLURM based cluster.
 - (New) Docs: example of how to quickly deploy OpenStack instances using a custom cloud-init file for Mork experiments.
 - (New) Use Context.suspendObjectiveTracking inside a try block to temporarily disable tracking of objective function. Used for example by Strategic Oscillation implementations.
 - (New) Autoconfig improvement: Categorical and ordinal params now pick all values by default if none are explicitly provided and target type is an enum.
 - (New) Autoconfig improvement: Optimize number of generated parameters when algorithm components receive arrays or list of components.
-- (New) Autoconfig improvement: Integrate irace forbidden parameters / combinations with mork
+- (New) Autoconfig improvement: Integrate irace forbidden parameters / combinations with Mork
 - (New) Autoconfig improvement: Allow users to provide initial configurations (for example, the current state of the art) for both irace and autoconfig modes.
-- (New) AlgorithmBuilder::buildFromStringParams(name, config) that sets a custom algorithm name (by default a rando one is generated).
+- (New) AlgorithmBuilder::buildFromStringParams(name, config) that sets a custom algorithm name (by default a random one is generated).
 - (New) Experimental Moocore Java module: fast multiobjective metrics without using native C libraries or bridges to other programming languages. 
-- (New) Function to score move deltas was optional but not obvious, added two new Objective overloads: Objective::ofMinimizing(name, function), Objective::ofMaximizing(name, function)
-- (Changed) MultiStart algorithm validates the first candidate and potential improvements by default. Set `solver.validate-restarts=false` to skip these checks in automatic wrappers used in irace, autollm or autoconfig; or configure via MultiStartBuilder::withRestartValidation for your own instances if you do not want this behavior. Final solution validation still runs.
+- (New) Added two new Objective overloads: Objective::ofMinimizing(name, function), Objective::ofMaximizing(name, function), the function to score move deltas was always optional but this was not obvious.
 - (Fix) Execution journaling no longer counts against the algorithm's time budget in comparisons.
-- (Breaking) Remove the obsolete `irace.shell` property; R execution is selected through `RLangRunner` implementations.
-- (Breaking) Custom `SolutionSerializer.export(String, String, WorkUnitResult)` implementations must return the exported files as a `List<Path>`. The writer overload is unchanged.
-- (Breaking) Replace Spring-annotated Mork event listener methods with direct `MorkEventListener` implementations. To migrate just replace the annotation.
-- (Breaking) TimeStats now writes timing data to CSV. Remove the `timeData` argument from `WorkUnitResult` construction if you manually built it and read the CSV files for component timings.
 - (Fix) Instance paths did not work in --irace or --autoconfig if path was a file with a list of paths instead of a directory.
 - (Fix) Progress bar in console was drawn incorrectly while printing logs to console.
-- (Fix) Make the custom `BitSet` follow the `Set` equality and hash-code contract, with specialized fast paths for `BitSet` instances.
-- (Fix) Improve `BitSet`: faster traversal, range operations, iterator removal, collection copies and bulk operations across capacities and unmodifiable views, fix exception when operating on empty BitSets. `BitSet.size()` and `isEmpty()` are now O(1).
-- (Fix) Improve Excel serializer in some edge cases, print time with default with 2 decimals in pivot table.
-- (Fix) Build Excel pivot table from the generated raw-data table instead of reserving rows beforehand.
+- (Fix) Improve `BitSet`: faster traversal, range operations, iterator removal, collection copies and bulk operations across capacities and unmodifiable views, fix exception when operating on empty BitSets. `BitSet.size()` and `isEmpty()` are now O(1). Follow the `Set` equality and hash-code contract, with specialized fast paths for `BitSet` instances.
+- (Fix) Excel Serializer: improve performance, better formatting, Build Excel pivot table from the generated raw-data table instead of reserving rows beforehand.
 - (Fix) Move artifact signing to a specific profile
-- (Fix) If running autoconfig/irace with port 0 (random port), find the correct port and correctly replace it in the scenario file.
+- (Fix) If running autoconfig/irace with port 0 (random port), find the correct port and automatically replace it in the scenario file.
 
 
 # v0.22
