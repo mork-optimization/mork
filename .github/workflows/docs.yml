@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
-          python-version: 3.x
+          python-version: '3.14'
           cache: 'pip'
           cache-dependency-path: mkdocs-requirements.txt
       - run: python -m pip install --require-hashes -r mkdocs-requirements.txt
