@@ -1308,6 +1308,8 @@ public class AutoLlmCampaignService {
                     queueDetachedReport(current.copy());
                 }
             }).get(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception ignored) { /* OS ownership is released when the controller exits. */ }
         workers.shutdownNow(); reporting.shutdown(); coordinator.shutdown();
         boolean interrupted = Thread.interrupted();

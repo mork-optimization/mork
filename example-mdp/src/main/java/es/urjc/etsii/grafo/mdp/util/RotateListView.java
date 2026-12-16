@@ -2,6 +2,7 @@ package es.urjc.etsii.grafo.mdp.util;
 
 import java.util.Iterator;
 import java.util.List;
+import java.util.NoSuchElementException;
 
 /**
  * A read-only view over a list that iterates every element exactly once but starts each new
@@ -14,25 +15,24 @@ public class RotateListView<T> implements Iterable<T> {
     private class IteratorRotate implements Iterator<T> {
 
         private final int initialCounter;
-        private boolean hasNext = true;
+        private boolean hasNext = !list.isEmpty();
 
         public IteratorRotate() {
             initialCounter = actualCounter;
         }
 
+        @Override
         public boolean hasNext() {
             return hasNext;
         }
 
+        @Override
         public T next() {
+            if (!hasNext) throw new NoSuchElementException();
             T elem = list.get(actualCounter);
             actualCounter = (actualCounter + 1) % list.size();
             hasNext = (actualCounter != initialCounter);
             return elem;
-        }
-
-        public void remove() {
-            throw new UnsupportedOperationException();
         }
     }
 
@@ -43,6 +43,7 @@ public class RotateListView<T> implements Iterable<T> {
         this.list = list;
     }
 
+    @Override
     public Iterator<T> iterator() {
         return new IteratorRotate();
     }

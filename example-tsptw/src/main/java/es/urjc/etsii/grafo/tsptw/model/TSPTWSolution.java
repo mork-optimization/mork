@@ -29,7 +29,6 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
 
     final boolean[] node_assigned;
     int nodes_available;
-    static int evaluations = 0;
     int _constraint_violations;
     double _infeasibility;
     int _lower_bound;
@@ -149,8 +148,6 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         node_assigned[node] = true;
         nodes_available--;
 
-        evaluations++;
-
         if (nodes_available == 1) {
             current = node;
             node = 0;
@@ -166,7 +163,6 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
                 _constraint_violations++;
                 _infeasibility += _makespan[n] - window_end[0];
             }
-            evaluations++;
         }
     }
 
@@ -296,7 +292,6 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
             }
             _makespan[i] = mkspan;
         }
-        evaluations += n - (k + 2);
     }
 
     public boolean is_feasible_swap(int k, int[] first_m) {
@@ -352,7 +347,6 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         double delta = (distance[a][c] + distance[c][b] + distance[b][d])
                 - (distance[a][b] + distance[b][c] + distance[c][d]);
 
-        evaluations += 6;
         return delta;
     }
 

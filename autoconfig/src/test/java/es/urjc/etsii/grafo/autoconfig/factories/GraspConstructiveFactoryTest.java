@@ -1,7 +1,8 @@
 package es.urjc.etsii.grafo.autoconfig.factories;
 
 import es.urjc.etsii.grafo.algorithms.FMode;
-import es.urjc.etsii.grafo.create.grasp.GRASPConstructive;
+import es.urjc.etsii.grafo.create.grasp.GreedyRandomGRASPConstructive;
+import es.urjc.etsii.grafo.create.grasp.RandomGreedyGRASPConstructive;
 import es.urjc.etsii.grafo.create.grasp.GRASPListManager;
 import es.urjc.etsii.grafo.solution.Objective;
 import es.urjc.etsii.grafo.testutil.TestMove;
@@ -60,7 +61,7 @@ class GraspConstructiveFactoryTest {
 
     @Test
     void correctType() {
-        GRASPConstructive.class.isAssignableFrom(grfactory.produces());
-        GRASPConstructive.class.isAssignableFrom(rgfactory.produces());
+        Assertions.assertEquals(GreedyRandomGRASPConstructive.class, grfactory.produces());
+        Assertions.assertEquals(RandomGreedyGRASPConstructive.class, rgfactory.produces());
     }
 }

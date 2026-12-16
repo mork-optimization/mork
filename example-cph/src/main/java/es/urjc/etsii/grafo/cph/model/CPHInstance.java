@@ -28,9 +28,9 @@ public class CPHInstance extends Instance {
 
     /** Euclidean distance between two nodes, truncated to int (as in {@code jmh}). */
     public int getDistance(int i, int j) {
-        double dx = Math.pow(nodeData[j][0] - nodeData[i][0], 2);
-        double dy = Math.pow(nodeData[j][1] - nodeData[i][1], 2);
-        return (int) Math.sqrt(dx + dy);
+        double dx = (double) nodeData[j][0] - nodeData[i][0];
+        double dy = (double) nodeData[j][1] - nodeData[i][1];
+        return (int) Math.sqrt(dx * dx + dy * dy);
     }
 
     public int getDemand(int node) {

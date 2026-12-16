@@ -1,6 +1,5 @@
 package es.urjc.etsii.grafo.util.collections;
 
-import es.urjc.etsii.grafo.util.collections.DisjointSet;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -29,7 +28,12 @@ public class DisjointSetTest {
 
     @Test
     void joinWithOffsetTest(){
-        DisjointSet set = new DisjointSet(100);
+        var set = new DisjointSet(3, 10);
+        Assertions.assertTrue(set.union(10, 12));
+        assertEquals(set.find(10), set.find(12));
+        assertNotEquals(set.find(10), set.find(11));
+        assertEquals(2, set.size(12));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> set.find(9));
     }
 
     @ParameterizedTest

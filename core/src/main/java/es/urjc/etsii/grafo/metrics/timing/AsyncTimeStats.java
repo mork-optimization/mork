@@ -130,6 +130,9 @@ final class AsyncTimeStats implements AutoCloseable {
                 try { sink.failure(snapshot()); }
                 catch (Exception secondary) { log.warn("Could not write TimeStats failure manifest: {}", secondary.toString()); }
             }
+            if (failure instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
         } finally {
             synchronized (gate) { accepting = false; }
             discardQueued();

@@ -185,15 +185,26 @@ public class AutoLlmCampaignStore {
         try {
             Files.createDirectories(root);
             var channel = FileChannel.open(root.resolve("execution.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-            FileLock lock;
-            try { lock = channel.tryLock(); } catch (java.nio.channels.OverlappingFileLockException e) { channel.close(); throw new IllegalStateException("Another campaign is active", e); }
-            if (lock == null) { channel.close(); throw new IllegalStateException("Another campaign is active"); }
-            try { es.urjc.etsii.grafo.autoconfig.autollm.execution.WorkspaceState.reconcileActivity(root); }
-            catch (IOException | RuntimeException e) { lock.release(); channel.close(); throw e; }
-            return new ExecutionLock(channel, lock);
+            try {
+                var lock = channel.tryLock();
+                if (lock == null) throw new IllegalStateException("Another campaign is active");
+                es.urjc.etsii.grafo.autoconfig.autollm.execution.WorkspaceState.reconcileActivity(root);
+                return new ExecutionLock(channel, lock);
+            } catch (IOException | RuntimeException | Error failure) {
+                try { channel.close(); }
+                catch (IOException closeFailure) { failure.addSuppressed(closeFailure); }
+                if (failure instanceof java.nio.channels.OverlappingFileLockException) {
+                    throw new IllegalStateException("Another campaign is active", failure);
+                }
+                throw failure;
+            }
         } catch (IOException e) { throw new UncheckedIOException(e); }
     }
     public record ExecutionLock(FileChannel channel, FileLock lock) implements AutoCloseable {
-        public void close() { try { lock.release(); channel.close(); } catch (IOException e) { throw new UncheckedIOException(e); } }
+        public void close() {
+            // Closing the dedicated channel also releases its file lock.
+            try { channel.close(); }
+            catch (IOException e) { throw new UncheckedIOException(e); }
+        }
     }
 }

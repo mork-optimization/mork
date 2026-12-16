@@ -355,13 +355,23 @@ public class AutoLlmController {
                 for (Path file : AutoLlmFileUtil.ownedFiles(store.directory(id).resolve(assignment.directory), "remote-job.json")) {
                     var job = AutoLlmFileUtil.read(file, es.urjc.etsii.grafo.autoconfig.autollm.execution.WorkloadProtocol.Job.class);
                     var owner = es.urjc.etsii.grafo.autoconfig.autollm.execution.ExecutionOwner.of(job);
-                    var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
-                    var future = executor.submit(() -> { var transport = owner.transport(); transport.bootstrap(); return AutoLlmFileUtil.JSON.readTree(transport.call("inspect", owner.executionRoot(), job.id(), Map.of())); });
+                    var future = new java.util.concurrent.FutureTask<>(() -> {
+                        var transport = owner.transport();
+                        transport.bootstrap();
+                        return AutoLlmFileUtil.JSON.readTree(transport.call("inspect", owner.executionRoot(), job.id(), Map.of()));
+                    });
+                    Thread.startVirtualThread(future);
                     try {
                         var inspection = future.get(Math.max(1, deadline - System.nanoTime()), java.util.concurrent.TimeUnit.NANOSECONDS);
                         results.add(Map.of("assignmentId", assignment.id, "workspaceId", owner.workspaceId(), "host", owner.config().execution().ssh().onlyServer().host(), "inspection", inspection));
-                    } catch (Exception e) { future.cancel(true); return Map.of("partial", true, "jobs", results, "error", e.toString()); }
-                    finally { executor.shutdownNow(); }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return Map.of("partial", true, "jobs", results, "error", e.toString());
+                    } catch (Exception e) {
+                        return Map.of("partial", true, "jobs", results, "error", e.toString());
+                    } finally {
+                        if (!future.isDone()) future.cancel(true);
+                    }
                 }
             }
             if (!found && assignmentId != null) throw new NoSuchElementException("Unknown assignment " + assignmentId);
