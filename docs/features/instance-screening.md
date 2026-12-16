@@ -81,18 +81,16 @@ Time to best (TTB) is the first time the objective curve reaches the final best 
 
 ## Prepare
 
-Build the chosen example with its autoconfig dependency. Prepare a Python interpreter containing the existing instance selector's dependencies from `py-tools/instance-selector/requirements.txt`; screening checks these before measurement and does not install packages. Run on the host intended for the subsequent campaign, without competing measurement jobs.
+Build the chosen example with its autoconfig dependency. Follow the [Python setup for framework users](../tools/python.md#framework-users) on the campaign execution host. Screening checks the prepared interpreter before measurement and never installs packages. Avoid competing measurement jobs.
 
-For a fresh isolated interpreter, run this on the chosen execution host, substituting the checkout path:
+Verify and record the environment before timing measurements.
 
 ```bash
-python3 -m venv /absolute/selector-venv
-/absolute/selector-venv/bin/python3 -m pip install -r /absolute/mork/py-tools/instance-selector/requirements.txt
-/absolute/selector-venv/bin/python3 -c 'import numpy,pandas,sklearn,yellowbrick,matplotlib,seaborn'
-/absolute/selector-venv/bin/python3 -m pip freeze > /absolute/selector-requirements-frozen.txt
+/absolute/path/venv/bin/python3 -c 'import numpy,pandas,sklearn,yellowbrick,matplotlib,seaborn'
+/absolute/path/venv/bin/python3 -m pip freeze > /absolute/selector-requirements-frozen.txt
 ```
 
-Setuptools is pinned because Yellowbrick imports distutils on Python 3.12. Complete setup and record the environment before timing measurements; setup is never performed by a measurement job.
+Pass the same interpreter to the screening command.
 
 ```bash
 java -da -jar target/project.jar --instance-screening \

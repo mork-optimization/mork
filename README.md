@@ -37,6 +37,8 @@ import in your favourite IDE and start working!
 
 See [Getting started page](https://docs.mork-optimization.com/dev/quickstart/starting/) in the [Official Documentation](https://docs.mork-optimization.com/dev/) for more details.
 
+For instance screening, complexity analysis and Pareto plots, see [Python tools and installation](https://docs.mork-optimization.com/dev/tools/python/).
+
 ## Citing
 
 If this project is useful for any research, please consider citing the original paper

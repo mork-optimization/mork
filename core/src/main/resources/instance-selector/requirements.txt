@@ -1,1 +1,1 @@
-../../../../../py-tools/instance-selector/requirements.txt
+../../../../../requirements.txt

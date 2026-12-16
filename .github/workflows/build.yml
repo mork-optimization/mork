@@ -111,7 +111,14 @@ jobs:
           sudo apt-get install -y openssh-server python3-venv
           sudo mkdir -p /run/sshd
           python3 -m venv example-tsptw/venv
-          example-tsptw/venv/bin/python -m pip install -r py-tools/instance-selector/requirements.txt
+          example-tsptw/venv/bin/python -m pip install -r requirements.txt
+      - name: Test Python tools
+        run: |
+          example-tsptw/venv/bin/python -m pip check
+          example-tsptw/venv/bin/python -B -m unittest discover -s py-tools/instance-selector
+          example-tsptw/venv/bin/python -B -m unittest discover -s py-tools/complexity-analysis
+          example-tsptw/venv/bin/python -B py-tools/complexity-analysis/complexity-analysis.py --help
+          example-tsptw/venv/bin/python -B py-tools/other-utils/pareto3d.py --help
       - name: Cache SonarCloud packages
         uses: actions/cache@v6
         with:
@@ -130,7 +137,6 @@ jobs:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: ./mvnw -B jacoco:prepare-agent verify org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
       - name: Check test discovery and report slow unit tests
-        if: always()
         run: python3 py-tools/test_durations.py --require-integration
       - name: Upload test reports
         if: always()

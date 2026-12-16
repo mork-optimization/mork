@@ -1,19 +1,6 @@
 import argparse
-import shutil
-import os
-import json
-import sys
 
-from collections import defaultdict
-from statistics import mean
-
-from os.path impor
-t join
-import numpy as np
-
-from scipy.optimize import curve_fit
-
-import pandas as pd  # data manipulation and analysis
+import pandas as pd
 from pandas import DataFrame
 
 import plotly.express as px
@@ -25,7 +12,7 @@ colors = px.colors.qualitative.Plotly
 
 
 def load_df(path: str) -> DataFrame:
-    df = pd.read_csv(path, sep="\s+", names=["Distance", "Latency", "Profit", "nClients"])
+    df = pd.read_csv(path, sep=r"\s+", names=["Distance", "Latency", "Profit", "nClients"])
     df.drop(['nClients'], axis=1, inplace=True)
     df['Profit'] = df['Profit'].abs()
     return df
@@ -60,7 +47,6 @@ def scatter_tests(df1: DataFrame, df2: DataFrame):
         row=2, col=1
     )
 
-    #fig.update_layout(height=600, width=800, title_text="Side By Side Subplots")
     fig.show()
 
 
@@ -73,7 +59,7 @@ def pareto3d(fronts: list[DataFrame]):
             y=front['Latency'],
             z=front['Profit'],
             opacity=0.5,
-            color=colors[i]
+            color=colors[i % len(colors)]
         ))
 
     fig = go.Figure(data=meshes)
@@ -82,44 +68,23 @@ def pareto3d(fronts: list[DataFrame]):
             xaxis_title='Distance',
             yaxis_title='Latency',
             zaxis_title='Profit'
-            #xaxis=dict(nticks=4, range=[-100, 100], ),
-            #yaxis=dict(nticks=4, range=[-50, 100], ),
-            #zaxis=dict(nticks=4, range=[-100, 100], ),
         )
-        #width=700,
-        #margin=dict(r=20, l=10, b=10, t=10)
     )
 
     fig.show()
 
+
 def main():
-    # parser = argparse.ArgumentParser(
-    #     description='Creates a set of instances to use during the experimentation',
-    #     epilog='Created for the Mork project, if useful for your research consider citing the original publication')
-    # parser.add_argument('-p', '--properties', required=False, default="instance_properties.csv", help="CSV Input file containing instance properties.")
-    # parser.add_argument('-i', '--data', required=False, default="solutions", help="Path to folder which contains profiler data")
-    # parser.add_argument('-o', '--output', required=False, default="output", help="Path to output folder.")
-
-    # args = parser.parse_args()
-
-    #shutil.rmtree(args.output, ignore_errors=True)
-    #os.mkdir(args.output)
-    if len(sys.argv) <= 2:
-        print("Usage: python pareto3d.py <pareto1> <pareto2> ...")
-        return
-
-    frames = []
-    for arg in sys.argv:
-        if arg == sys.argv[0]:
-            continue
-        print(f"Loading front {arg}")
-        df = load_df(arg)
-        frames.append(df)
-
-    #pareto3d(frames)
-    scatter_tests(frames[0], frames[1])
-
-    print(f"All done, bye!")
+    parser = argparse.ArgumentParser(description="Compare Pareto fronts by distance, latency and profit.")
+    parser.add_argument("fronts", nargs="+", help="Whitespace-separated Pareto front files")
+    parser.add_argument("--3d", dest="show_3d", action="store_true", help="Plot all fronts in one 3D view")
+    args = parser.parse_args()
+    if args.show_3d:
+        pareto3d([load_df(path) for path in args.fronts])
+    elif len(args.fronts) == 2:
+        scatter_tests(load_df(args.fronts[0]), load_df(args.fronts[1]))
+    else:
+        parser.error("Provide two files for comparison or pass --3d to plot all fronts")
 
 
 if __name__ == '__main__':

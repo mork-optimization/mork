@@ -21,18 +21,16 @@ MIN_POINTS = 5
 DOUBLE_IMPROVEMENT_ACCEPT_TRESHOLD = 0.8
 
 
-NEW_LINE = "<br>"  # HTML line break, used in component names
 # Minimum value that a double can be before it is considered equal to 0.
 MIN_VALUE = 0.000_000_001
 
 import argparse
-import os
-import json
+from pathlib import Path
 import warnings
 
 from collections import defaultdict
 
-from os.path import join, isfile
+from time_stats import load_measurements
 import numpy as np
 
 from scipy.optimize import curve_fit
@@ -48,9 +46,6 @@ import logging
 boring_colors = ["#EDEDE9", "#D6CCC2", "#F5EBE0", "#E3D5CA", "#d6e2e9"]
 real_color = "dodgerblue"
 best_color = "limegreen"
-
-BEST_ALGORITHM = "bestalg"
-BEST_ITERATION = "bestiter"
 
 PROPERTY_SOURCES = ['time', 'time_exclusive', 'time_count']
 
@@ -220,10 +215,6 @@ class Fit(object):
         return f"{self.instance_prop} = {self.name_calc()} (MSE: {self.mse:.2f})"
 
 
-def load_df(path: str) -> DataFrame:
-    return pd.read_csv(path)
-
-
 fitting_functions_single: list[ComplexityFunctionSingle] = [
     ComplexityFunctionSingle("Log.", "log(x)"),
     ComplexityFunctionSingle("Linear", "x"),
@@ -268,10 +259,6 @@ def complexity_formula(d: DataFrame, component_name: str) -> Expr:
     return itself_calc_f
 
 
-def get_full_name(stack: list[tuple[str, int]]) -> str:
-    return "/".join(frame['name'] for frame in stack)
-
-
 def print_simplify(original_expr: Expr) -> Expr:
     expr = simplify(original_expr)
     formatter = CustomStrPrinter().doprint
@@ -281,135 +268,15 @@ def print_simplify(original_expr: Expr) -> Expr:
     return expr_str
 
 
-def fold_profiler_data_csv(path: str) -> any:
-    with open(path) as csv_file:
-        # Header contains instance name algorithm name, iteration number
-        instance, algorithm, iteration = csv_file.readline().strip().split(',')
-        if algorithm == BEST_ALGORITHM or iteration == BEST_ITERATION:
-            print(f"Skipping file {path}")
-            return None, None, []
-
-        events = []
-        for line in csv_file:
-            clazz, method, enter, exit = line.strip().split(',')
-            events.append({'clazz': clazz, 'method': method, 'when': int(enter), 'enter': True})
-            events.append({'clazz': clazz, 'method': method, 'when': int(exit), 'enter': False})
-
-        return instance, algorithm, iteration, events
-
-
-def fold_profiler_data_json(path: str) -> any:
-    with open(path) as json_file:
-        jsondata = json.load(json_file)
-
-    instance = jsondata['instanceId']
-    algorithm = jsondata['algorithm']['name']
-    iteration = jsondata['iteration']
-    if algorithm == BEST_ALGORITHM or iteration == BEST_ITERATION:
-        print(f"Skipping file {path}")
-        return None, None, None, []
-
-    # Build a list of events and a stack for exclusive time calculation
-    events = []
-    for i in jsondata['timeData']:
-        if 'when' in i:
-            events.append({'clazz': i['clazz'], 'method': i['method'], 'when': i['when'], 'enter': i['enter']})
-        else:
-            events.append({'clazz': i['clazz'], 'method': i['method'], 'when': i['enter'], 'enter': True, 'l': i['exit']-i['enter']})
-            events.append({'clazz': i['clazz'], 'method': i['method'], 'when': i['exit'], 'enter': False, 'l': i['exit']-i['enter']})
-
-    # Sort by when, if when is equal, then first enter true than enter false, if both are equal, then length from greater to smallest if enter is true, from smallest to greatest if enter is false
-    #events.sort(key=lambda x: (x['when'], 1 if x['enter'] else 0, -x.get('l', 0) if x['enter'] else x.get('l', 0)))
-    events.sort(key=lambda x: (x['when']))
-    return instance, algorithm, iteration, events
-
-
-def fold_profiler_data(path: str) -> DataFrame:
-    timestats = []
-
-    files = os.listdir(path)
-    with alive_bar(len(files), force_tty=True) as bar:
-        bar.title = f"Loading data"
-        for f in files:
-            fullpath = join(path, f)
-            if f.endswith(".csv"):
-                instance, algorithm, iteration, events = fold_profiler_data_csv(fullpath)
-            elif f.endswith(".json"):
-                instance, algorithm, iteration, events = fold_profiler_data_json(fullpath)
-            else:
-                print(f"Skipping file {f}, not a CSV or JSON")
-                continue
-
-            events.sort(key=lambda x: x['when'])
-
-            if not events:
-                #print(f"No events returned by loader for file {f}, skipping")
-                continue
-
-            stack = []
-
-            for i in events:
-                name = f"{i['clazz']}{NEW_LINE}{i['method']}"
-                if i['enter']:
-                    stack.append({'name': name, 'when': i['when'], 'children_time': 0})
-                else:
-                    full_name = get_full_name(stack)
-                    current = stack.pop()
-                    if name != current['name']:
-                        raise Exception(f"Unexpected stack frame: {name} != {current['name']}")
-
-                    exec_time = (i['when'] - current['when']) / 1_000_000  # nanos to millis
-                    exclusive_time = exec_time - current['children_time']
-
-                    # Add exclusive time to parent if exists
-                    if stack:
-                        stack[-1]['children_time'] += exec_time
-
-                    parent, child = full_name.rsplit("/", 1) if "/" in full_name else ("", full_name)
-                    timestats.append((
-                        instance,
-                        iteration,
-                        full_name,
-                        parent,
-                        child,
-                        exec_time,
-                        exclusive_time
-                    ))
-            bar()
-    print("Initializing count dataframe...")
-    df_forcount = pd.DataFrame(timestats, columns=['instance', 'iter', 'component', 'parent', 'child', 'time', 'time_exclusive'])
-    print("Initializing times dataframe...")
-    df_fortimes = df_forcount.copy()
-
-    print("Preparing data... (step 1/8)")
-    df_forcount.drop(columns=['time_exclusive'], inplace=True)
-    print("Preparing data... (step 2/8)")
-    df_forcount = df_forcount.groupby(['instance', 'component', 'parent', 'child', 'iter'], as_index=False).agg(
-        {'time': 'count'})
-    print("Preparing data... (step 3/8)")
-    df_forcount.drop(columns=['iter'], inplace=True)
-    print("Preparing data... (step 4/8)")
-    df_forcount = df_forcount.groupby(['instance', 'component', 'parent', 'child'], as_index=False).mean()
-
-    print("Preparing data... (step 5/8)")
-    df_fortimes.drop(columns=['iter'], inplace=True)
-    print("Preparing data... (step 6/8)")
-    df_fortimes = df_fortimes.groupby(['instance', 'component', 'parent', 'child'], as_index=False).mean()
-
-    print("Preparing data... (step 7/8)")
-    df = df_fortimes.merge(df_forcount, on=['instance', 'component', 'parent', 'child'], suffixes=('', '_count'))
-
-    print("Preparing data... (step 8/8)")
-    df.sort_values(by=['instance', 'component'], inplace=True)
-    return df
-
-
-def prepare_df(df: DataFrame, timestats: DataFrame) -> DataFrame:
-    exp_instances = timestats['instance'].unique()
-    cloned = df[df['id'].isin(exp_instances)]
-    cloned = cloned.sort_values(by=['id'], inplace=False)
-    cloned = cloned.drop(['id'], axis=1)
-    return cloned
+def component_label(component: str) -> str:
+    """Keep full Java signatures as IDs, but shorten package names for the charts."""
+    labels = []
+    for frame in component.split("/"):
+        class_name, _, signature = frame.partition("#")
+        short_class = class_name.split(".")[-1].split("$")[-1]
+        method = signature.partition("(")[0].split(".")[-1]
+        labels.append(f"{short_class}::{method}")
+    return " → ".join(labels)
 
 
 def generate_f_chart_2d(xy: DataFrame, fit: Fit, component_name, property_source='time'):
@@ -426,7 +293,7 @@ def generate_f_chart_2d(xy: DataFrame, fit: Fit, component_name, property_source
 
     fig.update_layout(
         title=dict(
-            text=rf"{component_name.replace(NEW_LINE, '::').replace('/', '→')}<br>{property_source} is Θ({fit.name_simple()})",
+            text=rf"{component_label(component_name)}<br>{property_source} is Θ({fit.name_simple()})",
             font=dict(size=12),
         ),
         showlegend=True,
@@ -455,7 +322,7 @@ def generate_f_chart_3d(xy: DataFrame, fit: Fit, component_name, property_source
 
     fig.update_layout(
         title=dict(
-            text=rf"{component_name.replace('<br>', '::').replace('/', '→')}<br>{property_source} is Θ({fit.name_simple()})",
+            text=rf"{component_label(component_name)}<br>{property_source} is Θ({fit.name_simple()})",
             font=dict(size=12),
         ),
         showlegend=True,
@@ -489,7 +356,7 @@ def generate_f_chart_3d(xy: DataFrame, fit: Fit, component_name, property_source
 
 def generate_constant_chart(fit, component_name, property_source):
     fig = px.scatter_3d()
-    fig.add_annotation(text=f"{component_name} {property_source} is constant with value {fit.popt[0]}", showarrow=False, font={"size":20})
+    fig.add_annotation(text=f"{component_label(component_name)} {property_source} is constant with value {fit.popt[0]}", showarrow=False, font={"size":20})
     return fig
 
 def generate_f_chart(data: DataFrame, fit: Fit, component_name, property_source='time'):
@@ -615,7 +482,6 @@ def find_best_instance_property(features: list[str], data: DataFrame, component:
 
 def try_analyze_all_property_sources(instance_features: list[str], data: DataFrame):
     treemap_labels = []
-    failed_components = []
 
     unique_components = data['component'].unique()
 
@@ -636,7 +502,6 @@ def try_analyze_all_property_sources(instance_features: list[str], data: DataFra
                                                                             property_source, analyze_bar)
                 # If all fits have failed, skip property
                 if not complexities[property_source]:
-                    failed_components.append(component_name)
                     print(f"Failed to calculate complexity of component {component_name}, skipping")
                     return None
                 best = complexities[property_source][0]
@@ -649,7 +514,7 @@ def try_analyze_all_property_sources(instance_features: list[str], data: DataFra
                         fits_by_id[component_name][property_source][current.name_simple()] = current
 
                 print(
-                    f"{component_name.replace(NEW_LINE, '::')} ({property_source}) --> Θ({best.name_simple()}) - {Fit.get_metric_name()}: {best.get_metric_value():.2f}")
+                    f"{component_label(component_name)} ({property_source}) --> Θ({best.name_simple()}) - {Fit.get_metric_name()}: {best.get_metric_value():.2f}")
                 treemap_labels.append(
                     {"component": component_name, "property_source": property_source, "calc_function": best.name_calc(),
                      Fit.get_metric_name(): best.get_metric_value()})
@@ -658,10 +523,14 @@ def try_analyze_all_property_sources(instance_features: list[str], data: DataFra
         print("No components to show, skipping treemap generation")
         return None
 
-    tree_df = data.groupby(['component', 'parent', 'child'], as_index=False)['time'].mean()
+    # Compute each instance's total before averaging. Cost and call count can vary together.
+    totals = data.assign(time_total=data.time * data.time_count,
+                         time_total_excl=data.time_exclusive * data.time_count)
+    tree_df = totals.groupby(['component', 'parent', 'child'], as_index=False)[
+        ['time_total', 'time_total_excl', 'time_count']].mean()
+    tree_df['time'] = tree_df.time_total / tree_df.time_count
+    tree_df['time_exclusive'] = tree_df.time_total_excl / tree_df.time_count
     all_formulas = pd.DataFrame(treemap_labels)
-    # drop failed components
-    all_formulas = all_formulas[~all_formulas['component'].isin(failed_components)]
     all_formulas = all_formulas.merge(tree_df, on='component')
 
     for component_name in data['component'].unique():
@@ -684,7 +553,7 @@ def try_analyze_all_property_sources(instance_features: list[str], data: DataFra
         mse_simpl = mse(c_simple_simpl, instance_features, data, component_name, 'time')
         mse_simpl_excl = mse(c_simpl_simple_exclusive, instance_features, data, component_name, 'time_exclusive')
 
-        print(f"Component {component_name} complexity: ")
+        print(f"Component {component_label(component_name)} complexity: ")
         print(f" - Combined: {c_combined}")
         print(f" - Combined (MSE: {mse_comb}): {c_combined_simpl}")
         print(f" - Simple: {c_simple}")
@@ -729,19 +598,13 @@ def analyze_complexity(root_component_id: str, instance_features: list[str], dat
         print("[ERROR] At least one component failed to estimate, cannot generate treemap.")
         return None
 
-    # Aggregate data for each component
-    per_component = data.drop(columns=['instance', 'parent', 'child']).groupby(['component'], as_index=False).mean()
-    per_component['time_total'] = per_component['time'] * per_component['time_count']
-    per_component['time_total_excl'] = per_component['time_exclusive'] * per_component['time_count']
-    per_component['time_total_excl_scaled'] = np.sqrt(per_component['time_total_excl'])
-    per_component.drop(columns=['time'], inplace=True)
-    treemap_data = pd.merge(treemap_data, per_component, on='component')
+    treemap_data['time_total_excl_scaled'] = np.sqrt(treemap_data.time_total_excl)
     fig = go.Figure()
     fig.add_trace(go.Treemap(
         ids=treemap_data.component,
         values=treemap_data.time_total_excl_scaled,
         branchvalues="remainder",
-        labels=treemap_data.child,
+        labels=treemap_data.child.map(component_label),
         parents=treemap_data.parent,
         customdata=np.stack(
             (
@@ -799,11 +662,11 @@ Exclusive (MSE: %{customdata[10]:.1f}): %{customdata[11]}
 
     def update_selector_paneA(component_id):
         nonlocal last_selected_component, last_selected_type
-        print("Selected component: ", component_id)
+        print("Selected component: ", component_label(component_id))
         last_selected_component = component_id
         new_options = {}
         for type in fits_by_id[last_selected_component].keys():
-            new_options[f"{type}: {last_selected_component.replace(NEW_LINE, '::')}"] = type
+            new_options[f"{type}: {component_label(last_selected_component)}"] = type
         selectA.options = new_options
         selectA.value = next(iter(selectA.options.values()))
         update_selector_paneB(selectA.value)
@@ -829,7 +692,7 @@ Exclusive (MSE: %{customdata[10]:.1f}): %{customdata[11]}
         v = fits_by_id[last_selected_component][last_selected_type][fit_id]
         scatter_pane.append((k, v.chart))
         scatter_pane.append(("Details", pn.pane.HTML(f"""
-        <h1> Detailed data for {last_selected_component.replace(NEW_LINE, '::')} </h1>
+        <h1> Detailed data for {component_label(last_selected_component)} </h1>
         <p>  Full formula: {v.name_html()} </p>
         <p>  MSE: {v.get_metric_value()} </p>
         <p>  perr: {v.perr} </p>
@@ -843,60 +706,43 @@ Exclusive (MSE: %{customdata[10]:.1f}): %{customdata[11]}
     root_panel = pn.FlexBox(control_pane, detail_pane)
     return root_panel
 
-def main():
+
+def create_dashboard(argv=None):
     parser = argparse.ArgumentParser(
-        description='Creates a set of instances to use during the experimentation',
-        epilog='Created for the Mork project, if useful for your research consider citing the original publication')
-    parser.add_argument('-p', '--properties', required=False, default="instance_properties.csv",
-                        help="CSV Input file containing instance properties.")
-    parser.add_argument('-i', '--data', required=False, default="solutions",
-                        help="Path to folder which contains profiler data. Data can be stored in either CSV files or JSON, see docs for more details on the format.")
+        description="Estimate the time complexity of algorithm components from a Mork TimeStats run.")
+    parser.add_argument("-p", "--properties", type=Path, default=Path("instance_properties.csv"),
+                        help="CSV written by --instance-properties")
+    parser.add_argument("-i", "--data", type=Path, required=True,
+                        help="TimeStats run directory containing manifest.json, executions.csv and events.csv")
+    parser.add_argument("--experiment", help="Experiment name, required when the trace contains several")
+    parser.add_argument("--algorithm", help="Algorithm name, required when the experiment contains several")
+    args = parser.parse_args(argv)
+    try:
+        data, features = load_measurements(args.data, args.properties, args.experiment, args.algorithm)
+    except (OSError, ValueError, KeyError) as error:
+        parser.error(f"Cannot load timing data: {error}")
 
-    # parser.add_argument('-dfi', '--dataframe-input', required=False, help="Path to cached dataframe")
-    # parser.add_argument('-dfo', '--dataframe-output', required=False, help="Generate a cached dataframe")
-    args = parser.parse_args()
+    instance_features = []
+    for feature in features:
+        values = pd.to_numeric(data[feature], errors="coerce")
+        if not np.isfinite(values).all() or values.nunique() < MIN_POINTS:
+            print(f"Skipping {feature}: need complete numeric values and at least {MIN_POINTS} distinct values")
+            data.drop(columns=[feature], inplace=True)
+            continue
+        data[feature] = values
+        instance_features.append(feature)
+        mysymbols[feature] = symbols(feature)
+    if not instance_features:
+        parser.error(f"No usable numeric instance properties with at least {MIN_POINTS} distinct values")
 
-    if not isfile(args.properties):
-        print(f"File {args.properties} does not exist, please provide a valid CSV file with instance properties")
-        exit(1)
-
-    print(f"Loading CSV {args.properties}")
-    instances = load_df(args.properties)
-
-    instance_features = instances.columns.values
-    instance_features = np.delete(instance_features,
-                                  np.where((instance_features == "id") | (instance_features == "path")))
-
-    for feature in instance_features:
-        if instances[feature].nunique() < MIN_POINTS:
-            print(f"Feature {feature} has less than {MIN_POINTS} unique values, skipping")
-            instance_features = np.delete(instance_features, np.where(instance_features == feature))
-            instances.drop(columns=[feature], inplace=True)
-        else:
-            mysymbols[feature] = symbols(feature)
-
-    print("Loading profiler data")
-    timestats = fold_profiler_data(args.data)
-
-    root_components = timestats[timestats['parent'] == ""].component.unique()
-    if len(root_components) != 1:
-        raise Exception(f"Expected exactly one root component, found {len(root_components)}")
-    root_component = root_components[0]
-
-    data = pd.merge(timestats, instances, left_on='instance', right_on='id', how='left')
-    data.drop(columns=['id', 'path'], inplace=True)
-
-    print(f"Analyzing complexity")
+    root_component = data.loc[data["parent"] == "", "component"].iloc[0]
     root_panel = analyze_complexity(root_component, instance_features, data)
-
-    if not root_panel:
-        print("Complexity analysis failed, review logs and open a Github issue if you suspect this is a bug")
-        exit(1)
-
-    if __name__ == "__main__":
-        root_panel.show(Threaded=True)
-    else:
-        root_panel.servable()
+    if root_panel is None:
+        parser.error("Could not estimate complexity from the selected measurements")
+    return root_panel
 
 
-main()
+if __name__ == "__main__":
+    create_dashboard().show()
+elif pn.state.served:
+    create_dashboard().servable()

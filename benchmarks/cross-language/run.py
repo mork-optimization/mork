@@ -123,7 +123,7 @@ def fail_missing_dependencies() -> None:
     manual = (
         "python3 -m venv benchmarks/cross-language/venv\n"
         f"{environment_python} -m pip install "
-        "-r benchmarks/cross-language/requirements.txt"
+        "-r requirements-dev.txt"
     )
     raise SystemExit(
         "Missing required cross-language benchmark dependencies:\n  - "

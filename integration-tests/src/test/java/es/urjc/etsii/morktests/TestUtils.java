@@ -19,19 +19,28 @@ public class TestUtils {
     private static final String MAIN_CLASS = Main.class.getName();
 
     static int runJavaProcess(Duration timeout, String... args) throws IOException, InterruptedException {
+        return runJavaProcess(Path.of("."), timeout, args);
+    }
+
+    static int runJavaProcess(Path directory, Duration timeout, String... args) throws IOException, InterruptedException {
         List<String> command = new ArrayList<>();
         command.add(JAVA_BIN);
         command.add("-cp");
         command.add(CLASSPATH);
         command.add(MAIN_CLASS);
         for (var a : args) command.add(a);
-        return runProcess(timeout, command);
+        return runProcess(directory, timeout, command);
     }
 
     static int runProcess(Duration timeout, List<String> command) throws IOException, InterruptedException {
+        return runProcess(Path.of("."), timeout, command);
+    }
+
+    private static int runProcess(Path directory, Duration timeout, List<String> command) throws IOException, InterruptedException {
         Path logs = Files.createDirectories(Path.of("target", "process-logs"));
         Path output = Files.createTempFile(logs, "process-", ".log");
         Process process = new ProcessBuilder(command)
+                .directory(directory.toFile())
                 .redirectErrorStream(true)
                 .redirectOutput(output.toFile())
                 .start();

@@ -12,8 +12,11 @@ Any JAR file built con Mork v0.18 or later, can be invoked as follows:
 java -jar MyProblem.jar --instance-selector
 ```
 
-Selected instances are written to an index file in the output folder,
-along with a CSV manifest and diagrams explaining the decisions taken along the process.
+The selector generates the index, CSV manifest and plots in a temporary directory.
+Only after generation succeeds does it publish them in the output folder.
+If both `selected_instances.index` and `selected_instances.csv` exist, the selector treats the folder as
+a previous selection. It replaces the selection files and removes obsolete selector plots.
+It preserves unrelated files and refuses to overwrite a lone file with a reserved output name.
 
 **Demo**
 <video controls style="width: 100%">
@@ -21,8 +24,7 @@ along with a CSV manifest and diagrams explaining the decisions taken along the 
 </video>
 
 ## Requirements
-Python3 and pip must be installed and available in PATH. 
-Required Python dependencies for the instance selector are automatically installed using pip.
+Install Python 3.11 or newer with `pip` and `venv`. Mork runs `python3` (`python.exe` on Windows) from your PATH to create a local `venv` if needed. The JAR includes the [user requirements](../tools/python.md#framework-users) and installs them automatically in that environment.
 
 Moreover, the instance must declare at least one numeric property to use for classification. 
 The more properties declared, the better. Any redundant information in instance properties will be 
@@ -115,7 +117,7 @@ Because the number of clusters is not known in advance, we use the elbow method 
 The elbow method is based on the fact that the distortion score for each clustering try will decrease as we increase
 the number of clusters, with diminishing returns. 
 We select the number of clusters where the slope of the curve has a significant change, visually, the elbow of the curve.
-The diagram `$output/kElbow.pdf` and `$output/pairPlots.pdf` are generated. Te first one explains the decisions taken in this step for the current user execution, with a content similar to the following:
+The selector generates `$output/kElbow.pdf` and `$output/pairPlot.pdf`. The first diagram shows how the selector chose the cluster count.
 ![kElbow](kElbow.png)
 
 While the second one can be used to visually validate the quality of the clustering:

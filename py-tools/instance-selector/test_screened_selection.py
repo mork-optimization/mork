@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -13,6 +14,93 @@ spec.loader.exec_module(selector)
 
 
 class ScreenedSelectionTest(unittest.TestCase):
+    def test_invalid_input_and_failed_generation_preserve_previous_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            properties = output / "properties.csv"
+            args = ["-p", str(properties), "-o", str(output)]
+            for name in (*selector.OUTPUT_FILES, "notes.txt"):
+                (output / name).write_text("previous " + name)
+
+            with self.assertRaises(SystemExit):
+                selector.main(args)
+            properties.write_text("id,path,size\na,/data/a,1\nb,/data/b,2\n")
+            for option in ("--size", "--varianceratio"):
+                with self.assertRaises(SystemExit):
+                    selector.main([*args, option, "0"])
+            with patch.object(selector, "save_pairplot", side_effect=RuntimeError("failed plot")):
+                with self.assertRaisesRegex(RuntimeError, "failed plot"):
+                    selector.main(args)
+
+            for name in (*selector.OUTPUT_FILES, "notes.txt"):
+                self.assertEqual((output / name).read_text(), "previous " + name)
+            self.assertFalse(list(output.glob(".mork-selector-*")))
+
+    def test_refuses_unrelated_files_and_symlinks_with_output_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            properties = output / "properties.csv"
+            properties.write_text("input")
+            plot = output / "correlation.pdf"
+            plot.write_text("unrelated")
+            with tempfile.TemporaryDirectory(dir=output) as staging, self.assertRaises(FileExistsError):
+                selector.publish_selection(Path(staging), output, properties)
+            self.assertEqual(plot.read_text(), "unrelated")
+
+            (output / selector.SELECTED_INDEX_FILENAME).touch()
+            (output / selector.SELECTED_MANIFEST_FILENAME).touch()
+            plot.unlink()
+            plot.symlink_to(properties)
+            with tempfile.TemporaryDirectory(dir=output) as staging, self.assertRaises(FileExistsError):
+                selector.publish_selection(Path(staging), output, properties)
+            self.assertTrue(plot.is_symlink())
+            self.assertEqual(properties.read_text(), "input")
+
+    def test_publication_rolls_back_after_a_write_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            staging = output / "staging"
+            staging.mkdir()
+            properties = output / "input.csv"
+            properties.touch()
+            for name in selector.OUTPUT_FILES:
+                (output / name).write_text("old")
+                (staging / name).write_text("new")
+            replace = Path.replace
+
+            def fail_index(source, target):
+                if source == staging / selector.SELECTED_INDEX_FILENAME:
+                    raise PermissionError("locked index")
+                return replace(source, target)
+
+            with patch.object(Path, "replace", fail_index), self.assertRaises(PermissionError):
+                selector.publish_selection(staging, output, properties)
+            for name in selector.OUTPUT_FILES:
+                self.assertEqual((output / name).read_text(), "old")
+
+    def test_cli_writes_cluster_plots_and_selects_default_fraction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            properties = Path(directory, "properties.csv")
+            output = Path(directory, "output")
+            # Four well-separated groups of five instances.
+            rows = [(i, f"/data/{i}.txt", 100 * (i // 5) + i % 5) for i in range(20)]
+            pd.DataFrame(rows, columns=["id", "path", "size"]).to_csv(properties, index=False)
+
+            selector.main(["-p", str(properties), "-o", str(output), "-vr", "0.9"])
+
+            self.assertEqual(len((output / "selected_instances.index").read_text().splitlines()), 3)
+            for plot in ("kElbow.pdf", "silhouette.pdf"):
+                self.assertGreater((output / plot).stat().st_size, 0)
+
+            notes = output / "notes.txt"
+            notes.write_text("keep")
+            properties.write_text("id,path,size\na,/data/a,1\nb,/data/b,2\n")
+            selector.main(["-p", str(properties), "-o", str(output)])
+            self.assertEqual(notes.read_text(), "keep")
+            self.assertEqual(len((output / "selected_instances.index").read_text().splitlines()), 1)
+            for plot in ("pca.pdf", "kElbow.pdf", "silhouette.pdf"):
+                self.assertFalse((output / plot).exists())
+
     def test_selected_tokens_preserve_logical_paths_through_symlinks(self):
         with tempfile.TemporaryDirectory() as directory:
             real = Path(directory, "real")

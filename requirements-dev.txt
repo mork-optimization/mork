@@ -1,0 +1,8 @@
+# Run from the repository root after initializing the moocore and testsuite submodules.
+-r requirements.txt
+-r mkdocs-requirements.in
+-r testsuite/requirements.txt
+
+# Cross-language benchmarks and reference fixtures
+./moocore/python
+py-cpuinfo

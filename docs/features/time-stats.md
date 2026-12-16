@@ -29,6 +29,9 @@ flush and close, these become `events.csv` and `executions.csv`. The final
 `manifest.json` is published last. A completed file may still contain an
 **incomplete trace** if batches were dropped: always inspect the manifest first.
 
+Use the [complexity analysis tool](../tools/complexity.md) with one completed run directory and the
+matching `instance_properties.csv` to explore how component timings vary with instance properties.
+
 File structure is as follows:
 
 | File             | Contents                                                                                      |

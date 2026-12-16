@@ -1,8 +1,8 @@
 import argparse
-import shutil
+import math
 import os
-
-import math  # math
+import shutil
+import tempfile
 from os.path import join
 from pathlib import Path
 
@@ -33,10 +33,8 @@ DEFAULT_COLORS = ['red', 'green', 'blue', 'orange', 'purple', 'cyan', 'brown', '
                   'teal']
 SELECTED_INDEX_FILENAME = "selected_instances.index"
 SELECTED_MANIFEST_FILENAME = "selected_instances.csv"
-
-
-def load_df(path: str) -> DataFrame:
-    return pd.read_csv(path)
+OUTPUT_FILES = ("correlation.pdf", "pca.pdf", "kElbow.pdf", "silhouette.pdf", "pairPlot.pdf",
+                SELECTED_MANIFEST_FILENAME, SELECTED_INDEX_FILENAME)
 
 
 def prepare_df(df: DataFrame) -> DataFrame:
@@ -86,7 +84,8 @@ def elbow_method(df: DataFrame, output_path: str, init_kmeans='k-means++', rando
         return KMeans(n_clusters=1, random_state=random_state, max_iter=max_iter).fit(df), 1
     model = KMeans(init=init_kmeans, random_state=random_state, max_iter=max_iter)
 
-    visualizer = KElbowVisualizer(model, k=(2, upper + 1), timings=False)
+    # Yellowbrick 1.5 checks the removed _estimator_type attribute. Both plots use KMeans.
+    visualizer = KElbowVisualizer(model, k=(2, upper + 1), timings=False, force_model=True)
     visualizer.fit(df)  # Fit the data to the visualizer
     visualizer.finalize()
     visualizer.ax.set_title("")
@@ -103,7 +102,7 @@ def elbow_method(df: DataFrame, output_path: str, init_kmeans='k-means++', rando
 def save_silhouette(df: DataFrame, output_path: str, kmeans: KMeans):
     if kmeans.n_clusters < 2 or kmeans.n_clusters >= len(df):
         return
-    visualizer = SilhouetteVisualizer(kmeans, colors='yellowbrick')
+    visualizer = SilhouetteVisualizer(kmeans, colors='yellowbrick', force_model=True)
     visualizer.fit(df)
     visualizer.finalize()
     visualizer.ax.set_title("")
@@ -191,62 +190,92 @@ def write_selected_manifest(original_df: DataFrame, chosen_rows: list[int], outp
             index_file.write(f"{instance_path}\n")
     selected_df.to_csv(manifest_path, index=False)
 
-    print(f"Selected instance index written to {index_path}")
-    print(f"Selected instance manifest written to {manifest_path}")
+
+def publish_selection(staging: Path, output: Path, properties: Path):
+    # Both files identify a previous selection. A lone plot may belong to the user.
+    previous = (output / SELECTED_INDEX_FILENAME).is_file() and (output / SELECTED_MANIFEST_FILENAME).is_file()
+    backup = staging / "previous"
+    backup.mkdir()
+    for name in OUTPUT_FILES:
+        target = output / name
+        if not target.exists() and not target.is_symlink():
+            continue
+        if not previous or target.is_symlink() or not target.is_file() or target.samefile(properties):
+            raise FileExistsError(f"Refusing to overwrite {target}. Choose a different output directory.")
+        shutil.copy2(target, backup / name)
+
+    for name in (SELECTED_MANIFEST_FILENAME, SELECTED_INDEX_FILENAME):
+        if not (staging / name).is_file():
+            raise FileNotFoundError(f"Selection did not produce {name}")
+
+    # Replace each file in place, publishing the index last. Retire stale optional plots.
+    published = []
+    try:
+        for name in OUTPUT_FILES:
+            target = output / name
+            source = staging / name
+            if source.exists():
+                source.replace(target)
+            elif (backup / name).exists():
+                target.unlink()
+            else:
+                continue
+            published.append(target)
+    except (OSError, KeyboardInterrupt):
+        for target in reversed(published):
+            saved = backup / target.name
+            if saved.exists():
+                saved.replace(target)
+            else:
+                target.unlink(missing_ok=True)
+        raise
 
 
-
-def main():
-    parser = argparse.ArgumentParser(
-        description='Creates a set of instances to use during the experimentation',
-        epilog='If useful for your research, consider citing the original Mork methodology: https://doi.org/10.1162/evco_a_00317')
-    parser.add_argument('-p', '--properties', required=False, default="instance_properties.csv", help="CSV Input file containing instance properties.")
-    parser.add_argument('-o', '--output', required=False, default="output", help="Path to output folder.")
-    parser.add_argument('-s', '--size', required=False, default=0.15,
-                        help="Relative size of preliminary set. 0.15 means that 15% of instances will be selected.")
-    parser.add_argument('-vr', '--varianceratio', required=False, default=0.90, help="Explained variance ratio.")
-    parser.add_argument('--seed', type=int, default=42, help="Seed for deterministic property-based selection.")
-
-    args = parser.parse_args()
-
-    shutil.rmtree(args.output, ignore_errors=True)
-    os.makedirs(args.output)
-    print(f"Loading CSV {args.properties}")
-    original_df = load_df(args.properties)
-    if original_df.empty or not 0 < float(args.size) < 1:
-        raise ValueError("Require a nonempty instance pool and a selection fraction between zero and one")
-    print(f"Preparing data")
+def generate_selection(original_df, output, size, variance_ratio, seed):
     filtered_df = prepare_df(original_df)
-    print(f"Calculating correlation")
-    save_correlation(filtered_df, args.output)
-    print(f"Running Principal Component Analysis")
-    pca_df = save_pca(filtered_df, args.output, args.varianceratio)
-    print(f"Number of properties reduced from {len(original_df.columns)} to {pca_df.shape[1]}")
-    print(f"Running kmeans with elbow method")
-    kmeans, n_clusters = elbow_method(pca_df, args.output, random_state=args.seed)
-    print(f"Classifying instances in {n_clusters} clusters")
+    save_correlation(filtered_df, output)
+    pca_df = save_pca(filtered_df, output, variance_ratio)
+    kmeans, n_clusters = elbow_method(pca_df, output, random_state=seed)
     labels = kmeans.predict(pca_df)
-    print(f"Generating silhouette diagram")
-    save_silhouette(pca_df, args.output, kmeans)
-    print(f"Generating pairplots")
-    save_pairplot(pca_df, args.output, labels)
-    print(f"Selecting instances according to centroid distance")
-    size = float(args.size)
+    save_silhouette(pca_df, output, kmeans)
+    save_pairplot(pca_df, output, labels)
     chosen_rows = select_instances(original_df, pca_df, kmeans, labels, n_clusters, size)
-    chosen_instances = original_df.iloc[chosen_rows]["id"].to_list()
-    n_preliminar_instances = math.ceil(size * len(labels))
-    print(f"""
-        SUMMARY:
-         - Instances analyzed: {len(labels)}
-         - Preliminary %: {size}
-         - Number of preliminary instances: {n_preliminar_instances}
-         - Properties used: {list(filtered_df.columns)}
-         - Number of clusters: {n_clusters}
-         - Selected instances: {chosen_instances}
-        """)
-    write_selected_manifest(original_df, chosen_rows, args.output)
-    print(f"All done, bye!")
+    write_selected_manifest(original_df, chosen_rows, output)
+    print(f"Selected {len(chosen_rows)} of {len(original_df)} instances from {n_clusters} clusters (target {size:.1%})")
+    print(f"Properties used: {list(filtered_df.columns)}")
+    print(f"Selected instances: {original_df.iloc[chosen_rows]['id'].to_list()}")
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Select a representative subset of instances for preliminary experiments.",
+        epilog="If useful for your research, consider citing the original Mork methodology: https://doi.org/10.1162/evco_a_00317")
+    parser.add_argument("-p", "--properties", type=Path, default=Path("instance_properties.csv"),
+                        help="CSV written by --instance-properties.")
+    parser.add_argument("-o", "--output", type=Path, default=Path("output"),
+                        help="Directory for the selection index, manifest and plots.")
+    parser.add_argument("-s", "--size", type=float, default=0.15,
+                        help="Fraction of instances to select for the preliminary set (default 15%%).")
+    parser.add_argument("-vr", "--varianceratio", type=float, default=0.90, help="Explained variance ratio.")
+    parser.add_argument("--seed", type=int, default=42, help="Seed for deterministic property-based selection.")
+    args = parser.parse_args(argv)
+    if not 0 < args.size < 1 or not 0 < args.varianceratio < 1:
+        parser.error("Selection fraction and variance ratio must be between zero and one")
+    try:
+        original_df = pd.read_csv(args.properties, dtype={"id": str, "path": str}, keep_default_na=False)
+    except (OSError, ValueError) as error:
+        parser.error(f"Cannot read instance properties: {error}")
+    if original_df.empty or not {"id", "path"}.issubset(original_df.columns) or original_df["path"].eq("").any():
+        parser.error("Provide a nonempty instance CSV with id and path columns and a path for every row")
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.output, prefix=".mork-selector-") as directory:
+        staging = Path(directory)
+        generate_selection(original_df, staging, args.size, args.varianceratio, args.seed)
+        publish_selection(staging, args.output, args.properties)
+    print(f"Selected instance index written to {args.output / SELECTED_INDEX_FILENAME}")
+    print(f"Selected instance manifest written to {args.output / SELECTED_MANIFEST_FILENAME}")
+
+
+if __name__ == "__main__":
     main()

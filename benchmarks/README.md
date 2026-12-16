@@ -152,9 +152,9 @@ git submodule update --init moocore testsuite
 python3 benchmarks/cross-language/setup_environment.py
 ```
 
-The script requires Java 25 or newer. It creates the ignored virtual
-environment `benchmarks/cross-language/venv`, installs every dependency from
-`benchmarks/cross-language/requirements.txt`, verifies the Python/C API,
+The script requires Java 25 or newer and Python 3.11 or newer. It creates the ignored virtual
+environment `benchmarks/cross-language/venv`, installs the [Mork developer environment](../docs/tools/python.md#mork-developers) from
+`requirements-dev.txt`, verifies the Python/C API,
 and builds `benchmarks/target/benchmarks.jar`. Running it again safely updates
 the environment and rebuilds the JAR.
 
@@ -163,14 +163,13 @@ The equivalent manual environment commands on Unix-like systems are:
 ```bash
 python3 -m venv benchmarks/cross-language/venv
 benchmarks/cross-language/venv/bin/python -m pip install \
-    -r benchmarks/cross-language/requirements.txt
+    -r requirements-dev.txt
 ./mvnw -pl benchmarks -am -DskipTests clean package
 ```
 
 All dependencies are mandatory. If the runner finds a missing package, it
 stops before collecting measurements and prints the setup and manual commands.
-The requirements intentionally contain no competing multi-objective Python
-packages; only local Python/C `moocore` and reporting utilities are installed.
+The benchmark uses the Python/C `moocore` implementation from the pinned submodule.
 
 ### Run
 
@@ -233,7 +232,7 @@ these prerequisites through `build-essential`, `python3-dev`, and
 `python3-venv`. JDK 25 installation is distribution-specific.
 
 ```bash
-# Check that Python >3.10 and a C/C++ compiler is available
+# Check for Python 3.11 or newer and a C compiler
 python3 --version
 cc --version
 ```
@@ -247,8 +246,8 @@ git submodule update --init moocore testsuite
 python3 benchmarks/cross-language/setup_environment.py
 ```
 
-The setup command installs the pinned local C+Python implementation and Python
-reporting dependencies into `benchmarks/cross-language/venv`, checks the
+The setup command installs the developer dependencies including the pinned local C+Python
+implementation into `benchmarks/cross-language/venv`, checks the
 dependencies, and builds `benchmarks/target/benchmarks.jar`.
 
 Because the full run takes several hours, run it inside `tmux` or `screen`. For example:
