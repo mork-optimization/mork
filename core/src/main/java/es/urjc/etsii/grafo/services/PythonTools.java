@@ -26,12 +26,13 @@ public class PythonTools {
         if (!interpreter.isBlank()) return interpreter;
         String python = PythonUtil.getPythonPath(true);
         try {
-            var requirements = Files.createTempFile("mork-requirements-", ".txt");
+            var directory = Files.createTempDirectory(Path.of(python).getParent(), "mork-pip-");
             try {
+                var requirements = directory.resolve("requirements.txt");
                 extract("instance-selector/requirements.txt", requirements);
                 PythonUtil.run(python, "-m", "pip", "install", "-r", requirements.toString());
             } finally {
-                Files.deleteIfExists(requirements);
+                FileUtils.deleteDirectory(directory.toFile());
             }
             return python;
         } catch (IOException e) {
@@ -65,7 +66,7 @@ public class PythonTools {
     private static void extract(String name, Path target) throws IOException {
         try (var source = PythonTools.class.getResourceAsStream("/" + name)) {
             if (source == null) throw new IOException("Missing bundled resource " + name);
-            Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Files.copy(source, target);
         }
     }
 }

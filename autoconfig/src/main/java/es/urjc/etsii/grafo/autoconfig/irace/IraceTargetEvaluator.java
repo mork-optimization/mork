@@ -340,9 +340,7 @@ public class IraceTargetEvaluator<S extends Solution<S, I>, I extends Instance> 
                 catch (RuntimeException | AssertionError e) { return candidateFailure(e); }
                 if (!validation.isValid()) {
                     String reason = validation.getReasonFailed();
-                    log.warn("Rejecting invalid solution for configuration {}, instance {}, seed {}: {}. Parameters: {}",
-                            config.getCandidateConfiguration(), config.getInstanceName(), config.getSeed(),
-                            reason, config.getAlgorithmConfig().getConfig());
+                    log.warn("Rejecting invalid solution for evaluation {}, seed {}", journalId.get(), config.getSeed());
                     return new ExecutionResult(
                             new ExecuteResponse(),
                             slowOverrunMillis,

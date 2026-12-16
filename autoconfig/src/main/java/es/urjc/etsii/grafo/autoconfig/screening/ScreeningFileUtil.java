@@ -32,7 +32,7 @@ public final class ScreeningFileUtil {
             } catch (IOException e) { throw new UncheckedIOException(e); }
         } else if (System.getProperty("os.name").startsWith("Mac")) {
             try {
-                var process = new ProcessBuilder("sysctl", "-n", "machdep.cpu.brand_string").start();
+                var process = new ProcessBuilder("/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string").start();
                 String model = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
                 if (process.waitFor() != 0) throw new IllegalStateException("Cannot identify screening CPU");
                 host.put("cpu", model);

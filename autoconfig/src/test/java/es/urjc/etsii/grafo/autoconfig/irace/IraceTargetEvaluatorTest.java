@@ -1,5 +1,9 @@
 package es.urjc.etsii.grafo.autoconfig.irace;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import es.urjc.etsii.grafo.algorithms.Algorithm;
 import es.urjc.etsii.grafo.algorithms.FMode;
 import es.urjc.etsii.grafo.autoconfig.builder.AlgorithmBuilder;
@@ -25,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import java.util.List;
 import java.util.Map;
@@ -198,6 +203,30 @@ class IraceTargetEvaluatorTest {
             }
         }
         assertEquals(1, invalidCount);
+    }
+
+    @Test
+    void rejectionWarningOmitsRequestTextAndKeepsValidationDetailsInRunState() {
+        configureMixedValidityBatch();
+        var logger = (Logger) LoggerFactory.getLogger(IraceTargetEvaluator.class);
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            evaluator.evaluateBatch(List.of(configuration("candidate\r\nsecond line", 1)));
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+        int warnings = 0;
+        for (var event : events.list) {
+            if (event.getLevel() == Level.WARN) {
+                warnings++;
+                assertTrue(event.getFormattedMessage().matches("Rejecting invalid solution for evaluation [a-f0-9-]{36}, seed 123"));
+            }
+        }
+        assertEquals(1, warnings);
+        assertEquals("Tour violates 76 time windows", runState.evaluations(null, null, null).evaluations().getFirst().message());
     }
 
     @Test

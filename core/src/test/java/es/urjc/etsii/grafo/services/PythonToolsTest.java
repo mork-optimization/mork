@@ -2,6 +2,7 @@ package es.urjc.etsii.grafo.services;
 
 import es.urjc.etsii.grafo.util.PythonUtil;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,23 +14,25 @@ import static org.mockito.Mockito.mockStatic;
 
 class PythonToolsTest {
     @Test
-    void failedInstallStopsSelectionAndCleansUpTemporaryResources() {
+    void failedInstallStopsSelectionAndCleansUpTemporaryResources(@TempDir Path bin) {
         var tools = new PythonTools("");
+        String interpreter = bin.resolve("python").toString();
         var failure = new IllegalStateException("pip failed");
         try (var python = mockStatic(PythonUtil.class)) {
-            python.when(() -> PythonUtil.getPythonPath(true)).thenReturn("managed-python");
-            python.when(() -> PythonUtil.run(eq("managed-python"), eq("-m"), eq("pip"), eq("install"), eq("-r"), anyString()))
+            python.when(() -> PythonUtil.getPythonPath(true)).thenReturn(interpreter);
+            python.when(() -> PythonUtil.run(eq(interpreter), eq("-m"), eq("pip"), eq("install"), eq("-r"), anyString()))
                     .thenAnswer(call -> {
                         Path requirements = Path.of((String) call.getArgument(5));
+                        assertEquals(bin, requirements.getParent().getParent());
                         assertEquals(Files.readString(Path.of("../requirements.txt")), Files.readString(requirements));
                         throw failure;
                     });
             assertSame(failure, assertThrows(IllegalStateException.class, () -> tools.run("instance-selector", List.of())));
             var file = org.mockito.ArgumentCaptor.forClass(String.class);
             python.verify(() -> PythonUtil.getPythonPath(true));
-            python.verify(() -> PythonUtil.run(eq("managed-python"), eq("-m"), eq("pip"), eq("install"), eq("-r"), file.capture()));
+            python.verify(() -> PythonUtil.run(eq(interpreter), eq("-m"), eq("pip"), eq("install"), eq("-r"), file.capture()));
             python.verifyNoMoreInteractions();
-            assertFalse(Files.exists(Path.of(file.getValue())));
+            assertFalse(Files.exists(Path.of(file.getValue()).getParent()));
         }
     }
 
