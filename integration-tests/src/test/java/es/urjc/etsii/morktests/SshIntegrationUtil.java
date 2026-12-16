@@ -48,8 +48,15 @@ final class SshIntegrationUtil implements AutoCloseable {
         Files.writeString(workerJava, "#!/bin/sh\nexec " + es.urjc.etsii.grafo.autoconfig.autollm.execution.WorkloadPathUtil.quote(Path.of(System.getProperty("java.home"), "bin/java").toString())
                 + " \"$@\"\n");
         assertTrue(workerJava.toFile().setExecutable(true));
+        var environment = new HashMap<String, String>();
+        for (String name : List.of("PATH", "R_LIBS", "R_LIBS_USER", "R_LIBS_SITE")) {
+            String value = System.getenv(name);
+            if (value != null && !value.isBlank()) environment.put(name, value);
+        }
+        environment.put("MORK_SELECTOR_PYTHON", python.toString());
+        environment.put("MPLCONFIGDIR", directory.resolve("matplotlib").toString());
         ssh = new AutoLlmConfig.Ssh("server", runner.toString(), List.of(new AutoLlmConfig.Server("server", "mork-integration", directory.resolve("workloads").toString(), workerJava.toString(),
-                Map.of("PATH", System.getenv("PATH"), "MORK_SELECTOR_PYTHON", python.toString(), "MPLCONFIGDIR", directory.resolve("matplotlib").toString()), client.toString(), null, null)), null);
+                environment, client.toString(), null, null)), null);
     }
     private static void run(List<String> command) throws Exception {
         var process = new ProcessBuilder(command).redirectErrorStream(true).start(); String output = new String(process.getInputStream().readAllBytes());
