@@ -134,13 +134,16 @@ references `ran.800pts.6d.10`, `ran.80pts.9d.10`, and
 `DTLZSphereShape.10d.front.150pts.10`; those files are not present in the
 pinned testsuite, so those three cases are omitted.
 
-Java is measured with JMH. Python and its C extensions are measured in two
-fresh Python worker processes with calibrated batches. Both sides use three
-one-second warmup iterations followed by five one-second measurement
-iterations. There is no short or reduced measurement profile.
-The complete matrix may take several hours, depending on the CPU and on when
-the harness drops later sizes after a Python call exceeds its ten-second
-single-call limit.
+Java uses JMH and Python uses fresh worker processes with calibrated batches.
+Both runtimes use the same timing profile.
+
+| Profile | Cases | Forks | Warmup | Measurement | Python single-call limit |
+|---|---|---:|---|---|---|
+| Default | Full matrix | 2 | 3 × 1 s | 5 × 1 s | 10 s |
+| `--quick` | Representative cases | 1 | 1 × 250 ms | 3 × 250 ms | 3 s |
+
+The full matrix may take several hours. When a Python call exceeds the limit,
+the worker skips later sizes in the same operation, dataset and implementation.
 
 ### Set up
 
@@ -212,6 +215,19 @@ benchmarks/cross-language/venv/bin/python benchmarks/cross-language/run.py \
   --output benchmarks/target/cross-language/stage-2-sort-pareto \
   --java-jar benchmarks/target/cross-language/jars/stage-2-sort-pareto.jar
 ```
+
+Use a different output directory for each comparison. With `--reuse-python`,
+the runner regenerates the selected cases and checks them against the original
+Python run before starting JMH. You can select a subset with `--operations`.
+Keep the same timing profile, machine, Python, NumPy, moocore and testsuite
+versions. The Java artifact and Mork revision can change.
+
+Keep the baseline directory intact. The runner checks the manifest, case
+definitions, input matrices, correctness oracles, Java parameters and worker
+files against SHA-256 checksums. Each selected case needs a measurement or an
+explicit skip in each expected fork. Older runs without checksums require a
+fresh baseline. The report identifies the original run and the JSON output
+retains its environment under `python_baseline`.
 
 Omit `--quick` and `--reuse-python` for the full final/overnight matrix.
 

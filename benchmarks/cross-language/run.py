@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import importlib
 import importlib.metadata
 import json
@@ -35,6 +36,7 @@ WARMUP_ITERATIONS = 3
 MEASUREMENT_ITERATIONS = 5
 ITERATION_SECONDS = 1.0
 SLOW_CASE_SECONDS = 10.0
+CASE_FIELDS = ("case_id", "operation", "dataset", "size", "objectives", "method")
 
 REQUIRED_IMPORTS = {
     "numpy": "numpy",
@@ -103,6 +105,9 @@ class Case:
     samples: int | None = None
     seed: int | None = None
     format: str | None = None
+
+    def result_fields(self) -> dict[str, Any]:
+        return {field: getattr(self, field) for field in CASE_FIELDS}
 
 
 def fail_missing_dependencies() -> None:
@@ -681,10 +686,6 @@ def prepare_cases(output: Path, selected_operations: set[str]) -> list[Case]:
                 samples=SAMPLES, seed=SEED,
             )
 
-    manifest = {"schema_version": 1, "cases": [asdict(case) for case in builder.cases]}
-    with (output / "manifest.json").open("w", encoding="utf-8") as destination:
-        json.dump(manifest, destination, indent=2)
-        destination.write("\n")
     return builder.cases
 
 
@@ -957,7 +958,7 @@ def python_worker(manifest: Path, output: Path, fork: int) -> None:
             skipped.append({
                 "case_id": case.case_id,
                 "implementation": implementation,
-                "reason": "earlier size exceeded the 10 second single-call limit",
+                "reason": f"earlier size exceeded the {SLOW_CASE_SECONDS:g} second single-call limit",
             })
             continue
         value = function()
@@ -969,19 +970,14 @@ def python_worker(manifest: Path, output: Path, fork: int) -> None:
                 "case_id": case.case_id,
                 "implementation": implementation,
                 "reason": (
-                    "single call exceeded the 10 second limit "
+                    f"single call exceeded the {SLOW_CASE_SECONDS:g} second limit "
                     f"({calibration_seconds:.3f} s)"
                 ),
             })
             continue
         verify_python_result(case, implementation, value, oracle)
         records.append({
-            "case_id": case.case_id,
-            "operation": case.operation,
-            "dataset": case.dataset,
-            "size": case.size,
-            "objectives": case.objectives,
-            "method": case.method,
+            **case.result_fields(),
             "implementation": implementation,
             "runtime": "python",
             "fork": fork,
@@ -993,10 +989,12 @@ def python_worker(manifest: Path, output: Path, fork: int) -> None:
     progress(f"Python fork {fork + 1}/{FORKS}: results written to {output}")
 
 
-def run_python_workers(manifest: Path, raw_directory: Path) -> list[Path]:
-    outputs = []
-    for fork in range(FORKS):
-        output = raw_directory / f"python-fork-{fork}.json"
+def python_forks(directory: Path) -> list[Path]:
+    return [directory / "raw" / f"python-fork-{fork}.json" for fork in range(FORKS)]
+
+
+def run_python_workers(manifest: Path) -> None:
+    for fork, output in enumerate(python_forks(manifest.parent)):
         command = [
             sys.executable,
             str(Path(__file__).resolve()),
@@ -1008,8 +1006,95 @@ def run_python_workers(manifest: Path, raw_directory: Path) -> list[Path]:
             str(fork),
         ]
         subprocess.run(command, cwd=ROOT, check=True)
-        outputs.append(output)
-    return outputs
+
+
+def sha256(path: Path) -> str:
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def input_checksums(directory: Path, cases: list[Case]) -> dict[str, str]:
+    # Many sizes share a matrix. Hash each file once, including the Java parameters.
+    paths = set()
+    for case in cases:
+        paths.add(f"cases/{case.case_id}.properties")
+        for name in (case.points, case.reference, case.oracle, case.sets, case.right_points,
+                     case.right_sets, case.auxiliary, case.ideal, case.mu):
+            if name is not None:
+                paths.add(os.path.normpath(Path("cases") / name))
+    return {path: sha256(directory / path) for path in sorted(paths)}
+
+
+def load_baseline(source: Path, current: dict[str, Any]) -> dict[str, Any]:
+    baseline = json.loads((source / "environment.json").read_text(encoding="utf-8"))
+    if "python_checksums" not in baseline:
+        raise ValueError("No verified Python checkpoint. Run a fresh baseline without --reuse-python.")
+    for key in ("measurement", "cpu", "machine", "logical_cpus", "os", "python",
+                "moocore_revision", "testsuite_revision"):
+        if baseline[key] != current[key]:
+            raise ValueError(f"Incompatible Python baseline {key}: {baseline[key]} != {current[key]}")
+    for package in ("moocore", "numpy"):
+        if baseline["packages"][package] != current["packages"][package]:
+            raise ValueError(f"Incompatible Python baseline package: {package}")
+    return baseline
+
+
+def verify_baseline(source: Path, baseline: dict[str, Any], cases: list[Case], inputs: dict[str, str]) -> None:
+    checksums = baseline["python_checksums"]
+    for path in [source / "manifest.json", *python_forks(source)]:
+        if checksums.get(path.relative_to(source).as_posix()) != sha256(path):
+            raise ValueError(f"Missing or modified Python checkpoint file: {path}")
+    original = load_cases(source / "manifest.json")
+    by_id = {case.case_id: case for case in original}
+    if len(by_id) != len(original):
+        raise ValueError("Duplicate case ID in Python baseline manifest")
+    for case in cases:
+        if by_id.get(case.case_id) != case:
+            raise ValueError(f"Missing or incompatible Python baseline case: {case.case_id}")
+    for name, digest in inputs.items():
+        if checksums.get(name) != digest or sha256(source / name) != digest:
+            raise ValueError(f"Incompatible Python baseline input: {name}")
+
+
+def validate_python_record(row: dict, case: Case, fork: int) -> None:
+    expected = case.result_fields() | {"fork": fork, "runtime": "python"}
+    for field, value in expected.items():
+        if row[field] != value:
+            raise ValueError(f"Mismatched {field} for {case.case_id} in Python fork {fork}")
+    samples = row["samples_ns_op"]
+    if len(samples) != MEASUREMENT_ITERATIONS or any(
+        not math.isfinite(value) or value <= 0 for value in samples
+    ):
+        raise ValueError(f"Invalid Python samples for {case.case_id} in fork {fork}")
+
+
+def read_python_results(directory: Path, cases: list[Case]) -> tuple[list[dict], list[dict]]:
+    selected = {case.case_id: case for case in cases}
+    records, skipped = [], []
+    for fork, path in enumerate(python_forks(directory)):
+        worker = json.loads(path.read_text(encoding="utf-8"))
+        seen = set()
+        for key, destination in (("records", records), ("skipped", skipped)):
+            for row in worker[key]:
+                case_id = row["case_id"]
+                if case_id not in selected:
+                    continue
+                case = selected[case_id]
+                if case_id in seen:
+                    raise ValueError(f"Duplicate Python result for {case_id} in fork {fork}")
+                seen.add(case_id)
+                expected = f"moocore {case.method}" if case.method else "moocore"
+                if row["implementation"] != expected:
+                    raise ValueError(f"Unexpected Python implementation for {case_id} in {path}")
+                if key == "records":
+                    validate_python_record(row, case, fork)
+                elif not row.get("reason"):
+                    raise ValueError(f"Missing skip reason for {case_id} in {path}")
+                destination.append(row)
+        missing = selected.keys() - seen
+        if missing:
+            raise ValueError(f"Missing Python results in {path}: {sorted(missing)}")
+    return records, skipped
 
 
 def benchmark_method(operation: str) -> str:
@@ -1106,12 +1191,7 @@ def parse_jmh(paths: list[Path], cases: dict[str, Case]) -> list[dict[str, Any]]
                 raw_data = [[metric["score"]]]
             for fork, samples in enumerate(raw_data):
                 records.append({
-                    "case_id": case_id,
-                    "operation": case.operation,
-                    "dataset": case.dataset,
-                    "size": case.size,
-                    "objectives": case.objectives,
-                    "method": case.method,
+                    **case.result_fields(),
                     "implementation": (
                         f"mork-moocore {case.method}"
                         if case.method else "mork-moocore"
@@ -1125,17 +1205,25 @@ def parse_jmh(paths: list[Path], cases: dict[str, Case]) -> list[dict[str, Any]]
 
 def aggregate(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    definitions = {}
+    forks = set()
     for record in records:
-        key = (record["case_id"], record["implementation"], record["runtime"])
+        case_id = record["case_id"]
+        definition = {field: record[field] for field in CASE_FIELDS}
+        if definitions.setdefault(case_id, definition) != definition:
+            raise ValueError(f"Conflicting measurements for case {case_id}")
+        key = (case_id, record["implementation"], record["runtime"])
+        fork = (*key, record["fork"])
+        if fork in forks:
+            raise ValueError(f"Duplicate measurement for {fork}")
+        forks.add(fork)
         if key not in groups:
             groups[key] = {
-                field: record.get(field)
-                for field in (
-                    "case_id", "operation", "dataset", "size", "objectives",
-                    "method", "implementation", "runtime"
-                )
+                **definition,
+                "implementation": record["implementation"],
+                "runtime": record["runtime"],
+                "samples_ns_op": [],
             }
-            groups[key]["samples_ns_op"] = []
         groups[key]["samples_ns_op"].extend(record["samples_ns_op"])
     results = []
     for group in groups.values():
@@ -1207,6 +1295,9 @@ def environment_metadata(jar: Path) -> dict[str, Any]:
             "warmup_iterations": WARMUP_ITERATIONS,
             "measurement_iterations": MEASUREMENT_ITERATIONS,
             "iteration_seconds": ITERATION_SECONDS,
+            "slow_case_seconds": SLOW_CASE_SECONDS,
+            "samples": SAMPLES,
+            "seed": SEED,
         },
     }
 
@@ -1261,13 +1352,25 @@ def write_markdown(
         "",
         f"- CPU: `{environment['cpu']}`",
         f"- OS: `{environment['os']}`",
-        f"- Python: `{platform.python_version()}`",
+        f"- Python: `{environment['python'].split()[0]}`",
         f"- Java: `{(environment['java'] or 'unavailable').splitlines()[0]}`",
         f"- Repository: `{environment['repository_revision']}`",
         f"- moocore submodule: `{environment['moocore_revision']}`",
         f"- testsuite submodule: `{environment['testsuite_revision']}`",
         "",
     ])
+    if "python_baseline" in environment:
+        baseline = environment["python_baseline"]
+        original = baseline["environment"]
+        lines.extend([
+            "## Reused Python measurements",
+            "",
+            f"- Checkpoint: `{baseline['directory']}`",
+            f"- Measured: `{original['timestamp_utc']}`",
+            f"- Repository: `{original['repository_revision']}`",
+            f"- Python executable: `{original['python_executable']}`",
+            "",
+        ])
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -1310,21 +1413,13 @@ def write_plots(output: Path, results: list[dict[str, Any]]) -> None:
 def merge_results(
     output: Path,
     cases: list[Case],
-    python_paths: list[Path],
+    records: list[dict],
+    skipped: list[dict],
     jmh_paths: list[Path],
-    jar: Path,
+    environment: dict[str, Any],
 ) -> None:
-    records = []
-    skipped = []
-    for path in python_paths:
-        with path.open(encoding="utf-8") as source:
-            worker = json.load(source)
-        records.extend(worker["records"])
-        skipped.extend(worker["skipped"])
     case_map = {case.case_id: case for case in cases}
-    records.extend(parse_jmh(jmh_paths, case_map))
-    results = aggregate(records)
-    environment = environment_metadata(jar)
+    results = aggregate(records + parse_jmh(jmh_paths, case_map))
     payload = {
         "schema_version": 1,
         "environment": environment,
@@ -1391,36 +1486,46 @@ def main() -> None:
             "git submodule update --init moocore testsuite"
         )
     output = arguments.output.resolve()
+    source = arguments.reuse_python.resolve() if arguments.reuse_python else None
+    if source == output:
+        raise SystemExit("Use a separate --output directory to preserve the Python baseline.")
+    environment = environment_metadata(arguments.java_jar)
+    if source:
+        try:
+            baseline = load_baseline(source, environment)
+        except (OSError, KeyError, ValueError) as error:
+            raise SystemExit(f"Cannot reuse Python measurements from {source}: {error}") from error
+
     raw_directory = output / "raw"
     raw_directory.mkdir(parents=True, exist_ok=True)
     manifest = output / "manifest.json"
-    if arguments.reuse_python is not None and manifest.is_file():
-        progress(f"Reusing prepared cases from {output}")
-        enabled = set(arguments.operations)
-        cases = [case for case in load_cases(manifest) if case.operation in enabled]
-        if arguments.quick:
-            cases = representative_cases(cases)
-        write_manifest(manifest, cases)
-    else:
-        progress("Preparing shared inputs and Python correctness oracles")
-        cases = prepare_cases(output, set(arguments.operations))
-        if arguments.quick:
-            cases = representative_cases(cases)
-            write_manifest(manifest, cases)
+    progress("Preparing shared inputs and Python correctness oracles")
+    cases = prepare_cases(output, set(arguments.operations))
+    if arguments.quick:
+        cases = representative_cases(cases)
+    if not cases or len({case.case_id for case in cases}) != len(cases):
+        raise SystemExit("The benchmark requires a nonempty matrix with unique case IDs.")
+    write_manifest(manifest, cases)
     progress(f"Prepared {len(cases)} benchmark cases")
-    if arguments.reuse_python is None:
-        python_paths = run_python_workers(manifest, raw_directory)
-    else:
-        source = arguments.reuse_python.resolve() / "raw"
-        python_paths = sorted(source.glob("python-fork-*.json"))
-        if not python_paths:
-            raise SystemExit(f"No Python worker results found in {source}")
-        progress(f"Reusing Python measurements from {source.parent}")
+    inputs = input_checksums(output, cases)
+    try:
+        if source:
+            verify_baseline(source, baseline, cases, inputs)
+            environment["python_baseline"] = {"directory": str(source), "environment": baseline}
+            progress(f"Reusing Python measurements from {source}")
+        else:
+            run_python_workers(manifest)
+            for path in [manifest, *python_forks(output)]:
+                inputs[path.relative_to(output).as_posix()] = sha256(path)
+            environment["python_checksums"] = inputs
+        records, skipped = read_python_results(source or output, cases)
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise SystemExit(f"Invalid Python benchmark checkpoint: {error}") from error
     jmh_paths = run_java_benchmarks(
         cases, arguments.java_jar, output / "cases", raw_directory
     )
     progress("Merging Python and Java results")
-    merge_results(output, cases, python_paths, jmh_paths, arguments.java_jar)
+    merge_results(output, cases, records, skipped, jmh_paths, environment)
     progress(f"Cross-language report: {output / 'report.md'}")
 
 

@@ -29,12 +29,14 @@ warnings.filterwarnings("ignore",category=MatplotlibDeprecationWarning)
 warnings.filterwarnings("ignore",category=FutureWarning)
 
 
-DEFAULT_COLORS = ['red', 'green', 'blue', 'orange', 'purple', 'cyan', 'brown', 'olive', 'gray', 'olive', 'crimson',
-                  'teal']
 SELECTED_INDEX_FILENAME = "selected_instances.index"
 SELECTED_MANIFEST_FILENAME = "selected_instances.csv"
 OUTPUT_FILES = ("correlation.pdf", "pca.pdf", "kElbow.pdf", "silhouette.pdf", "pairPlot.pdf",
                 SELECTED_MANIFEST_FILENAME, SELECTED_INDEX_FILENAME)
+
+
+def progress(message: str):
+    print(message, flush=True)
 
 
 def prepare_df(df: DataFrame) -> DataFrame:
@@ -59,7 +61,9 @@ def save_correlation(df: DataFrame, output_path: str):
 
 def save_pca(df: DataFrame, output_path: str, explained_pca_ratio=0.90) -> DataFrame:
     if len(df) < 3 or np.allclose(df.to_numpy(), 0):
+        progress("Skipping PCA for a small or constant instance pool")
         return df.to_numpy()
+    progress("Running principal component analysis (PCA)")
     pca = PCA().fit(df)
     line_data = np.cumsum(pca.explained_variance_ratio_)
     line_data = np.insert(line_data, 0, 0)
@@ -74,6 +78,7 @@ def save_pca(df: DataFrame, output_path: str, explained_pca_ratio=0.90) -> DataF
 
     sklearn_pca = PCA(n_components=explained_pca_ratio)
     transformed_data = sklearn_pca.fit_transform(df)
+    progress(f"PCA retained {transformed_data.shape[1]} components from {df.shape[1]} properties")
     return transformed_data
 
 
@@ -81,7 +86,9 @@ def elbow_method(df: DataFrame, output_path: str, init_kmeans='k-means++', rando
                  max_n_cluster=15) -> (KMeans, int):
     upper = min(max_n_cluster, len(df) - 1, len(np.unique(df, axis=0)))
     if upper < 3:
+        progress("Using one cluster for a small or constant instance pool")
         return KMeans(n_clusters=1, random_state=random_state, max_iter=max_iter).fit(df), 1
+    progress(f"Running K-means with the elbow method for 2 to {upper} clusters")
     model = KMeans(init=init_kmeans, random_state=random_state, max_iter=max_iter)
 
     # Yellowbrick 1.5 checks the removed _estimator_type attribute. Both plots use KMeans.
@@ -102,6 +109,7 @@ def elbow_method(df: DataFrame, output_path: str, init_kmeans='k-means++', rando
 def save_silhouette(df: DataFrame, output_path: str, kmeans: KMeans):
     if kmeans.n_clusters < 2 or kmeans.n_clusters >= len(df):
         return
+    progress("Generating the silhouette diagram")
     visualizer = SilhouetteVisualizer(kmeans, colors='yellowbrick', force_model=True)
     visualizer.fit(df)
     visualizer.finalize()
@@ -111,19 +119,19 @@ def save_silhouette(df: DataFrame, output_path: str, kmeans: KMeans):
     visualizer.show(outpath=join(output_path, "silhouette.pdf"))
     plt.clf()
 
-def save_pairplot(df: DataFrame, output_path: str, labels, colors=DEFAULT_COLORS):
-    color_dict = dict()
-    for index, value in enumerate(colors):
-        color_dict[index] = value
+
+def save_pairplot(df: DataFrame, output_path: str, labels):
+    cluster_ids = np.unique(labels)
+    palette = dict(zip(cluster_ids, sns.color_palette("husl", n_colors=len(cluster_ids))))
 
     result = {"Cluster Id": labels}
     for i in range(df.shape[1]):
         result["PCA  " + str(i)] = df[:, i]
 
     testdf = pd.DataFrame(result)
-    pplot = sns.pairplot(testdf, hue="Cluster Id", palette=color_dict)
+    pplot = sns.pairplot(testdf, hue="Cluster Id", palette=palette)
     pplot.savefig(join(output_path, "pairPlot.pdf"))
-    plt.clf()
+    plt.close(pplot.fig)
 
 
 def select_instances(original_df: DataFrame, filtered_df: DataFrame, kmeans: KMeans, labels, n_cluster, size=0.15):
@@ -232,18 +240,23 @@ def publish_selection(staging: Path, output: Path, properties: Path):
 
 
 def generate_selection(original_df, output, size, variance_ratio, seed):
+    progress(f"Preparing data for {len(original_df)} instances")
     filtered_df = prepare_df(original_df)
+    progress("Calculating property correlations")
     save_correlation(filtered_df, output)
     pca_df = save_pca(filtered_df, output, variance_ratio)
     kmeans, n_clusters = elbow_method(pca_df, output, random_state=seed)
+    progress(f"Assigning instances to {n_clusters} clusters")
     labels = kmeans.predict(pca_df)
     save_silhouette(pca_df, output, kmeans)
+    progress("Generating the cluster pair plot")
     save_pairplot(pca_df, output, labels)
+    progress("Selecting instances by distance to the cluster centroids")
     chosen_rows = select_instances(original_df, pca_df, kmeans, labels, n_clusters, size)
     write_selected_manifest(original_df, chosen_rows, output)
-    print(f"Selected {len(chosen_rows)} of {len(original_df)} instances from {n_clusters} clusters (target {size:.1%})")
-    print(f"Properties used: {list(filtered_df.columns)}")
-    print(f"Selected instances: {original_df.iloc[chosen_rows]['id'].to_list()}")
+    progress(f"Selected {len(chosen_rows)} of {len(original_df)} instances from {n_clusters} clusters (target {size:.1%})")
+    progress(f"Properties used: {list(filtered_df.columns)}")
+    progress(f"Selected instances: {original_df.iloc[chosen_rows]['id'].to_list()}")
 
 
 def main(argv=None):
@@ -261,6 +274,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 0 < args.size < 1 or not 0 < args.varianceratio < 1:
         parser.error("Selection fraction and variance ratio must be between zero and one")
+    progress(f"Loading instance properties from {args.properties}")
     try:
         original_df = pd.read_csv(args.properties, dtype={"id": str, "path": str}, keep_default_na=False)
     except (OSError, ValueError) as error:
@@ -273,8 +287,8 @@ def main(argv=None):
         staging = Path(directory)
         generate_selection(original_df, staging, args.size, args.varianceratio, args.seed)
         publish_selection(staging, args.output, args.properties)
-    print(f"Selected instance index written to {args.output / SELECTED_INDEX_FILENAME}")
-    print(f"Selected instance manifest written to {args.output / SELECTED_MANIFEST_FILENAME}")
+    progress(f"Selected instance index written to {args.output / SELECTED_INDEX_FILENAME}")
+    progress(f"Selected instance manifest written to {args.output / SELECTED_MANIFEST_FILENAME}")
 
 
 if __name__ == "__main__":
