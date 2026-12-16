@@ -2,6 +2,7 @@ package es.urjc.etsii.grafo.tsptw.model;
 
 import es.urjc.etsii.grafo.aop.TimeStats;
 import es.urjc.etsii.grafo.solution.Solution;
+import es.urjc.etsii.grafo.util.ArrayUtil;
 import es.urjc.etsii.grafo.util.CollectionUtil;
 import es.urjc.etsii.grafo.util.DoubleComparator;
 import es.urjc.etsii.grafo.util.random.RandomManager;
@@ -17,16 +18,16 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
 
     private static Logger log = LoggerFactory.getLogger(TSPTWSolution.class);
 
-    List<Integer> permutation;
+    final int[] permutation;
+    int permutationSize;
     // TODO remove n and instance properties, keeping them for translation of c++
-    int n;
-    double[][] distance;
-    int[] window_start;
-    int[] window_end;
+    final int n;
+    final double[][] distance;
+    final double[] window_start;
+    final double[] window_end;
     // END instance properties
 
-    boolean[] node_assigned;
-    boolean[][] tw_infeasible;
+    final boolean[] node_assigned;
     int nodes_available;
     static int evaluations = 0;
     int _constraint_violations;
@@ -34,7 +35,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
     int _lower_bound;
     int _lower_bound_constraint_violations;
 
-    double[] _makespan;
+    final double[] _makespan;
     double _tourcost;
 
     public TSPTWSolution(TSPTWInstance instance) {
@@ -45,7 +46,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         this.window_end = instance.getWindowEnd();
         this.window_start = instance.getWindowStart();
 
-        this.permutation = new ArrayList<>(instance.n() + 1);
+        this.permutation = new int[instance.n() + 1];
         this.node_assigned = new boolean[instance.n()];
         this.nodes_available = n;
         this._constraint_violations = 0;
@@ -55,40 +56,40 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         this._makespan = new double[instance.n() + 1];
         this._tourcost = 0;
 
-        // todo no veo donde se usa quien lo inicializa etc, quiza borrar
-        this.tw_infeasible = new boolean[instance.n()][instance.n()];
-
-        this.permutation.add(0);
+        this.permutationSize = 1;
         node_assigned[0] = true;
         nodes_available--;
     }
 
     public TSPTWSolution(TSPTWSolution solution) {
         super(solution);
-        this.copy_from(solution);
-    }
-
-    public void copy_from(TSPTWSolution solution) {
         this.n = solution.n;
         this.distance = solution.distance;
         this.window_start = solution.window_start;
         this.window_end = solution.window_end;
+        this.permutation = new int[n + 1];
+        this.node_assigned = new boolean[n];
+        this._makespan = new double[n + 1];
+        this.copy_from(solution);
+    }
 
+    public void copy_from(TSPTWSolution solution) {
+        if (getInstance() != solution.getInstance()) {
+            throw new IllegalArgumentException("Cannot copy tours between different instances");
+        }
+        if (this == solution) return;
         this.nodes_available = solution.nodes_available;
-        this.permutation = new ArrayList<>(solution.permutation);
-        this.node_assigned = solution.node_assigned.clone();
+        this.permutationSize = solution.permutationSize;
+        System.arraycopy(solution.permutation, 0, this.permutation, 0, permutation.length);
+        System.arraycopy(solution.node_assigned, 0, this.node_assigned, 0, node_assigned.length);
         this._constraint_violations = solution._constraint_violations;
         this._infeasibility = solution._infeasibility;
         this._lower_bound = solution._lower_bound;
         this._lower_bound_constraint_violations = solution._lower_bound_constraint_violations;
-        this._makespan = solution._makespan.clone();
+        System.arraycopy(solution._makespan, 0, this._makespan, 0, _makespan.length);
         this._tourcost = solution._tourcost;
 
-        // TODO review and possible delete
-        this.tw_infeasible = new boolean[solution.tw_infeasible.length][];
-        for (int i = 0; i < solution.tw_infeasible.length; i++) {
-            this.tw_infeasible[i] = solution.tw_infeasible[i].clone();
-        }
+        this.notifyUpdate(solution.getLastModifiedTime());
     }
 
 
@@ -107,11 +108,15 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
 
     @Override
     public String toString() {
-        return "%s -> %s".formatted(this._tourcost, this.permutation);
+        return "%s -> %s".formatted(this._tourcost, Arrays.toString(getTour()));
     }
 
     public double cost() {
         return this._tourcost;
+    }
+
+    public int[] getTour() {
+        return Arrays.copyOf(permutation, permutationSize);
     }
 
     public boolean better_than(TSPTWSolution other) {
@@ -128,8 +133,8 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         assert (node != current);
         assert (!node_assigned[node]);
 
-        permutation.add(node);
-        int j = permutation.size() - 1;
+        permutation[permutationSize++] = node;
+        int j = permutationSize - 1;
 
         _makespan[j] = max(_makespan[j - 1] + distance[current][node],
                 window_start[node]);
@@ -154,7 +159,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
             }
             add(current, node);
             // This is the last node, so connect it to the depot.
-            permutation.add(0);
+            permutation[permutationSize++] = 0;
             _makespan[n] = _makespan[n - 1] + distance[node][0];
             _tourcost += distance[node][0];
             if (_makespan[n] > window_end[0]) {
@@ -166,7 +171,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
     }
 
     public void add(int[] p) {
-        int last = permutation.get(permutation.size() - 1);
+        int last = permutation[permutationSize - 1];
         int k = 0;
 
         while (nodes_available > 0) {
@@ -189,12 +194,11 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         int cviolsUnsure = 0;
         double infeas = 0;
 
-        assert permutation.size() - 1 == n : "Invalid: (permutation.size() == %s) != (n == %s)".formatted(permutation.size() - 1, n);
-
-        assert is_a_permutation(permutation): "Invalid: not a permutation!";
+        assert permutationSize - 1 == n : "Invalid tour length: " + permutationSize;
+        assert TSPTWUtil.isPermutation(permutation, permutationSize - 1): "Invalid: not a permutation!";
 
         for (int i = 1; i < n; i++) {
-            int node = permutation.get(i);
+            int node = permutation[i];
 
             cost += distance[prev][node];
             mkspan = max(mkspan + distance[prev][node], window_start[node]);
@@ -233,22 +237,13 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         return true;
     }
 
-    // Helper methods
-    public boolean is_a_permutation(List<Integer> permutation) {
-        Set<Integer> set = HashSet.newHashSet(permutation.size());
-        for (int i = 0; i < permutation.size() - 1; i++) {
-            set.add(permutation.get(i));
-        }
-        return set.size() == permutation.size() -1; // -1 because depot appears twice, ignore last element
-    }
-
     public void swap(int k) {
         assert k < n - 1;
         assert k > 0;
 
-        int a = permutation.get(k - 1);
-        int b = permutation.get(k);
-        int c = permutation.get(k + 1);
+        int a = permutation[k - 1];
+        int b = permutation[k];
+        int c = permutation[k + 1];
 
         do_swap(k);
 
@@ -276,7 +271,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         double mkspan = _makespan[k + 1];
         int i, current, prev = b;
         for (i = k + 2; i < n + 1; i++, prev = current) {
-            current = permutation.get(i);
+            current = permutation[i];
             mkspan += distance[prev][current];
 
             if (_makespan[i] > window_start[current]) {
@@ -310,17 +305,17 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         int last_m = (first_m[0] == n + 1) ? k + 2 : n + 1;
         int j, prev, current;
         for (j = min(first_m[0], k); j < last_m; j++) {
-            _makespan[j] = max(_makespan[j - 1] + distance[p.get(j - 1)][p.get(j)], window_start[p.get(j)]);
-            if (_makespan[j] > window_end[p.get(j)]) {
+            _makespan[j] = max(_makespan[j - 1] + distance[p[j - 1]][p[j]], window_start[p[j]]);
+            if (_makespan[j] > window_end[p[j]]) {
                 first_m[0] = j;
                 return false;
             }
         }
 
-        prev = p.get(last_m - 1);
+        prev = p[last_m - 1];
         double mkspan = _makespan[last_m - 1];
         for (j = last_m; j < n + 1; j++, prev = current) {
-            current = p.get(j);
+            current = p[j];
             mkspan += distance[prev][current];
 
             if (_makespan[j] <= window_start[current]) {
@@ -349,10 +344,10 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
     }
 
     public double delta_swap(int k) {
-        int a = permutation.get(k - 1);
-        int b = permutation.get(k);
-        int c = permutation.get(k + 1);
-        int d = permutation.get(k + 2);
+        int a = permutation[k - 1];
+        int b = permutation[k];
+        int c = permutation[k + 1];
+        int d = permutation[k + 2];
 
         double delta = (distance[a][c] + distance[c][b] + distance[b][d])
                 - (distance[a][b] + distance[b][c] + distance[c][d]);
@@ -366,9 +361,9 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         double gain = delta_swap(k);
         _tourcost += gain;
 
-        int b = permutation.get(k);
-        permutation.set(k, permutation.get(k + 1));
-        permutation.set(k + 1, b);
+        int b = permutation[k];
+        permutation[k] = permutation[k + 1];
+        permutation[k + 1] = b;
 
         return gain;
     }
@@ -391,7 +386,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
     }
 
     public boolean infeasible_move(int initial, int end) {
-        return tw_infeasible[permutation.get(end)][permutation.get(initial)];
+        return getInstance().isTimeWindowInfeasible(permutation[end], permutation[initial]);
     }
 
     public TSPTWSolution localsearch_insertion(boolean first_improvement) {
@@ -408,7 +403,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
                 if (first_improvement) {
                     return sol.clone_solution();
                 }
-                best = sol;
+                best = sol.clone_solution();
             }
 
             TSPTWSolution orb1 = sol.clone_solution();
@@ -421,7 +416,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
                     if (first_improvement) {
                         return sol.clone_solution();
                     }
-                    best = sol;
+                    best = sol.clone_solution();
                 }
             }
 
@@ -435,7 +430,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
                     if (first_improvement) {
                         return sol.clone_solution();
                     }
-                    best = sol;
+                    best = sol.clone_solution();
                 }
             }
         }
@@ -447,11 +442,11 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         int low = min(from, to);
         int high = max(from, to);
         double mkspan = _makespan[low - 1];
-        int pred_ci = permutation.get(low - 1);
+        int pred_ci = permutation[low - 1];
         int i, ci;
 
         if (from < to) {
-            ci = permutation.get(low + 1);
+            ci = permutation[low + 1];
             mkspan += distance[pred_ci][ci];
             if (mkspan < window_start[ci]) {
                 mkspan = window_start[ci];
@@ -463,7 +458,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
             for (i = low + 2, pred_ci = ci;
                  i <= high;
                  i++, pred_ci = ci) {
-                ci = permutation.get(i);
+                ci = permutation[i];
                 mkspan += distance[pred_ci][ci];
                 if (mkspan < window_start[ci]) {
                     mkspan = window_start[ci];
@@ -473,8 +468,8 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
                 makespan[i - 1] = mkspan;
             }
 
-            pred_ci = permutation.get(high);
-            ci = permutation.get(from);
+            pred_ci = permutation[high];
+            ci = permutation[from];
             mkspan += distance[pred_ci][ci];
             if (mkspan < window_start[ci]) {
                 mkspan = window_start[ci];
@@ -482,10 +477,10 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
                 return false;
             }
             makespan[high] = mkspan;
-            pred_ci = permutation.get(low);
+            pred_ci = permutation[low];
 
         } else {
-            ci = permutation.get(from);
+            ci = permutation[from];
             mkspan += distance[pred_ci][ci];
             if (mkspan < window_start[ci]) {
                 mkspan = window_start[ci];
@@ -497,7 +492,7 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
             for (i = low, pred_ci = ci;
                  i < high;
                  i++, pred_ci = ci) {
-                ci = permutation.get(i);
+                ci = permutation[i];
                 mkspan += distance[pred_ci][ci];
                 if (mkspan < window_start[ci]) {
                     mkspan = window_start[ci];
@@ -506,12 +501,12 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
                 }
                 makespan[i + 1] = mkspan;
             }
-            pred_ci = permutation.get(high - 1);
+            pred_ci = permutation[high - 1];
         }
 
         for (i = high + 1; i < n + 1; i++) {
             pred_ci = ci;
-            ci = permutation.get(i);
+            ci = permutation[i];
             mkspan += distance[pred_ci][ci];
             if (mkspan < window_start[ci]) {
                 mkspan = window_start[ci];
@@ -529,12 +524,12 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         v.clear();
 
         for (int i = 1; i < n - 1; i++) {
-            int ci = permutation.get(i);
-            int cj = permutation.get(i + 1);
-            if (tw_infeasible[cj][ci]) continue;
+            int ci = permutation[i];
+            int cj = permutation[i + 1];
+            if (getInstance().isTimeWindowInfeasible(cj, ci)) continue;
             v.add(i);
         }
-        CollectionUtil.shuffle(v);
+        TSPTWUtil.shuffle(v);
     }
 
     @TimeStats
@@ -546,22 +541,22 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
 
         for (int k = 0; k < rand_nodes.size(); k++) {
             int i = rand_nodes.get(k);
-            int ci = permutation.get(i);
-            double delta1 = distance[permutation.get(i - 1)][ci]
-                    + distance[ci][permutation.get(i + 1)]
-                    - distance[permutation.get(i - 1)][permutation.get(i + 1)];
+            int ci = permutation[i];
+            double delta1 = distance[permutation[i - 1]][ci]
+                    + distance[ci][permutation[i + 1]]
+                    - distance[permutation[i - 1]][permutation[i + 1]];
 
             // This is in fact swapping backwards i + 1
             for (int d = i - 1; d > 0; d--) {
-                int cj = permutation.get(d);
-                if (tw_infeasible[ci][cj]) break;
-                double delta2 = distance[permutation.get(d - 1)][ci]
+                int cj = permutation[d];
+                if (getInstance().isTimeWindowInfeasible(ci, cj)) break;
+                double delta2 = distance[permutation[d - 1]][ci]
                         + distance[ci][cj]
-                        - distance[permutation.get(d - 1)][cj];
+                        - distance[permutation[d - 1]][cj];
 
                 if (delta2 >= delta1) continue;
                 if (!insertion_is_feasible(i, d)) continue;
-                reinsert(permutation, i, d);
+                TSPTWUtil.reinsert(permutation, i, d);
                 log.debug("improved ({}, {}): {} -> {}", i, i+1, _tourcost, _tourcost - delta1 + delta2);
                 this._tourcost += delta2 - delta1;
                 assert_solution();
@@ -570,15 +565,15 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
 
             // Swapping forward i
             for (int d = i + 2; d < n; d++) {
-                int cj = permutation.get(d);
-                if (tw_infeasible[cj][ci]) break;
-                double delta2 = distance[ci][permutation.get(d + 1)]
+                int cj = permutation[d];
+                if (getInstance().isTimeWindowInfeasible(cj, ci)) break;
+                double delta2 = distance[ci][permutation[d + 1]]
                         + distance[cj][ci]
-                        - distance[cj][permutation.get(d + 1)];
+                        - distance[cj][permutation[d + 1]];
 
                 if (delta2 >= delta1) continue;
                 if (!insertion_is_feasible(i, d)) continue;
-                reinsert(permutation, i, d);
+                TSPTWUtil.reinsert(permutation, i, d);
                 log.debug("improved ({}, {}): {} -> {}", i, i+1, _tourcost, _tourcost - delta1 + delta2);
                 this._tourcost += delta2 - delta1;
                 assert_solution();
@@ -588,274 +583,20 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         return false;
     }
 
-    @TimeStats
-    public boolean ls_feasibility_1shift_first() {
-        boolean improved = false;
-        while (feasibility_1shift_first_code()) {
-            improved = true;
-        }
-        return improved;
-    }
-
-    public boolean feasibility_1shift_first_code() {
-        if (_constraint_violations == 0) return false;
-
-        boolean[] improved = {false};
-
-        assert_solution();
-        if (backward_violated(improved)) return true;
-        assert_solution();
-        if (forward_nonviolated(improved)) return true;
-        assert_solution();
-        if (forward_violated(improved)) return true;
-        assert_solution();
-        if (backward_nonviolated(improved)) return true;
-        assert_solution();
-
-        return improved[0];
-    }
-
-
-    public boolean feasibility_1shift_first_paper() {
-        if (_constraint_violations == 0) return false;
-
-        boolean[] improved = {false};
-
-        if (backward_violated(improved)) return true;
-        if (forward_nonviolated(improved)) return true;
-        if (backward_nonviolated(improved)) return true;
-        if (forward_violated(improved)) return true;
-
-        return improved[0];
-    }
-
-    public boolean backward_violated(boolean[] improved) {
-        List<Integer> infeas = new ArrayList<>();
-        compute_infeas_set(infeas);
-
-        TSPTWSolution sol;
-
-        // Backward movements of violated customers.
-        do {
-            this.assert_solution();
-            int i = infeas.removeLast();
-            assert (_makespan[i] > window_end[i]);
-            sol = this.clone_solution();
-            boolean moved = false;
-
-            for (int d = i - 1; d > 0; d--) {
-                if (sol.infeasible_move(d, d + 1)) break;
-                sol.swap(d);
-                if (sol.infeasibility() < this.infeasibility()) {
-                    this.copy_from(sol);
-                    improved[0] = true;
-                    moved = true;
-                    if (sol.infeasibility() == 0) return true;
-                }
-            }
-            if (moved) {
-                compute_infeas_set(infeas);
-            }
-        } while (infeas.size() > 0);
-        return false;
-    }
-
-    public boolean forward_nonviolated(boolean[] improved) {
-        List<Integer> feas = new ArrayList<>();
-        compute_feas_set(feas);
-
-        TSPTWSolution sol;
-
-        // Forward movements of non-violated customers.
-        while (!feas.isEmpty()) {
-            int i = feas.remove(feas.size() - 1);
-            assert (_makespan[i] <= window_end[i]);
-            sol = this.clone_solution();
-            boolean moved = false;
-
-            for (int d = i; d < n - 1; d++) {
-                if (sol.infeasible_move(d, d + 1)) break;
-                sol.swap(d);
-                if (sol.infeasibility() < this.infeasibility()) {
-                    this.copy_from(sol);
-                    improved[0] = true;
-                    moved = true;
-                    if (this.infeasibility() == 0) return true;
-                }
-            }
-            if (moved) {
-                compute_feas_set(feas);
-            }
-        }
-        return false;
-    }
-
-    public boolean forward_violated(boolean[] improved) {
-        List<Integer> infeas = new ArrayList<>();
-        compute_infeas_set(infeas);
-
-        TSPTWSolution sol;
-
-        // Forward movements of violated customers.
-        while (!infeas.isEmpty()) {
-            int i = infeas.remove(infeas.size() - 1);
-            assert (_makespan[i] > window_end[i]);
-            sol = this.clone_solution();
-            boolean moved = false;
-
-            for (int d = i; d < n - 1; d++) {
-                if (sol.infeasible_move(d, d + 1)) break;
-                sol.swap(d);
-                if (sol.infeasibility() < this.infeasibility()) {
-                    this.copy_from(sol);
-                    improved[0] = true;
-                    moved = true;
-                    if (this.infeasibility() == 0) return true;
-                }
-            }
-            if (moved) {
-                compute_infeas_set(infeas);
-            }
-        }
-        return false;
-    }
-
-    public boolean backward_nonviolated(boolean[] improved) {
-        List<Integer> feas = new ArrayList<>();
-        compute_feas_set(feas);
-
-        TSPTWSolution sol;
-
-        // Backward movements of non-violated customers.
-        while (!feas.isEmpty()) {
-            int i = feas.remove(feas.size() - 1);
-            assert (_makespan[i] <= window_end[i]);
-            sol = this.clone_solution();
-            boolean moved = false;
-
-            for (int d = i - 1; d > 0; d--) {
-                if (sol.infeasible_move(d, d + 1)) break;
-                sol.swap(d);
-                if (sol.infeasibility() < this.infeasibility()) {
-                    this.copy_from(sol);
-                    improved[0] = true;
-                    moved = true;
-                    if (sol.infeasibility() == 0) return true;
-                }
-            }
-            if (moved) {
-                compute_feas_set(feas);
-            }
-        }
-        return false;
-    }
-
-    public void compute_feas_set(List<Integer> feas) {
-        feas.clear();
-
-        for (int i = 1; i < n; i++) {
-            if (_makespan[i] <= window_end[i]) {
-                feas.add(i);
-            }
-        }
-        CollectionUtil.shuffle(feas);
-    }
-
-    public void compute_infeas_set(List<Integer> infeas) {
-        infeas.clear();
-
-        for (int i = 1; i < n; i++) {
-            if (_makespan[i] > window_end[i]) {
-                infeas.add(i);
-            }
-        }
-        CollectionUtil.shuffle(infeas);
+    /** Arrival caches are indexed by position; deadlines are indexed by customer. */
+    public boolean isLateAt(int position) {
+        return _makespan[position] > window_end[permutation[position]];
     }
 
     public double infeasibility() {
-        return this._infeasibility;
-    }
-
-    public boolean feasibility_1shift_first() {
-        if (_constraint_violations == 0) return false;
-
-        boolean improved = false;
-        TSPTWSolution sol = this.clone_solution();
-
-        // Backward movements of violated customers.
-        for (int i = 2; i < n; i++) {
-            if (_makespan[i] <= window_end[i]) continue;
-            sol = this.clone_solution();
-            for (int d = i - 1; d > 0; d--) {
-                if (sol.infeasible_move(d, d + 1)) break;
-                sol.swap(d);
-                if (sol.infeasibility() < this.infeasibility()) {
-                    this.copy_from(sol);
-                    improved = true;
-                    if (sol.infeasibility() == 0) return true;
-                }
-            }
-        }
-
-        for (int i = 1; i < n - 1; i++) {
-            if (_makespan[i] > window_end[i]) continue;
-            if (infeasible_move(i, i + 1)) continue;
-            sol = this.clone_solution();
-
-            // Forward movements of non-violated customers.
-            sol.swap(i);
-            if (sol.infeasibility() < this.infeasibility()) {
-                this.copy_from(sol);
-                improved = true;
-                if (sol.infeasibility() == 0) return true;
-            }
-            TSPTWSolution back_sol = sol.clone_solution();
-
-            for (int d = i + 1; d < n - 1; d++) {
-                if (sol.infeasible_move(d, d + 1)) break;
-                sol.swap(d);
-                if (sol.infeasibility() < this.infeasibility()) {
-                    this.copy_from(sol);
-                    improved = true;
-                    if (sol.infeasibility() == 0) return true;
-                }
-            }
-
-            // Backward movements of non-violated customers.
-            for (int d = i - 1; d > 0; d--) {
-                if (back_sol.infeasible_move(d, d + 1)) break;
-                back_sol.swap(d);
-                if (back_sol.infeasibility() < this.infeasibility()) {
-                    this.copy_from(back_sol);
-                    improved = true;
-                    if (this.infeasibility() == 0) return true;
-                }
-            }
-        }
-
-        // Forward movements of violated customers.
-        for (int i = 1; i < n - 1; i++) {
-            if (_makespan[i] <= window_end[i]) continue;
-            sol = this.clone_solution();
-            for (int d = i; d < n - 1; d++) {
-                if (sol.infeasible_move(d, d + 1)) break;
-                sol.swap(d);
-                if (sol.infeasibility() < this.infeasibility()) {
-                    this.copy_from(sol);
-                    improved = true;
-                    if (this.infeasibility() == 0) return true;
-                }
-            }
-        }
-
-        return improved;
+        return _infeasibility;
     }
 
     public int two_opt_is_infeasible(int h1, int h3) {
         double[] makespan = this._makespan.clone();
         double mkspan = this._makespan[h1];
-        int pred_ci = permutation.get(h1);
-        int ci = permutation.get(h3);
+        int pred_ci = permutation[h1];
+        int ci = permutation[h3];
         mkspan += distance[pred_ci][ci];
         if (mkspan < window_start[ci]) {
             mkspan = window_start[ci];
@@ -865,9 +606,9 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
         makespan[h1 + 1] = mkspan;
         int i = h3 - 1;
         int j = h1 + 2;
-        pred_ci = permutation.get(h3);
+        pred_ci = permutation[h3];
         while (i >= h1 + 1) {
-            ci = permutation.get(i);
+            ci = permutation[i];
             mkspan += distance[pred_ci][ci];
             if (mkspan < window_start[ci]) {
                 mkspan = window_start[ci];
@@ -879,8 +620,8 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
             i--;
             j++;
         }
-        for (i = h3 + 1, pred_ci = permutation.get(h1 + 1); i < n + 1; i++, pred_ci = ci) {
-            ci = permutation.get(i);
+        for (i = h3 + 1, pred_ci = permutation[h1 + 1]; i < n + 1; i++, pred_ci = ci) {
+            ci = permutation[i];
             mkspan += distance[pred_ci][ci];
             if (makespan[i] <= window_start[ci]) {
                 if (mkspan <= window_start[ci]) {
@@ -904,28 +645,32 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
     }
 
     public void two_opt_move(int h1, int h3) {
-        Collections.reverse(permutation.subList(h1 + 1, h3 + 1));
+        ArrayUtil.reverse(permutation, h1 + 1, h3);
     }
 
+    /** Exhaust native randomized 2-opt; true means at least one move was accepted. */
     @TimeStats
     public boolean two_opt_first() {
-        assert this.getInstance().isSymmetric();
+        if (!getInstance().isSymmetric()) {
+            throw new IllegalArgumentException("2-opt requires a symmetric distance matrix");
+        }
         assert _constraint_violations == 0;
 
+        List<Integer> rand_nodes = CollectionUtil.generateIntegerList(0, n);
+        TSPTWUtil.shuffle(rand_nodes);
         boolean improved = false;
-        List<Integer> rand_nodes = generate_vector(n);
 
         while (!rand_nodes.isEmpty()) {
             int pos_c1 = rand_nodes.remove(rand_nodes.size() - 1);
-            int c1 = permutation.get(pos_c1);
-            int s1 = permutation.get(pos_c1 + 1);
+            int c1 = permutation[pos_c1];
+            int s1 = permutation[pos_c1 + 1];
             double radius = distance[c1][s1];
 
             for (int h = pos_c1 + 2; h < n; h++) {
                 int pos_c2 = h;
-                int c2 = permutation.get(pos_c2);
-                if (tw_infeasible[c2][s1]) break;
-                int s2 = permutation.get(h + 1);
+                int c2 = permutation[pos_c2];
+                if (getInstance().isTimeWindowInfeasible(c2, s1)) break;
+                int s2 = permutation[h + 1];
                 double gain = distance[c1][c2] + distance[s1][s2] - radius - distance[c2][s2];
                 if (gain >= 0) continue;
 
@@ -940,7 +685,8 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
                     _tourcost += gain;
                     assert_solution();
                     improved = true;
-                    rand_nodes = generate_vector(n);
+                    rand_nodes = CollectionUtil.generateIntegerList(0, n);
+                    TSPTWUtil.shuffle(rand_nodes);
                     break;
                 }
             }
@@ -950,138 +696,74 @@ public class TSPTWSolution extends Solution<TSPTWSolution, TSPTWInstance> {
 
     public TSPTWSolution localsearch_2opt_first() {
         TSPTWSolution s = this.clone_solution();
-        s.two_opt_first();
+        while (s.two_opt_first()) {
+            s.notifyUpdate();
+        }
         return s;
     }
 
     public void full_eval() {
         TSPTWSolution tmp = new TSPTWSolution(this.getInstance());
-        List<Integer> sub = new ArrayList<>(this.permutation.subList(1, this.permutation.size() - 1));
-        tmp.add(sub.stream().mapToInt(Integer::intValue).toArray());
+        int[] customers = new int[n - 1];
+        for (int i = 1; i < n; i++) customers[i - 1] = permutation[i];
+        tmp.add(customers);
         this.copy_from(tmp);
     }
 
     @TimeStats
     public void perturb_1shift_feasible(int level) {
+        TSPTWUtil.requireMinimumSize(getInstance());
+        if (_constraint_violations != 0) throw new IllegalArgumentException("Feasible perturbation requires a feasible tour");
+        if (level < 1) throw new IllegalArgumentException("Perturbation level must be positive");
         var rng = RandomManager.getRandom();
-        assert _constraint_violations == 0;
-        assert level > 0;
-        int num = min(n, level);
-
-        List<Integer> index = new ArrayList<>();
-        for (int k = 0; k < n - 2; k++) {
-            index.add(k + 1);
-        }
-
-        TSPTWSolution ngh;
-
+        int remaining = min(n, level);
+        List<Integer> index = CollectionUtil.generateIntegerList(1, n - 1);
         for (int j = n - 3; j >= 0; j--) {
             int k = rng.nextInt(j + 1);
             Collections.swap(index, k, j);
-            k = index.get(j);
-            assert k > 0 && k < n;
-            int pos = 1 + rng.nextInt(n - 3);
-            if (pos == k) continue;
-
-            ngh = this.clone_solution();
-            double delta_cost = 0;
-            int first_m = n + 1;
-
-            if (k < pos) { // Forward
-                for (int d = k; d < pos; d++) {
-                    int ci = ngh.permutation.get(d);
-                    int cj = ngh.permutation.get(d + 1);
-                    if (tw_infeasible[cj][ci]) break;
-                    delta_cost += ngh.do_swap(d);
-                    var first_m_t = new int[]{first_m};
-                    boolean is_feasible = ngh.is_feasible_swap(d, first_m_t);
-                    first_m = first_m_t[0];
-                    if (is_feasible) {
-                        assert ngh.constraint_violations() == 0;
-                        assert this._tourcost + delta_cost == ngh._tourcost;
-                        assert first_m == n + 1;
-                        this.copy_from(ngh);
-                        assert_solution();
-                        delta_cost = 0;
-                    }
-                }
-            } else { // Backward
-                for (int d = k - 1; d >= pos; d--) {
-                    int ci = ngh.permutation.get(d);
-                    int cj = ngh.permutation.get(d + 1);
-                    if (tw_infeasible[cj][ci]) break;
-                    delta_cost += ngh.do_swap(d);
-                    var first_m_t = new int[]{first_m};
-                    boolean is_feasible = ngh.is_feasible_swap(d, first_m_t);
-                    first_m = first_m_t[0];
-                    if (is_feasible) {
-                        assert ngh.constraint_violations() == 0;
-                        assert this._tourcost + delta_cost == ngh._tourcost;
-                        assert first_m == n + 1;
-                        this.copy_from(ngh);
-                        assert_solution();
-                        delta_cost = 0;
-                    }
+            int from = index.get(j);
+            int to = 1 + rng.nextInt(n - 3);
+            if (from == to) continue;
+            var candidate = cloneSolution();
+            int[] firstInvalid = {n + 1};
+            int step = from < to ? 1 : -1;
+            int firstSwap = from < to ? from : from - 1;
+            int endSwap = from < to ? to : to - 1;
+            for (int d = firstSwap; d != endSwap; d += step) {
+                if (candidate.infeasible_move(d, d + 1)) break;
+                candidate.do_swap(d);
+                if (candidate.is_feasible_swap(d, firstInvalid)) {
+                    // Publish only complete feasible prefixes of this insertion.
+                    copy_from(candidate);
+                    notifyUpdate();
+                    assert_solution();
                 }
             }
-
-            num--;
-            if (num == 0) break;
+            if (--remaining == 0) break;
         }
         assert_solution();
     }
 
     @TimeStats
     public void perturb_1shift(int level) {
+        TSPTWUtil.requireMinimumSize(getInstance());
+        if (level < 1) throw new IllegalArgumentException("Perturbation level must be positive");
         var rng = RandomManager.getRandom();
-        assert level > 0;
-        int num = min(n, level);
-        int earliest = n;
-
-        do {
-            int k = 1 + rng.nextInt(n - 1);
-            int pos;
+        boolean moved = false;
+        for (int num = min(n, level); num > 0; num--) {
+            int from = 1 + rng.nextInt(n - 1);
+            int to;
             do {
-                pos = 1 + rng.nextInt(n - 1);
-            } while (pos == k);
-
-            earliest = min(earliest, min(pos, k));
-            int tmp = permutation.get(k);
-            reinsert(permutation, tmp, k, pos);
-            num--;
-        } while (num > 0);
-
-        if (earliest < n) {
+                to = 1 + rng.nextInt(n - 1);
+            } while (to == from);
+            TSPTWUtil.reinsert(permutation, from, to);
+            moved = true;
+        }
+        // Reevaluate the complete perturbation before returning to the outer driver.
+        if (moved) {
             full_eval();
+            notifyUpdate();
             assert_solution();
         }
-    }
-
-    public static <T> void reinsert(List<T> v, T element, int from, int to) {
-        v.remove(from);
-        v.add(to, element);
-    }
-
-    public static <T> void reinsert(List<T> v, int from, int to) {
-        T element = v.get(from);
-        v.remove(from);
-        v.add(to, element);
-    }
-
-    public static List<Integer> generate_vector(int size) {
-        var random = RandomManager.getRandom();
-        List<Integer> v = new ArrayList<>(size);
-        for (int i = 0; i < size; i++) {
-            v.add(i);
-        }
-
-        for (int i = 0; i < size - 1; i++) {
-            int j = (int) (random.nextDouble() * (size - i));
-            int temp = v.get(i);
-            v.set(i, v.get(i + j));
-            v.set(i + j, temp);
-        }
-
-        return v;
     }
 }

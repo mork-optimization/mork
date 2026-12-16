@@ -11,6 +11,8 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
+from report_files import staged_reports
+
 
 PAIR_KEY = ("operation", "case_id", "method")
 
@@ -52,6 +54,10 @@ def load_gaps(path: Path) -> list[dict[str, object]]:
         native = runtimes["python"]
         java_mean = float(java["mean_ns_op"])
         native_mean = float(native["mean_ns_op"])
+        if any(java[field] != native[field] for field in ("dataset", "size", "objectives")):
+            raise ValueError(f"Inconsistent benchmark inputs for {key}")
+        if not all(math.isfinite(value) and value > 0 for value in (java_mean, native_mean)):
+            raise ValueError(f"Expected positive, finite timings for {key}")
         ratio = java_mean / native_mean
         gaps.append({
             "operation": java["operation"],
@@ -67,6 +73,8 @@ def load_gaps(path: Path) -> list[dict[str, object]]:
             "relative_gap_percent": (ratio - 1.0) * 100.0,
             "winner": "Java" if ratio < 1.0 else "C+Python" if ratio > 1.0 else "Tie",
         })
+    if not gaps:
+        raise ValueError("No matching Java and Python measurements")
     return sorted(gaps, key=lambda row: (
         str(row["operation"]), str(row["dataset"]), int(row["objectives"]),
         int(row["size"]), str(row["method"]),
@@ -74,8 +82,9 @@ def load_gaps(path: Path) -> list[dict[str, object]]:
 
 
 def write_csv(path: Path, gaps: list[dict[str, object]]) -> None:
+    fields = list(gaps[0])
     with path.open("w", newline="", encoding="utf-8") as output:
-        writer = csv.DictWriter(output, fieldnames=list(gaps[0]))
+        writer = csv.DictWriter(output, fieldnames=fields)
         writer.writeheader()
         writer.writerows(gaps)
 
@@ -198,9 +207,15 @@ def main() -> None:
     results = arguments.results.resolve()
     csv_output = arguments.csv_output or results.with_name("gaps.csv")
     markdown_output = arguments.markdown_output or results.with_name("gaps.md")
-    gaps = load_gaps(results)
-    write_csv(csv_output, gaps)
-    markdown_output.write_text(generate_markdown(results, gaps), encoding="utf-8")
+    if results in (csv_output.resolve(), markdown_output.resolve()):
+        parser.error("The output paths must be different from the source CSV")
+    try:
+        gaps = load_gaps(results)
+        with staged_reports(csv_output, markdown_output) as (csv_file, markdown_file):
+            write_csv(csv_file, gaps)
+            markdown_file.write_text(generate_markdown(results, gaps), encoding="utf-8")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.error(str(error))
     print(f"Wrote {len(gaps)} gaps to {csv_output} and {markdown_output}")
 
 

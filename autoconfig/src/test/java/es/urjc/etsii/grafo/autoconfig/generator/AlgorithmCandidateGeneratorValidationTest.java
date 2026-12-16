@@ -28,6 +28,24 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class AlgorithmCandidateGeneratorValidationTest {
 
+    @Test
+    void rejectsIraceIncompatibleRealDomainsBeforeExport() throws Exception {
+        var error = assertThrows(es.urjc.etsii.grafo.autoconfig.exception.ComponentDefinitionException.class,
+                () -> generator.toComponentParameter(Map.of(), firstParameter(FineCooling.class)));
+        assertTrue(error.getMessage().contains("digits=4"));
+        assertEquals(FineCooling.class, error.componentType());
+        assertThrows(es.urjc.etsii.grafo.autoconfig.exception.ComponentDefinitionException.class,
+                () -> generator.toComponentParameter(Map.of(), firstParameter(FixedReal.class)));
+        assertThrows(es.urjc.etsii.grafo.autoconfig.exception.ComponentDefinitionException.class,
+                () -> generator.toComponentParameter(Map.of(), firstParameter(FixedInteger.class)));
+        assertEquals(ParameterType.REAL, generator.toComponentParameter(Map.of(), firstParameter(ValidCooling.class)).getType());
+    }
+
+    public static class FineCooling { public FineCooling(@RealParam(min = 0.9, max = 0.9999) double cooling) {} }
+    public static class FixedReal { public FixedReal(@RealParam(min = 1, max = 1) double cooling) {} }
+    public static class FixedInteger { public FixedInteger(@IntegerParam(min = 1, max = 1) int iterations) {} }
+    public static class ValidCooling { public ValidCooling(@RealParam(min = -1e-2, max = 0.99) double cooling) {} }
+
     private AlgorithmCandidateGenerator generator;
 
     @BeforeEach
@@ -109,13 +127,14 @@ class AlgorithmCandidateGeneratorValidationTest {
     }
 
     @Test
-    void collectionComponentParamRejectsInvalidOrUnsatisfiedBounds() throws NoSuchMethodException {
+    void collectionComponentParamRejectsInvalidBoundsButDefersAvailabilityToTreePruning() throws NoSuchMethodException {
         assertThrows(IllegalArgumentException.class,
                 () -> generator.toComponentParameter(improverTypes(), firstParameter(NegativeMinHolder.class)));
         assertThrows(IllegalArgumentException.class,
                 () -> generator.toComponentParameter(improverTypes(), firstParameter(ReversedBoundsHolder.class)));
-        assertThrows(IllegalArgumentException.class,
-                () -> generator.toComponentParameter(improverTypes(), firstParameter(UnsatisfiedMinHolder.class)));
+        var parameter = generator.toComponentParameter(improverTypes(), firstParameter(UnsatisfiedMinHolder.class));
+        assertEquals(2, parameter.getMin());
+        assertEquals(1, parameter.getValues().length);
     }
 
     @Test
@@ -262,6 +281,7 @@ class AlgorithmCandidateGeneratorValidationTest {
     }
 
     public static class ArrayComponentHolder {
+        @SafeVarargs // The fixture does not retain or modify the generic varargs array.
         public ArrayComponentHolder(@ComponentParam Improver<TestSolution, TestInstance>... improvers) {
         }
     }

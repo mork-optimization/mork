@@ -99,9 +99,22 @@ Collection component parameters must be explicitly annotated. Exact `List<T>` de
 and varargs are supported; raw lists, wildcards, sets, and other collection types are rejected.
 
 In the generated irace space, a variable-size combination uses one integer `length` parameter followed by
-conditional `item0`, `item1`, and later selectors. Each selector's domain excludes classes already used by its
-prefix. This keeps the values readable and lets Mork validate and reconstruct the selected components directly,
-without maintaining an opaque numeric combination table.
+independent conditional `item0`, `item1`, and later selectors. Fixed-size combinations omit `length`. Every
+position exposes the eligible implementations; `[forbidden]` expressions reject repeated classes in active
+positions. Mork also checks uniqueness when decoding configurations and converting initial configurations.
+Manual JSON construction continues to permit repeated classes.
+
+### Measuring collection encoding
+
+The search-space snapshot includes `encodingDiagnostics`, with declaration and forbidden-expression totals,
+counts by root, and a breakdown for each collection. `prefixDeclarationEstimate` calculates the former
+encoding's size analytically without constructing its permutation tree; `avoidedDeclarations` explains the
+reduction. Forbidden expressions are counted separately and do
+not become seed-table columns or increase Mork's experiments-per-parameter budget.
+
+For eight eligible phases and up to three positions, the former encoding needed `1 + 8 + 8*7 = 65` selectors;
+the independent encoding needs three. Candidate parameters are also no longer duplicated for every prefix.
+
 
 The reconstructed combination is stored as a list of nested `ComponentSpec` values. During tuning, the
 [autoconfig REST API](autoconfig-rest-api.md) exposes candidate descriptions using the same structured JSON
@@ -139,19 +152,78 @@ solver:
   ignore-initial-millis: 10000
   interval-duration-millis: 50000
   log-scale-area: true
+  autorestart: true
 ```
 
 Use `--irace` or `--autoconfig` to launch tuning. Use `--follower` to start only the execution controller.
 
-The REST API retains the latest 10,000 individual evaluation records by default. Change the limit when a
-different memory/history tradeoff is required:
+Training instances come from `instances.path.irace`, falling back to `instances.path.default`.
+Both modes accept directories, individual files, archives, and [`.index` selections](instance-manager.md).
+Mork writes their resolved paths to `autoconfig-instances.txt` without copying instance data.
+See [scenario options](irace.md#adjusting-scenario-options) if you use a custom scenario template.
 
-```yaml
-irace:
-  api-evaluation-history-limit: 10000
+Each automatic evaluation receives a cooperative time budget of `ignore-initial-millis + interval-duration-millis`.
+See [Time limits during tuning](time-limits.md#time-limits-during-tuning) for scoring intervals, restarts,
+and the distinction from the total tuning budget.
+
+## Reusing final elites
+
+After tuning, Mork keeps `autoconfig-final-elites.json` in the application's working directory. The file lists the
+final configurations in irace rank order, with their configuration IDs and flat parameter values. A new tuning run
+removes the previous file at startup, so copy it elsewhere if you need to keep results from several runs.
+
+In a later regular experiment, inject `AutomaticAlgorithmBuilder` and add the top elites alongside other algorithms:
+
+```java
+var algorithms = new ArrayList<>(algorithmBuilder.buildTopElites("autoconfig-final-elites.json", 3));
+algorithms.add(new BaselineAlgorithm());
+return algorithms;
 ```
 
-See [Autoconfig REST API](autoconfig-rest-api.md) for monitoring the active run.
+`buildTopElites` gives each built algorithm a stable name such as `irace-17`. It requires a positive requested count;
+if fewer elites are available, it returns all of them. The same components and compatible autoconfig search-space
+settings must be available when the experiment runs. This file contains irace parameters, so use `buildTopElites`
+rather than `buildFromJson` to load it.
+
+## Initial configurations
+
+To start an automatic tuning run with known algorithms, create
+`src/main/resources/irace/initial-configurations.json` in the application. Its root must be a nonempty JSON array;
+each entry is a complete [JSON algorithm description](../concepts/algorithm-components/json-descriptions.md):
+
+```json
+[
+  {
+    "$component": "MyAlgorithm",
+    "iterations": 100,
+    "constructive": {"$component": "MyConstructive"}
+  }
+]
+```
+
+When launched with `--autoconfig`, Mork converts these descriptions to irace's initial-configuration table and
+adds its path to the generated scenario before starting irace. Other starting configurations are still sampled by
+irace as needed. The resource is optional; without it, irace starts normally. It has no effect in manual `--irace`
+mode or on `--follower` processes.
+
+Each description must be representable in the search space generated for the current run. Mork rejects missing
+tunable parameters, disallowed components or combinations, values outside their domains, and duplicate
+configurations before launching irace. Omit `@ProvidedParam` values, since Mork supplies them. Real values must fit
+the generated irace precision of two decimal places. A JSON description that can be built manually may still be
+invalid as an initial configuration if its components are excluded from autoconfig.
+
+The generated `autoconfig-initial-configurations.txt` is written in the application's working directory alongside
+`parameters.txt` and `scenario.txt`. If an application supplies its own scenario, Mork appends the generated
+`configurationsFile` setting so the JSON initial configurations take precedence.
+
+The REST API retains every evaluation record in memory for the current run. See
+[Autoconfig REST API](autoconfig-rest-api.md) for monitoring and filtering evaluations.
+
+The automatic coordinator's dashboard also includes a **Components** tab. Explore which components occur most
+often, their direct parent roles and children, and the configurations that contain them. Switch between unique
+candidate-tree placements and evaluation-weighted exposure, and between all evaluated candidates and the current
+elites. A treemap summarizes frequency, a focused flow shows composition, and a role-aware matrix compares direct
+relationships. These statistics are aggregated by the backend for the active run.
 
 ## Troubleshooting
 

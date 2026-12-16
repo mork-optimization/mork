@@ -24,6 +24,8 @@ java -jar your-application.jar --irace
 java -jar your-application.jar --autoconfig
 ```
 
+We recommend to run the tuning with Java assertions disabled: do not add `-ea` or `-enableassertions` to the JVM options in your launcher or IDE. You may want to use a separate short validation run with `-ea` when checking algorithm correctness. 
+
 To start only the follower process that exposes the execution API and waits for external commands, run:
 
 ```bash
@@ -93,6 +95,21 @@ Each target parameter has an associated type that defines its domain and the way
 ## Adjusting scenario options
 Mork also provides the default `scenario.txt` and `runner.R` from the `autoconfig` dependency. To customize either
 file, place a copy in `src/main/resources/irace/scenario.txt` or `src/main/resources/irace/runner.R`. A local `parameters.txt`, `runner.R` or `scenario.txt` always takes precedence over the bundled version in the autoconfig module.
+
+To use Mork's configured training selection in a custom scenario, keep `trainInstancesDir = ""` and
+`trainInstancesFile = "__TRAIN_INSTANCES_FILE__"`. Mork replaces the placeholder with its generated
+manifest of absolute instance paths, including archive-entry references. Irace's native list parser treats
+`#` as a comment, so Mork rejects selected paths containing `#` or line breaks before launching tuning.
+
+To apply your `TimeLimitCalculator` budget to each manual tuning evaluation, set `irace.timecontrol: true`.
+It defaults to `false`. See [Time limits during tuning](time-limits.md#time-limits-during-tuning) for the
+calculator requirement and how per-evaluation limits differ from the scenario's total tuning budget.
+
+## Monitoring a tuning run
+
+The read-only [Autoconfig REST API](autoconfig-rest-api.md) exposes the current IRACE or autoconfig run for
+monitoring dashboards. It includes the detailed lifecycle phase, effective cost metric, budget and evaluation
+counters, a revisioned evaluation feed, elite history, candidate details, and the final IRACE files and logs.
 
 
 ## More info

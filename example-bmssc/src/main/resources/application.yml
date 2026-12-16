@@ -1,10 +1,7 @@
-# Defines any custom property or configuration for the current problem.
-# The config values can be retrieved at runtime, for example inside the experiment
-# See https://mork-optimization.readthedocs.io/en/latest/features/config/ for more details
-custom:
-  my-property: 'myvalue'
-
 instances:
+
+  # Full pool for screening; train.index and test.index are generated after review.
+  for-selection: 'instances/'
 
   # Loads all instances in RAM before starting each experiment.
   # Can be disabled for example in problems where instances are huge in order to save some RAM.
@@ -13,12 +10,10 @@ instances:
 
   path:
     # Default instance path for all experiments, can be overridden.
-    default: 'instances/'
-    irace: 'instances/tuning/instances'
+    default: 'instances/test.index'
+    irace: 'instances/train.index'
+    autollm-comparison: 'instances/test.index'
 
-    # Override default instance path only for the experiment declared in file PreliminarExperiment.java
-    # If an experiment does not have a specific path the default will be used. Example:
-    # PreliminarExperiment: './instances/preliminar'
 
 solver:
   # Global random seed to ensure reproducibility
@@ -41,7 +36,7 @@ solver:
 
   # Number of workers to use if parallelExecutor is enabled
   # any number between 1 and MAX_INT, or -1 to automatically decide at runtime (available threads / 2)
-  nWorkers: 10
+  nWorkers: 30
 
   # Execute benchmark before starting solver? False to skip benchmark.
   benchmark: true
@@ -55,7 +50,7 @@ solver:
   # which may be replaced again by SequentialImprover, for a total improver sequence length of 4.
   max-derivation-repetition: 0
   # Number of experiments to execute for each parameter available for tuning after transformed into irace space.
-  experiments-per-parameter: 500
+  experiments-per-parameter: 1
   # Minimum number of experiments to run, if the number of parameters is lower than this value,
   # the number of experiments will be equal to this value
   minimum-number-of-experiments: 10000
@@ -63,7 +58,8 @@ solver:
   # WARNING: Any algorithm that does not report an o.f value before this limit is reached is considered invalid
   ignore-initial-millis: 10000
   # Area will be measured in interval [ignoreInitialMillis, ignoreInitialMillis+intervalDurationMillis]
-  # Algorithms are asked to stop (politely first, killed after) after the ignoreInitialMillis+intervalDurationMillis mark is reached.
+  # During automatic tuning, each evaluation has a cooperative budget of ignoreInitialMillis+intervalDurationMillis.
+  # Components must check TimeControl.isTimeUp(); overruns are logged after execution returns.
   # Even if they execute for a longer time, their improvements to the objective function will not be considered.
   interval-duration-millis: 50000
   # Scale o.f AUC using natural logarithm
@@ -73,16 +69,6 @@ solver:
   # Enable or disable metrics tracking. Force enabled if using autoconfig.
   metrics: true
   time-stats: true
-
-# IRACE integration configuration. To enable IRACE mode, run with --irace or --autoconfig command line argument.
-# See https://mork-optimization.readthedocs.io/en/latest/features/irace/ for more details.
-irace:
-  # Note: The 'enabled' property is deprecated and no longer used. 
-  # Use --irace or --autoconfig command line argument to activate IRACE mode.
-  # enabled: false
-
-  # Maximum number of algorithm executions
-  maxExperiments: 10000
 
 # Event system integrations/configuration
 event:

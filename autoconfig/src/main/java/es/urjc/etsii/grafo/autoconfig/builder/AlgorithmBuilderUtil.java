@@ -1,6 +1,7 @@
 package es.urjc.etsii.grafo.autoconfig.builder;
 
 import es.urjc.etsii.grafo.annotations.AutoconfigConstructor;
+import es.urjc.etsii.grafo.autoconfig.exception.ComponentDefinitionException;
 import es.urjc.etsii.grafo.annotations.ProvidedParam;
 import es.urjc.etsii.grafo.autoconfig.exception.AlgorithmParsingException;
 import es.urjc.etsii.grafo.autoconfig.fill.ParameterProvider;
@@ -108,7 +109,7 @@ public class AlgorithmBuilderUtil {
         }
 
         @Override
-        public int compareTo(RankedConstructor o) {
+        public int compareTo(RankedConstructor<T> o) {
             return Integer.compare(this.score(), o.score());
         }
     }
@@ -182,7 +183,7 @@ public class AlgorithmBuilderUtil {
             }
             default -> {
                 log.debug("Found multiple constructors annotated with @AutoconfigConstructor for class {}: {}", clazz.getSimpleName(), autoconfigConstructors);
-                throw new IllegalArgumentException("Multiple constructors annotated with @AutoconfigConstructor found for class " + clazz.getSimpleName());
+                throw new ComponentDefinitionException(clazz, "Multiple constructors annotated with @AutoconfigConstructor found for class " + clazz.getSimpleName());
             }
         }
     }
@@ -363,8 +364,12 @@ public class AlgorithmBuilderUtil {
 
         // If the origin class is a string and the target is an enum type, assume the enum contains the string
         if (target.isEnum()) {
-            //noinspection unchecked
-            return Enum.valueOf((Class<Enum>) target, s);
+            for (Object constant : target.getEnumConstants()) {
+                if (((Enum<?>) constant).name().equals(s)) {
+                    return constant;
+                }
+            }
+            throw new IllegalArgumentException("No enum constant " + target.getCanonicalName() + "." + s);
         }
 
         // If the origin class is a string and the target is a boolean like value, try to parse as boolean

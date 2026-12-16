@@ -17,42 +17,35 @@ public class PythonUtil {
     public static final String PYTHON_PATH = "python3";
     public static final String PYTHON_PATH_WINDOW = "python.exe";
 
-    public static Process run(boolean venv, String... args) {
+    public static void run(String interpreter, String... args) {
+        var command = ArrayUtils.addFirst(args, interpreter);
+        Process process;
         try {
-            var pythonPath = getPythonPath(venv);
-            ProcessBuilder processBuilder = new ProcessBuilder();
-            processBuilder.command(ArrayUtils.addFirst(args, pythonPath));
-            var process = processBuilder.inheritIO().start();
-            process.waitFor();
-            return process;
-        } catch (IOException e){
-            throw new RuntimeException(e);
-        } catch (InterruptedException e){
+            process = new ProcessBuilder(command).inheritIO().start();
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot start Python interpreter " + command[0], e);
+        }
+        try {
+            int exitCode = process.waitFor();
+            if (exitCode != 0) {
+                throw new IllegalStateException("Python exited with code " + exitCode + " running " + String.join(" ", command));
+            }
+        } catch (InterruptedException e) {
+            process.destroyForcibly();
             Thread.currentThread().interrupt();
-            throw new RuntimeException(e);
+            throw new IllegalStateException("Interrupted while waiting for Python", e);
         }
     }
 
-    public static String getPythonPath(boolean venv){
+    public static String getPythonPath(boolean venv) {
         boolean isWindows = System.getProperty("os.name").toLowerCase().contains("win");
-        if(venv){
-            if(!Files.exists(Path.of(VENV_PATH))){
-                log.debug("Creating Python venv at " + VENV_PATH);
-                run(false, "-m", "venv", VENV_PATH);
-            } else {
-                log.debug("Using existing Python venv at " + VENV_PATH);
-            }
-            if(isWindows){
-                return PYTHON_PATH_WINDOWS_VENV;
-            } else {
-                return PYTHON_PATH_VENV;
-            }
-        } else {
-            if(isWindows){
-                return PYTHON_PATH_WINDOW;
-            } else {
-                return PYTHON_PATH;
-            }
+        if (!venv) {
+            return isWindows ? PYTHON_PATH_WINDOW : PYTHON_PATH;
         }
+        if (!Files.exists(Path.of(VENV_PATH))) {
+            log.debug("Creating Python venv at {}", VENV_PATH);
+            run(getPythonPath(false), "-m", "venv", VENV_PATH);
+        }
+        return isWindows ? PYTHON_PATH_WINDOWS_VENV : PYTHON_PATH_VENV;
     }
 }

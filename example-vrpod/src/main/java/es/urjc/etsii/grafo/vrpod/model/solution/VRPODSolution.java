@@ -60,7 +60,7 @@ public class VRPODSolution extends Solution<VRPODSolution, VRPODInstance> {
 
 
     private VRPODSolution(VRPODSolution solution){
-        super(solution.getInstance());
+        super(solution);
         this.ins = solution.ins;
         this.hasBeenCleared = solution.hasBeenCleared;
         this.unassignedClients = new HashSet<>(solution.unassignedClients);

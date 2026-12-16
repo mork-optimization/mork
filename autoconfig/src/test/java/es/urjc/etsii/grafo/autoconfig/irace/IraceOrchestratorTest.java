@@ -6,6 +6,7 @@ import es.urjc.etsii.grafo.autoconfig.controller.dto.MultiExecuteRequest;
 import es.urjc.etsii.grafo.autoconfig.controller.dto.ExecuteResponse;
 import es.urjc.etsii.grafo.autoconfig.exception.InvalidIntegrationKeyException;
 import es.urjc.etsii.grafo.autoconfig.service.AutoconfigRunState;
+import es.urjc.etsii.grafo.autoconfig.service.AutoconfigArtifactService;
 import es.urjc.etsii.grafo.autoconfig.service.AutoconfigSearchSpace;
 import es.urjc.etsii.grafo.config.SolverConfig;
 import es.urjc.etsii.grafo.config.BlockConfig;
@@ -14,11 +15,13 @@ import es.urjc.etsii.grafo.events.MorkEventPublisher;
 import es.urjc.etsii.grafo.io.InstanceManager;
 import es.urjc.etsii.grafo.io.serializers.ResultsSerializerListener;
 import es.urjc.etsii.grafo.services.ExecutionLifecycleCoordinator;
+import es.urjc.etsii.grafo.solution.Objective;
 import es.urjc.etsii.grafo.testutil.TestInstance;
 import es.urjc.etsii.grafo.testutil.TestSolution;
+import es.urjc.etsii.grafo.util.Context;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.web.server.autoconfigure.ServerProperties;
+import org.springframework.core.env.Environment;
 
 import java.util.List;
 import java.util.Map;
@@ -34,27 +37,32 @@ class IraceOrchestratorTest {
     @Test
     @SuppressWarnings("unchecked")
     void followerModeDoesNotPublishTerminalEventsOrRequestShutdown() {
+        Context.Configurator.setObjectives(Objective.ofMinimizing("test", _ -> 0));
         var eventPublisher = mock(MorkEventPublisher.class);
         var lifecycle = mock(ExecutionLifecycleCoordinator.class);
         var resultsSerializer = (ResultsSerializerListener<TestSolution, TestInstance>) mock(ResultsSerializerListener.class);
+        var instanceManager = (InstanceManager<TestInstance>) mock(InstanceManager.class);
+        var integration = mock(IraceIntegration.class);
         var orchestrator = new IraceOrchestrator<>(
                 new SolverConfig(),
                 new BlockConfig(),
-                new ServerProperties(),
+                mock(Environment.class),
                 new InstanceConfiguration(),
-                mock(IraceIntegration.class),
-                (InstanceManager<TestInstance>) mock(InstanceManager.class),
+                integration,
+                new IraceConfig(),
+                instanceManager,
                 mock(AutoconfigSearchSpace.class),
                 eventPublisher,
                 lifecycle,
                 resultsSerializer,
-                mock(AutoconfigRunState.class)
+                mock(AutoconfigRunState.class),
+                mock(AutoconfigArtifactService.class), mock(IraceTargetEvaluator.class)
         );
 
         orchestrator.run("--follower");
 
-        verifyNoInteractions(eventPublisher, resultsSerializer);
-        verify(lifecycle, never()).complete(anyLong());
+        verifyNoInteractions(eventPublisher, resultsSerializer, instanceManager, integration);
+        verify(lifecycle, never()).complete(anyLong(), org.mockito.ArgumentMatchers.any());
     }
 
     @Test
@@ -87,11 +95,11 @@ class IraceOrchestratorTest {
                 "1234567",
                 "instances/benchmark/40-02.txt",
                 "ROOT=VNS",
-                "ROOT_VNS.constructive=DRFPRandomConstructive",
+                "ROOT_VNS.constructive=FLPRandomConstructive",
                 "ROOT_VNS.improver=NullImprover",
                 "ROOT_VNS.maxK=429922341",
                 "ROOT_VNS.shake=DestroyRebuild",
-                "ROOT_VNS.shake_DestroyRebuild.constructive=DRFPRandomConstructive",
+                "ROOT_VNS.shake_DestroyRebuild.constructive=FLPRandomConstructive",
                 "ROOT_VNS.shake_DestroyRebuild.destructive=NullDestructive"
         };
         var parsedConfig = IraceUtil.toIraceRuntimeConfig(exampleCmdLine);
@@ -101,7 +109,7 @@ class IraceOrchestratorTest {
         Assertions.assertEquals("instances/benchmark/40-02.txt", parsedConfig.getInstanceName());
         var algConfig = parsedConfig.getAlgorithmConfig();
         Assertions.assertEquals(7, algConfig.getConfig().size());
-        Assertions.assertEquals("DRFPRandomConstructive", algConfig.getValue("ROOT_VNS.shake_DestroyRebuild.constructive", "fail"));
+        Assertions.assertEquals("FLPRandomConstructive", algConfig.getValue("ROOT_VNS.shake_DestroyRebuild.constructive", "fail"));
     }
 
     @Test
@@ -112,14 +120,14 @@ class IraceOrchestratorTest {
         var multiReq = new MultiExecuteRequest(correctKey, List.of(IraceExecuteConfig.of(
                 "testConfig1",
                 2,
-                "/Users/rmartin/IdeaProjects/DRFP/instances/benchmark/40-02.txt",
+                "instances/benchmark/40-02.txt",
                 1234567,
                 Map.of("ROOT", "VNS",
-                        "ROOT_VNS.constructive", "DRFPRandomConstructive",
+                        "ROOT_VNS.constructive", "FLPRandomConstructive",
                         "ROOT_VNS.improver", "NullImprover",
                         "ROOT_VNS.maxK", "429922341",
                         "ROOT_VNS.shake", "DestroyRebuild",
-                        "ROOT_VNS.shake_DestroyRebuild.constructive", "DRFPRandomConstructive",
+                        "ROOT_VNS.shake_DestroyRebuild.constructive", "FLPRandomConstructive",
                         "ROOT_VNS.shake_DestroyRebuild.destructive", "NullDestructive"
                 )
         )), false);

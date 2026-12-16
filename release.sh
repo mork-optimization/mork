@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
     printf 'Usage: %s [--dry-run] RELEASE_VERSION NEXT_DEVELOPMENT_VERSION\n' "$0"
-    printf 'Example: %s 0.23.1 0.24-SNAPSHOT\n' "$0"
+    printf 'Example: %s 0.23 0.24-SNAPSHOT\n' "$0"
 }
 
 dry_run=false

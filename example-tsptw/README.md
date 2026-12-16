@@ -20,7 +20,7 @@ Instances have been downloaded from https://lopez-ibanez.eu/tsptw-instances.
 
 ## Compiling
 
-You can easily compile and build an executable artifact of this project using Maven and a recent version of Java (17+):
+You can compile and build an executable artifact of this project using Maven and Java 25:
 ```text
 mvn clean package
 ```
@@ -38,6 +38,30 @@ java -jar target/TSPTW.jar
 Example: execute the IteratedGreedyExperiment using a different set of instances, located inside the `newinstances` folder.
 ```
 java -jar target/TSPTW.jar --instances.path.default=newinstances --solver.experiment=IteratedGreedyExperiment
+```
+
+## LMask TSPTW-500 instances
+
+`instances/LMask500.zip` contains 128 published hard instances with 500 nodes
+(499 customers and depot 0). 
+
+
+Source: [LMask dataset](https://github.com/optsuite/LMask/blob/bfacb039d7b1443d77060efca595ed7721f12f80/data/random/tsptw/test/tsptw500_test_hard_seed2025.npz),
+from [Li et al., LMask: Learn to Solve Constrained Routing Problems with Lazy Masking](https://arxiv.org/abs/2505.17938).
+Original NPZ SHA-256: `f2472ff70ecfb5bea6446e2fef5aac6d0118407e14247b4f5c1bb780327be76c`.
+
+Conversion preserves instance/node order and the exact stored time-window values.
+Distances are symmetric Euclidean distances computed in double precision from
+the published float32 coordinates; service times are zero. No scaling or integer
+rounding is applied. Double-precision distance evaluation can differ slightly
+from the original framework's float32 arithmetic.
+
+To reproduce from the project directory (Python with NumPy required):
+
+```sh
+mkdir -p tmp-new-instances/lmask
+curl -L --fail https://raw.githubusercontent.com/optsuite/LMask/bfacb039d7b1443d77060efca595ed7721f12f80/data/random/tsptw/test/tsptw500_test_hard_seed2025.npz -o tmp-new-instances/lmask/tsptw500_test_hard_seed2025.npz
+python3 scripts/convert_lmask.py tmp-new-instances/lmask/tsptw500_test_hard_seed2025.npz instances/LMask500.zip --manifest tmp-new-instances/lmask/conversion.json
 ```
 
 ## Cite

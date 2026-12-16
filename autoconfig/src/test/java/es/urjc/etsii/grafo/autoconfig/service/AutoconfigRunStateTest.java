@@ -1,10 +1,10 @@
 package es.urjc.etsii.grafo.autoconfig.service;
 
+import es.urjc.etsii.grafo.algorithms.FMode;
 import es.urjc.etsii.grafo.autoconfig.controller.dto.EliteConfiguration;
 import es.urjc.etsii.grafo.autoconfig.controller.dto.IraceProgressDetails;
 import es.urjc.etsii.grafo.autoconfig.irace.AlgorithmConfiguration;
 import es.urjc.etsii.grafo.autoconfig.irace.AutomaticAlgorithmBuilder;
-import es.urjc.etsii.grafo.autoconfig.irace.IraceConfig;
 import es.urjc.etsii.grafo.autoconfig.irace.IraceRuntimeConfiguration;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -27,39 +27,57 @@ class AutoconfigRunStateTest {
 
     @Test
     void exposesThePreparedExecutionMode() {
-        var state = newState(10);
+        var state = newState();
 
         assertFalse(state.isAutomaticMode());
-        state.prepareCoordinator(true);
+        prepareCoordinator(state, true);
         assertTrue(state.isAutomaticMode());
-        state.prepareWorker(false);
+        prepareWorker(state, false);
         assertFalse(state.isAutomaticMode());
     }
 
     @Test
     void publishesSearchSpaceOnlyForAutomaticCoordinatorRuns() {
-        var state = newState(10);
-        state.prepareCoordinator(true);
+        var state = newState();
+        prepareCoordinator(state, true);
         assertFalse(state.hasGeneratedSearchSpace());
 
         state.publishGeneratedSearchSpace(3);
         assertTrue(state.hasGeneratedSearchSpace());
         assertEquals(3, state.status().generatedParameterCount());
 
-        state.prepareCoordinator(false);
+        prepareCoordinator(state, false);
         assertFalse(state.hasGeneratedSearchSpace());
         assertThrows(IllegalStateException.class, () -> state.publishGeneratedSearchSpace(3));
         assertThrows(IllegalArgumentException.class, () -> state.publishGeneratedSearchSpace(0));
 
-        state.prepareWorker(true);
+        prepareWorker(state, true);
         assertFalse(state.hasGeneratedSearchSpace());
         assertThrows(IllegalStateException.class, () -> state.publishGeneratedSearchSpace(3));
     }
 
     @Test
+    void publishesTrainingInstanceCountOnlyWhileCoordinatorIsPreparing() {
+        var state = newState();
+        prepareCoordinator(state, false);
+
+        assertNull(state.status().trainingInstanceCount());
+        state.publishTrainingInstanceCount(12);
+        assertEquals(12, state.status().trainingInstanceCount());
+        assertThrows(IllegalArgumentException.class, () -> state.publishTrainingInstanceCount(-1));
+
+        state.markRunning(20);
+        assertThrows(IllegalStateException.class, () -> state.publishTrainingInstanceCount(13));
+
+        prepareWorker(state, false);
+        assertNull(state.status().trainingInstanceCount());
+        assertThrows(IllegalStateException.class, () -> state.publishTrainingInstanceCount(1));
+    }
+
+    @Test
     void correlatesMorkStateWithLatestIraceSnapshot() {
-        var state = newState(10);
-        String runId = state.prepareCoordinator(true);
+        var state = newState();
+        String runId = prepareCoordinator(state, true);
         state.publishGeneratedSearchSpace(7);
         state.markRunning(20);
 
@@ -105,40 +123,75 @@ class AutoconfigRunStateTest {
     }
 
     @Test
-    void retainsBoundedCompletedHistoryWithoutLosingAggregateCounts() {
-        var state = newState(2);
-        state.prepareCoordinator(true);
+    void retainsEvaluationsBeyondTheFormerHistoryLimit() {
+        var state = newState();
+        prepareCoordinator(state, true);
         state.publishGeneratedSearchSpace(1);
-        state.markRunning(10);
+        state.markRunning(10_001);
 
-        for (int i = 1; i <= 3; i++) {
-            long evaluation = state.evaluationStarted(configuration(String.valueOf(i), i));
+        for (int i = 1; i <= 10_001; i++) {
+            long evaluation = state.evaluationStarted(configuration("12", i));
             state.evaluationSucceeded(evaluation, i, 0.1, 0);
         }
 
-        var page = state.evaluations(null, null);
-        assertTrue(page.historyTruncated());
-        assertEquals(2, page.oldestRetainedId());
-        assertEquals(3, page.latestId());
+        var page = state.evaluations(null, 2, null);
+        assertEquals(10_001, page.latestId());
         assertEquals(2, page.evaluations().size());
-        assertEquals(3, state.status().evaluations().succeeded());
-        assertNotNull(state.candidate("1"));
+        assertEquals(1, page.evaluations().getFirst().id());
+        var nextPage = state.evaluations(page.nextCursor(), 2, null);
+        assertEquals(2, nextPage.evaluations().size());
+        assertEquals(3, nextPage.evaluations().getFirst().id());
+        var finalPage = state.evaluations(10_000L, 2, null);
+        assertEquals(1, finalPage.evaluations().size());
+        assertEquals(10_001, finalPage.evaluations().getFirst().id());
+        assertEquals(10_001, state.status().evaluations().succeeded());
+        assertEquals(10_001, state.candidate("12").evaluations().succeeded());
+    }
+
+    @Test
+    void filtersEvaluationsByStateAndKeepsPageCursorOnMatchingRecords() {
+        var state = newState();
+        prepareCoordinator(state, true);
+        state.markRunning(10);
+
+        long running = state.evaluationStarted(configuration("running", 1));
+        long succeeded = state.evaluationStarted(configuration("succeeded", 2));
+        long rejected = state.evaluationStarted(configuration("rejected", 3));
+        long failed = state.evaluationStarted(configuration("failed", 4));
+        long rejectedAgain = state.evaluationStarted(configuration("rejected-again", 5));
+        state.evaluationSucceeded(succeeded, 1.0, 0.1, 0);
+        state.evaluationRejected(rejected, "INVALID_SOLUTION", "Invalid tour", 0);
+        state.evaluationFailed(failed, new IllegalStateException("Execution failed"));
+        state.evaluationRejected(rejectedAgain, "INVALID_AUC", "No samples", 0);
+
+        var rejectedPage = state.evaluations(null, 1, AutoconfigRunState.EvaluationState.REJECTED);
+        assertEquals(rejected, rejectedPage.evaluations().getFirst().id());
+        assertEquals(rejected, rejectedPage.nextCursor());
+        var nextRejectedPage = state.evaluations(rejectedPage.nextCursor(), 1, AutoconfigRunState.EvaluationState.REJECTED);
+        assertEquals(rejectedAgain, nextRejectedPage.evaluations().getFirst().id());
+        assertEquals(1, state.evaluations(null, null, AutoconfigRunState.EvaluationState.RUNNING).evaluations().size());
+        assertEquals(succeeded, state.evaluations(null, null, AutoconfigRunState.EvaluationState.SUCCEEDED).evaluations().getFirst().id());
+        assertEquals(failed, state.evaluations(null, null, AutoconfigRunState.EvaluationState.FAILED).evaluations().getFirst().id());
+        assertEquals(5, state.evaluations(null, null, null).evaluations().size());
+
+        state.evaluationRejected(running, "INVALID_CONFIGURATION", "Invalid combination", 0);
+        assertEquals(running, state.evaluations(null, 1, AutoconfigRunState.EvaluationState.REJECTED).evaluations().getFirst().id());
     }
 
     @Test
     void evaluationPagesAreRefetchableSnapshots() {
-        var state = newState(10);
-        state.prepareCoordinator(true);
+        var state = newState();
+        prepareCoordinator(state, true);
         state.publishGeneratedSearchSpace(1);
         state.markRunning(10);
 
         long evaluationId = state.evaluationStarted(configuration("12", 123));
-        var running = state.evaluations(null, null).evaluations().getFirst();
+        var running = state.evaluations(null, null, null).evaluations().getFirst();
         assertEquals(AutoconfigRunState.EvaluationState.RUNNING, running.state());
         assertEquals(123, running.seed());
 
         state.evaluationSucceeded(evaluationId, 4.5, 0.2, 0);
-        var completed = state.evaluations(null, null).evaluations().getFirst();
+        var completed = state.evaluations(null, null, null).evaluations().getFirst();
         assertEquals(AutoconfigRunState.EvaluationState.SUCCEEDED, completed.state());
         assertEquals(4.5, completed.cost());
         assertNotNull(completed.finishedAt());
@@ -146,8 +199,8 @@ class AutoconfigRunStateTest {
 
     @Test
     void rejectsStaleSnapshotsAndInvalidPagination() {
-        var state = newState(10);
-        String runId = state.prepareCoordinator(true);
+        var state = newState();
+        String runId = prepareCoordinator(state, true);
         state.publishGeneratedSearchSpace(1);
         state.markRunning(10);
         state.publishProgress(runId, 4, List.of(), experimentProgress(4, 10, 0, 10));
@@ -160,14 +213,16 @@ class AutoconfigRunStateTest {
                 IllegalStateException.class,
                 () -> state.publishProgress("other-run", 5, List.of(), experimentProgress(5, 10, 0, 10))
         );
-        assertThrows(IllegalArgumentException.class, () -> state.evaluations(-1L, 10));
-        assertThrows(IllegalArgumentException.class, () -> state.evaluations(0L, 501));
+        assertThrows(IllegalArgumentException.class, () -> state.evaluations(-1L, 10, null));
+        assertThrows(IllegalArgumentException.class, () -> state.evaluations(0L, 501, null));
+        assertThrows(IllegalArgumentException.class, () -> state.evaluationChanges(-1L, 10));
+        assertThrows(IllegalArgumentException.class, () -> state.evaluationChanges(0L, 501));
     }
 
     @Test
     void acceptsRepeatedAndSkippedIterationSnapshots() {
-        var state = newState(10);
-        String runId = state.prepareCoordinator(true);
+        var state = newState();
+        String runId = prepareCoordinator(state, true);
         state.publishGeneratedSearchSpace(1);
         state.markRunning(10);
 
@@ -180,8 +235,8 @@ class AutoconfigRunStateTest {
 
     @Test
     void preservesCurrentSnapshotWhenAReplacementIsInvalid() {
-        var state = newState(10);
-        String runId = state.prepareCoordinator(true);
+        var state = newState();
+        String runId = prepareCoordinator(state, true);
         state.publishGeneratedSearchSpace(1);
         state.markRunning(10);
 
@@ -219,8 +274,8 @@ class AutoconfigRunStateTest {
 
     @Test
     void rejectedSnapshotDoesNotRegisterCandidates() {
-        var state = newState(10);
-        String runId = state.prepareCoordinator(true);
+        var state = newState();
+        String runId = prepareCoordinator(state, true);
         state.publishGeneratedSearchSpace(1);
         state.markRunning(10);
 
@@ -244,8 +299,8 @@ class AutoconfigRunStateTest {
 
     @Test
     void acceptsMismatchedAndTimeBudgetProgressWithoutChangingMorkBudget() {
-        var state = newState(10);
-        String runId = state.prepareCoordinator(true);
+        var state = newState();
+        String runId = prepareCoordinator(state, true);
         state.publishGeneratedSearchSpace(1);
         state.markRunning(10);
         long evaluation = state.evaluationStarted(configuration("12", 1));
@@ -268,8 +323,8 @@ class AutoconfigRunStateTest {
 
     @Test
     void acceptsParameterOnlyCandidatesForCustomIraceBuilders() {
-        var state = newState(10);
-        String runId = state.prepareCoordinator(false);
+        var state = newState();
+        String runId = prepareCoordinator(state, false);
         state.markRunning(10);
         var parameters = Map.of("alpha", "0.1", "strategy", "custom");
 
@@ -286,15 +341,123 @@ class AutoconfigRunStateTest {
 
     @Test
     void workerHasNoCoordinatorLifecycleOrBudget() {
-        var state = newState(10);
-        state.prepareWorker(false);
+        var state = newState();
+        prepareWorker(state, false);
 
         var status = state.status();
         assertEquals(AutoconfigRunState.Role.WORKER, status.role());
-        assertEquals(AutoconfigRunState.RunStatus.NOT_STARTED, status.state());
+        assertEquals(AutoconfigRunState.RunStatus.RUNNING, status.state());
+        assertEquals(AutoconfigRunState.RunPhase.WAITING_FOR_WORK, status.phase());
         assertEquals(0, status.budget().maximum());
         assertFalse(status.irace().finalSnapshot());
         assertNull(status.irace().progress());
+    }
+
+    @Test
+    void exposesModeMetricAndDetailedCoordinatorPhases() {
+        var state = newState();
+        String runId = prepareCoordinator(state, true);
+
+        assertEquals(AutoconfigRunState.RunMode.AUTOCONFIG, state.status().mode());
+        assertEquals(AutoconfigRunState.RunPhase.PREPARING, state.status().phase());
+        assertEquals(AutoconfigRunState.RunStatus.PREPARING, state.status().state());
+        assertEquals(AutoconfigRunState.CostMetricKind.AREA_UNDER_CURVE, state.status().metric().kind());
+
+        state.markRunning(100);
+        assertEquals(AutoconfigRunState.RunPhase.CHECKING_SCENARIO, state.status().phase());
+        state.reportPhase(runId, AutoconfigRunState.RunPhase.RACING);
+        state.reportPhase(runId, AutoconfigRunState.RunPhase.RACING);
+        state.reportPhase(runId, AutoconfigRunState.RunPhase.POSTPROCESSING);
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> state.reportPhase(runId, AutoconfigRunState.RunPhase.RACING)
+        );
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> state.reportPhase(runId, AutoconfigRunState.RunPhase.PREPARING)
+        );
+
+        state.markCompleted();
+        assertEquals(AutoconfigRunState.RunStatus.COMPLETED, state.status().state());
+        assertThrows(IllegalStateException.class, () -> state.markFailed(new IllegalStateException("late")));
+    }
+
+    @Test
+    void firstCoordinatorEvaluationStartsRacingWithoutAPhaseCallback() {
+        var state = newState();
+        prepareCoordinator(state, false);
+        state.markRunning(10);
+
+        state.evaluationStarted(configuration("12", 1));
+
+        assertEquals(AutoconfigRunState.RunPhase.RACING, state.status().phase());
+    }
+
+    @Test
+    void recordsRevisionedEvaluationChangesAndResetsThemForANewRun() {
+        var state = newState();
+        prepareWorker(state, false);
+
+        long evaluationId = state.evaluationStarted(configuration("12", 1));
+        state.evaluationSucceeded(evaluationId, 4.5, 0.2, 0);
+
+        var firstPage = state.evaluationChanges(null, 1);
+        assertEquals(2, firstPage.latestRevision());
+        assertEquals(1, firstPage.nextRevision());
+        assertEquals(AutoconfigRunState.EvaluationState.RUNNING, firstPage.changes().getFirst().evaluation().state());
+
+        var secondPage = state.evaluationChanges(firstPage.nextRevision(), 1);
+        assertEquals(2, secondPage.nextRevision());
+        assertEquals(AutoconfigRunState.EvaluationState.SUCCEEDED, secondPage.changes().getFirst().evaluation().state());
+        assertEquals(4.5, secondPage.changes().getFirst().evaluation().cost());
+
+        prepareWorker(state, false);
+        assertEquals(0, state.status().latestEvaluationRevision());
+        assertTrue(state.evaluationChanges(null, null).changes().isEmpty());
+    }
+
+    @Test
+    void retainsOneReplaceableEliteSnapshotPerIteration() {
+        var state = newState();
+        String runId = prepareCoordinator(state, true);
+        state.publishGeneratedSearchSpace(1);
+        state.markRunning(20);
+
+        long first = state.evaluationStarted(configuration("12", 1));
+        state.evaluationSucceeded(first, 2, 0.1, 0);
+        long second = state.evaluationStarted(configuration("13", 2));
+        state.evaluationSucceeded(second, 1, 0.1, 0);
+
+        state.publishProgress(
+                runId,
+                1,
+                List.of(new EliteConfiguration("12", Map.of("ROOT", "TestAlgorithm"))),
+                experimentProgress(3, 20, 2, 18)
+        );
+        state.publishProgress(
+                runId,
+                1,
+                List.of(new EliteConfiguration("13", Map.of("ROOT", "TestAlgorithm"))),
+                experimentProgress(3, 20, 2, 18)
+        );
+        state.publishProgress(
+                runId,
+                3,
+                List.of(new EliteConfiguration("13", Map.of("ROOT", "TestAlgorithm"))),
+                experimentProgress(3, 20, 2, 18)
+        );
+
+        var history = state.eliteHistory();
+        assertEquals(List.of(1, 3), history.iterations().stream().map(AutoconfigRunState.EliteIterationSnapshot::iteration).toList());
+        assertEquals("13", history.iterations().getFirst().elites().getFirst().configurationId());
+
+        state.publishFinalElites(
+                runId,
+                List.of(new EliteConfiguration("12", Map.of("ROOT", "TestAlgorithm")))
+        );
+        assertEquals(2, state.eliteHistory().iterations().size());
+        assertEquals("12", state.eliteSnapshot().elites().getFirst().configurationId());
     }
 
     private static IraceProgressDetails experimentProgress(
@@ -318,7 +481,7 @@ class AutoconfigRunStateTest {
         );
     }
 
-    private static AutoconfigRunState newState(int historyLimit) {
+    private static AutoconfigRunState newState() {
         var builder = mock(AutomaticAlgorithmBuilder.class);
         var objectMapper = new ObjectMapper();
         when(builder.asJsonTree(any())).thenAnswer(invocation -> {
@@ -327,9 +490,34 @@ class AutoconfigRunStateTest {
             node.put("$component", config.getValue("ROOT", "Unknown"));
             return node;
         });
-        var iraceConfig = new IraceConfig();
-        iraceConfig.setApiEvaluationHistoryLimit(historyLimit);
-        return new AutoconfigRunState(builder, iraceConfig);
+        return new AutoconfigRunState(builder);
+    }
+
+    private static String prepareCoordinator(AutoconfigRunState state, boolean automatic) {
+        return state.prepareCoordinator(mode(automatic), metric(automatic));
+    }
+
+    private static void prepareWorker(AutoconfigRunState state, boolean automatic) {
+        state.prepareWorker(mode(automatic), metric(automatic));
+    }
+
+    private static AutoconfigRunState.RunMode mode(boolean automatic) {
+        return automatic ? AutoconfigRunState.RunMode.AUTOCONFIG : AutoconfigRunState.RunMode.IRACE;
+    }
+
+    private static AutoconfigRunState.CostMetricSnapshot metric(boolean automatic) {
+        var kind = automatic
+                ? AutoconfigRunState.CostMetricKind.AREA_UNDER_CURVE
+                : AutoconfigRunState.CostMetricKind.OBJECTIVE;
+        var auc = automatic ? new AutoconfigRunState.AucSettings(10_000, 50_000, true) : null;
+        return new AutoconfigRunState.CostMetricSnapshot(
+                "objective",
+                FMode.MINIMIZE,
+                kind,
+                FMode.MINIMIZE,
+                false,
+                auc
+        );
     }
 
     private static IraceRuntimeConfiguration configuration(String configurationId, long seed) {

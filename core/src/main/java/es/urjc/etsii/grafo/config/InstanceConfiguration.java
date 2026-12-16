@@ -11,6 +11,7 @@ import java.util.Map;
 @Configuration
 @ConfigurationProperties(prefix = "instances")
 public class InstanceConfiguration {
+    /** Experiment input sources, plus the optional shared {@code reference} instance override. */
     private Map<String, String> path;
 
     private String forSelection;
@@ -18,8 +19,16 @@ public class InstanceConfiguration {
     private double preliminarPercentage = 0.15;
 
     private String preliminarOutputPath = "output";
+    private String propertiesOutput = "instance_properties.csv";
+
+    public String getPropertiesOutput() { return propertiesOutput; }
+    public void setPropertiesOutput(String path) { propertiesOutput = path; }
 
     private boolean preload = true;
+    private boolean preserveIndexOrder;
+
+    public boolean isPreserveIndexOrder() { return preserveIndexOrder; }
+    public void setPreserveIndexOrder(boolean preserveIndexOrder) { this.preserveIndexOrder = preserveIndexOrder; }
 
     /**
      * Set instances folder for each experiment

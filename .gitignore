@@ -39,17 +39,29 @@ hs_err_pid*
 *.iml
 
 target
+time-stats/
 .DS_Store
 
 venv
 
-docs/apidocs
 /solutions*
 /results*
 /log*
 log.txt
 .benchmark
-**/docs
-!/docs/
+# Generated Javadoc only; documentation source directories must remain trackable.
+**/docs/apidocs/
+**/docs/javadoc/
 /example-graphs/instances/
-site/
+/site/
+/published-site/
+
+# Mork-managed local data (including approved datasets and benchmark measurements)
+.mork/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# scratch doc file
+tmp.md

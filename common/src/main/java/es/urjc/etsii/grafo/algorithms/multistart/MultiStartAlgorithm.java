@@ -8,12 +8,13 @@ import es.urjc.etsii.grafo.exception.IllegalAlgorithmConfigException;
 import es.urjc.etsii.grafo.io.Instance;
 import es.urjc.etsii.grafo.solution.Objective;
 import es.urjc.etsii.grafo.solution.Solution;
+import es.urjc.etsii.grafo.util.Context;
 import es.urjc.etsii.grafo.util.TimeControl;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Example multistart algorithm, executes a user-defined algorithm until N iterations are reached, return best found.
+ * Repeat an algorithm and keep the best solution that passes the configured validator.
  *
  * @param <S> Solution class
  * @param <I> Instance class
@@ -47,6 +48,7 @@ public class MultiStartAlgorithm<S extends Solution<S,I>, I extends Instance> ex
      * Objective to optimize in the multistart algorithm
      */
     protected final Objective<?,S,I> objective;
+    private final boolean validateRestarts;
 
     /**
      * Use the {@link MultiStartAlgorithmBuilder} class to generate a MultiStart Algorithm
@@ -66,6 +68,13 @@ public class MultiStartAlgorithm<S extends Solution<S,I>, I extends Instance> ex
             @IntegerParam(min = 1, max = 1_000_000) int minIterations,
             @IntegerParam(min = 1, max = 1_000_000) int maxIterationsWithoutImproving
     ) {
+        this(algorithmName, objective, algorithm, maxIterations, minIterations, maxIterationsWithoutImproving, true);
+    }
+
+    /** Set validateRestarts to false to skip candidate checks in this wrapper only. */
+    public MultiStartAlgorithm(String algorithmName, Objective<?,S,I> objective, Algorithm<S,I> algorithm,
+                               int maxIterations, int minIterations, int maxIterationsWithoutImproving,
+                               boolean validateRestarts) {
         super(algorithmName);
         checkParameters(maxIterations, minIterations, maxIterationsWithoutImproving);
         this.objective = objective;
@@ -73,6 +82,7 @@ public class MultiStartAlgorithm<S extends Solution<S,I>, I extends Instance> ex
         this.maxIterations = maxIterations;
         this.minIterations = minIterations;
         this.maxIterationsWithoutImproving = maxIterationsWithoutImproving;
+        this.validateRestarts = validateRestarts;
     }
 
     /**
@@ -99,45 +109,44 @@ public class MultiStartAlgorithm<S extends Solution<S,I>, I extends Instance> ex
 
 
     /**
-     * {@inheritDoc}
-     *
-     * Algorithm: Execute a single construction and then all the local searchs a single time.
+     * Evaluate each completed start before deciding whether there is time for another one.
+     * The wrapper's own setting controls whether potential improvements need validation.
      */
     @Override
     public S algorithm(I instance) {
-        S best = this.algorithm.algorithm(instance);
-        int iter = 1;
-        printStatus(iter, best);
-        int iterWI = 0;
-        while (!terminationCriteriaIsMet(iter, iterWI)) {
-            iter++;
-            iterWI++;
-            S solution = this.algorithm.algorithm(instance);
-            if (objective.isBetter(solution, best)) {
-                best = solution;
-                iterWI = 0;
+        S best = null;
+        S candidate;
+        int iteration = 0;
+        int lastImprovement = 1;
+        do {
+            iteration++;
+            candidate = algorithm.algorithm(instance);
+            boolean improves = best == null || objective.isBetter(candidate, best);
+            if (improves && passesRestartValidation(candidate)) {
+                // A restart may reuse and mutate its previous solution.
+                best = candidate.cloneSolution();
+                lastImprovement = iteration;
             }
-            printStatus(iter, best);
-        }
+            printStatus(iteration, best);
+        } while (!shouldStop(iteration, iteration - lastImprovement));
 
-        return best;
+        // If every start failed, preserve the validator's reason for the caller's final check.
+        return best != null ? best : candidate;
     }
 
-    /**
-     * Method to check it the termination criteria of the multistart algorithm is met
-     *
-     * @param iter   current number of iteration of the algorithm
-     * @param iterWI currr
-     * @return true if the termination criteria is met, false otherwise
-     */
-    private boolean terminationCriteriaIsMet(int iter, int iterWI) {
-        if(TimeControl.isTimeUp()){
+    private boolean passesRestartValidation(S candidate) {
+        if (!validateRestarts) {
             return true;
         }
-        if (iter >= this.maxIterations) {
+        var validator = Context.Configurator.<S,I>getValidator();
+        return validator == null || validator.validate(candidate).isValid();
+    }
+
+    private boolean shouldStop(int iteration, int iterationsWithoutImprovement) {
+        if (TimeControl.isTimeUp() || iteration >= maxIterations) {
             return true;
         }
-        return iter >= this.minIterations && iterWI >= this.maxIterationsWithoutImproving;
+        return iteration >= minIterations && iterationsWithoutImprovement >= maxIterationsWithoutImproving;
     }
 
     /** {@inheritDoc} */
@@ -152,12 +161,7 @@ public class MultiStartAlgorithm<S extends Solution<S,I>, I extends Instance> ex
                 "}";
     }
 
-    /**
-     * Print the current status of the VNS procedure, i.e., the current iteration the best solution.
-     *
-     * @param iteration current iteration of the procedure
-     * @param solution solution
-     */
+    /** Log the current iteration and the best solution, or null until one is accepted. */
     protected void printStatus(int iteration, S solution) {
         log.debug("\t\t{}: {}", iteration, solution);
     }

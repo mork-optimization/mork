@@ -61,22 +61,22 @@ public class ExcelConfig extends AbstractResultSerializerConfig {
     private boolean totalTTBEnabled = false;
 
     /**
-     * Show number of times a given algorithm reaches the best known solution.
+     * Show number of times a given algorithm matches the best score in this report.
      */
     private boolean sumBestKnownEnabled = false;
 
     /**
-     * Show 1 if a given algorithm reaches the best solution for an instance, 0 otherwise.
+     * Show 1 if a given algorithm matches the best score in this report for an instance, 0 otherwise.
      */
     private boolean hasBestKnownEnabled = true;
 
     /**
-     * Show average percentage deviation to best known solution in pivot table.
+     * Show the average percentage gap to the best score in this report.
      */
     private boolean avgDevToBestKnownEnabled = true;
 
     /**
-     * Show minimum percentage deviation to best known solution in pivot table.
+     * Show the minimum percentage gap to the best score in this report.
      */
     private boolean minDevToBestKnownEnabled = true;
 
@@ -261,7 +261,7 @@ public class ExcelConfig extends AbstractResultSerializerConfig {
     }
 
     /**
-     * Show number of times a given algorithm reaches the best known solution.
+     * Show number of times a given algorithm matches the best score in this report.
      *
      * @return true to show, false to hide
      */
@@ -270,7 +270,7 @@ public class ExcelConfig extends AbstractResultSerializerConfig {
     }
 
     /**
-     * Show 1 if a given algorithm reaches the best solution for an instance, 0 otherwise.
+     * Show 1 if a given algorithm matches the best score in this report for an instance, 0 otherwise.
      *
      * @param sumBestKnownEnabled true to show, false to hide
      */
@@ -279,7 +279,7 @@ public class ExcelConfig extends AbstractResultSerializerConfig {
     }
 
     /**
-     * Show 1 if a given algorithm reaches the best solution for an instance, 0 otherwise.
+     * Show 1 if a given algorithm matches the best score in this report for an instance, 0 otherwise.
      *
      * @return true to show, false to hide
      */
@@ -297,7 +297,7 @@ public class ExcelConfig extends AbstractResultSerializerConfig {
     }
 
     /**
-     * Show average percentage deviation to best known solution in pivot table.
+     * Show the average percentage gap to the best score in this report.
      *
      * @return true to show, false to hide
      */
@@ -306,7 +306,7 @@ public class ExcelConfig extends AbstractResultSerializerConfig {
     }
 
     /**
-     * Show average percentage deviation to best known solution in pivot table.
+     * Show the average percentage gap to the best score in this report.
      *
      * @param avgDevToBestKnownEnabled true to show, false to hide
      */
@@ -315,7 +315,7 @@ public class ExcelConfig extends AbstractResultSerializerConfig {
     }
 
     /**
-     * Show minimum percentage deviation to best known solution in pivot table.
+     * Show the minimum percentage gap to the best score in this report.
      *
      * @return true to show, false to hide
      */
@@ -324,7 +324,7 @@ public class ExcelConfig extends AbstractResultSerializerConfig {
     }
 
     /**
-     * Show minimum percentage deviation to best known solution in pivot table.
+     * Show the minimum percentage gap to the best score in this report.
      *
      * @param minDevToBestKnownEnabled true to show, false to hide
      */

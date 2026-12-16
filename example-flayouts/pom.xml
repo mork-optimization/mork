@@ -5,7 +5,7 @@
     <!-- Project name and current version -->
     <artifactId>flayouts</artifactId>
     <version>0.23-SNAPSHOT</version>
-    <name>Facility Layouts Examples</name>
+    <name>Space-Free Facility Layout Example</name>
 
     <!-- Automatic configuration, can be overridden -->
     <parent>
@@ -15,6 +15,11 @@
     </parent>
 
     <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>es.urjc.etsii.grafo</groupId>
             <artifactId>mork</artifactId>

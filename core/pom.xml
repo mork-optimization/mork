@@ -16,6 +16,11 @@
     <dependencies>
         <dependency>
             <groupId>es.urjc.etsii.grafo</groupId>
+            <artifactId>scimark</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>es.urjc.etsii.grafo</groupId>
             <artifactId>mork-common</artifactId>
         </dependency>
 
@@ -103,6 +108,16 @@
 
     <build>
         <plugins>
+            <plugin>
+                <artifactId>maven-resources-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>default-resources</id>
+                        <!-- Spring's processor needs the supplemental metadata when AspectJ runs in process-sources. -->
+                        <phase>generate-sources</phase>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>

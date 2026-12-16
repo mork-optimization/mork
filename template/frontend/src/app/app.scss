@@ -1,0 +1,38 @@
+:host {
+  display: block;
+  min-height: 100vh;
+}
+
+.mode-state {
+  display: grid;
+  place-content: center;
+  min-height: 100vh;
+  padding: 1rem;
+  color: var(--mat-sys-on-surface);
+  background:
+    radial-gradient(
+      circle at 50% 20%,
+      color-mix(in srgb, var(--mat-sys-tertiary) 16%, transparent),
+      transparent 25rem
+    ),
+    var(--mat-sys-surface-container-lowest);
+}
+
+.mode-state > img {
+  width: 5rem;
+  height: 5rem;
+  margin: 0 auto 1.25rem;
+}
+
+.mode-state mat-card {
+  width: min(32rem, calc(100vw - 2rem));
+}
+
+.mode-state.detecting {
+  justify-items: center;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.mode-state.detecting > img {
+  margin-bottom: 1.5rem;
+}

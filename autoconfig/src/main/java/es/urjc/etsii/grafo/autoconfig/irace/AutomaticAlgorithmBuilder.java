@@ -4,9 +4,9 @@ import es.urjc.etsii.grafo.algorithms.Algorithm;
 import es.urjc.etsii.grafo.autoconfig.builder.AlgorithmBuilder;
 import es.urjc.etsii.grafo.autoconfig.builder.AlgorithmBuilderService;
 import es.urjc.etsii.grafo.autoconfig.builder.ComponentSpec;
-import es.urjc.etsii.grafo.autoconfig.generator.CombinationChoice;
-import es.urjc.etsii.grafo.autoconfig.generator.CombinationNode;
+import es.urjc.etsii.grafo.autoconfig.controller.dto.EliteConfiguration;
 import es.urjc.etsii.grafo.autoconfig.generator.CombinationTree;
+import es.urjc.etsii.grafo.autoconfig.generator.ComponentCombinationUtil;
 import es.urjc.etsii.grafo.autoconfig.generator.TreeNode;
 import es.urjc.etsii.grafo.autoconfig.irace.params.ComponentParameter;
 import es.urjc.etsii.grafo.autoconfig.irace.params.ParameterType;
@@ -15,6 +15,9 @@ import es.urjc.etsii.grafo.io.Instance;
 import es.urjc.etsii.grafo.solution.Solution;
 import tools.jackson.databind.JsonNode;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.*;
 
 public class AutomaticAlgorithmBuilder<S extends Solution<S,I>, I extends Instance> extends AlgorithmBuilder<S,I> {
@@ -60,6 +63,43 @@ public class AutomaticAlgorithmBuilder<S extends Solution<S,I>, I extends Instan
     @SuppressWarnings("unchecked")
     public Algorithm<S, I> buildFromJson(String jsonDescription){
         return (Algorithm<S, I>) this.algorithmBuilder.buildAlgorithmFromJson(jsonDescription);
+    }
+
+    public Algorithm<S, I> buildFromJson(String algName, String jsonDescription){
+        var alg = buildFromJson(jsonDescription);
+        alg.setName(algName);
+        return alg;
+    }
+
+    /**
+     * Build the highest ranked algorithms from a saved IRACE final-elites file.
+     * The file contains flat IRACE parameters, so the current automatic search
+     * space must still include the selected components.
+     *
+     * @param filename path to {@code autoconfig-final-elites.json}
+     * @param topN maximum number of elites to build, starting with the best
+     * @return built algorithms, named after their IRACE configuration IDs
+     */
+    public List<Algorithm<S, I>> buildTopElites(String filename, int topN) {
+        if (topN <= 0) {
+            throw new IllegalArgumentException("topN must be positive");
+        }
+        List<EliteConfiguration> elites;
+        try {
+            elites = IraceFinalElitesUtil.read(Path.of(filename));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read IRACE final elites from " + filename, e);
+        }
+
+        int count = Math.min(topN, elites.size());
+        var algorithms = new ArrayList<Algorithm<S, I>>(count);
+        for (int i = 0; i < count; i++) {
+            var elite = elites.get(i);
+            var algorithm = buildFromConfig(new AlgorithmConfiguration(elite.parameters()));
+            algorithm.setName("irace-" + elite.configurationId());
+            algorithms.add(algorithm);
+        }
+        return List.copyOf(algorithms);
     }
 
     @Override
@@ -112,41 +152,16 @@ public class AutomaticAlgorithmBuilder<S extends Solution<S,I>, I extends Instan
         int length = combination.min() == combination.max()
                 ? combination.min()
                 : Integer.parseInt(requiredValue(config, collectionPath + ComponentParameter.PARAM_SEP + "length"));
-        if (length < combination.min() || length > combination.max()) {
-            throw new IllegalArgumentException("Invalid length %s for %s, expected range [%s, %s]"
-                    .formatted(length, collectionPath, combination.min(), combination.max()));
-        }
-
+        ComponentCombinationUtil.validateLength(combination, length, collectionPath);
         var components = new ArrayList<ComponentSpec>(length);
-        CombinationNode current = combination.root();
-        String selectorPath = collectionPath + ComponentParameter.PARAM_SEP + "item0";
+        var used = new HashSet<Class<?>>();
         for (int position = 0; position < length; position++) {
-            if (current == null) {
-                throw new IllegalArgumentException("Combination %s ended before configured length %s"
-                        .formatted(collectionPath, length));
-            }
+            String selectorPath = collectionPath + ComponentParameter.PARAM_SEP + "item" + position;
             String selectedComponent = requiredValue(config, selectorPath);
-            CombinationChoice choice = null;
-            for (var candidate : current.choices()) {
-                if (candidate.component().className().equals(selectedComponent)) {
-                    choice = candidate;
-                    break;
-                }
-            }
-            if (choice == null) {
-                throw new IllegalArgumentException("Invalid component %s for %s"
-                        .formatted(selectedComponent, selectorPath));
-            }
-            String selectedPrefix = selectorPath + ComponentParameter.NAMEVALUE_SEP + selectedComponent;
-            components.add(toComponentSpec(
-                    choice.component(),
-                    selectedPrefix + ComponentParameter.PARAM_SEP + "component",
-                    config
-            ));
-            current = choice.next();
-            if (current != null) {
-                selectorPath = selectedPrefix + ComponentParameter.PARAM_SEP + "item" + current.position();
-            }
+            TreeNode candidate = ComponentCombinationUtil.select(combination, selectedComponent, selectorPath, used);
+            components.add(toComponentSpec(candidate,
+                    selectorPath + ComponentParameter.NAMEVALUE_SEP + selectedComponent + ComponentParameter.PARAM_SEP + "component",
+                    config));
         }
         return components;
     }

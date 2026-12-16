@@ -23,13 +23,13 @@ Third party contributions are essential to improve the project. Not every contri
 * Commits should include only a brief description in the first line, and may contain more information on the next lines. If the commits fixes a Github issue, please specify so (Example: `Fix #46: Wrong calculation in ...`).
 * For details on how to run tests, please see [the quickstart guide](https://mork-optimization.readthedocs.io/en/latest/quickstart/starting/)
 
+### Python development environment
+
+Follow the [developer setup](docs/tools/python.md#mork-developers) to install the Python tools, MkDocs, benchmarks and test suite in one environment.
+
 ### Building documentation locally
 
-Install the documentation dependencies:
-
-```shell
-python -m pip install --require-hashes -r mkdocs-requirements.txt
-```
+The documentation publishing job uses a hash-checked lockfile so it can build without checking out the benchmark submodules. Edit `mkdocs-requirements.in` to change the shared documentation dependencies. Regenerate `mkdocs-requirements.txt` with the `pip-compile` command in its header.
 
 Generate the aggregated Javadocs before starting MkDocs:
 

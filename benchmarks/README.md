@@ -12,6 +12,21 @@ The benchmark data is deterministic. For every `(universeSize, fillRatio)` pair,
 the input elements are sampled without replacement, so the configured fill ratio
 matches the actual set cardinality.
 
+`SetIterationBenchmark` also measures unboxed traversal with `intIterator()`.
+`BitSetBenchmark` uses two independently sampled sets with the same fill
+ratio for three intersection comparisons.
+
+- `intersectionSize` and `intersectionSizeViaCopy` count common members.
+- `forEachCommon` and `forEachCommonViaCopy` sum the common IDs. The latter
+  creates an intersection and walks it with the primitive iterator.
+- `intersectionInto` reuses a destination allocated during setup.
+  `intersection` allocates a fresh result for each query.
+
+The class also measures `size()` and `isEmpty()`. Each `addAll`, `removeAll`,
+`retainAll` and `xor` invocation starts from a copy of the even indexes in
+the universe. Timings include copying the target and consuming the change
+flag when the method returns one.
+
 ### Moocore Pareto algorithms
 
 `MoocoreBenchmark` covers Pareto filtering, early dominated-point detection,
@@ -119,13 +134,16 @@ references `ran.800pts.6d.10`, `ran.80pts.9d.10`, and
 `DTLZSphereShape.10d.front.150pts.10`; those files are not present in the
 pinned testsuite, so those three cases are omitted.
 
-Java is measured with JMH. Python and its C extensions are measured in two
-fresh Python worker processes with calibrated batches. Both sides use three
-one-second warmup iterations followed by five one-second measurement
-iterations. There is no short or reduced measurement profile.
-The complete matrix may take several hours, depending on the CPU and on when
-the harness drops later sizes after a Python call exceeds its ten-second
-single-call limit.
+Java uses JMH and Python uses fresh worker processes with calibrated batches.
+Both runtimes use the same timing profile.
+
+| Profile | Cases | Forks | Warmup | Measurement | Python single-call limit |
+|---|---|---:|---|---|---|
+| Default | Full matrix | 2 | 3 × 1 s | 5 × 1 s | 10 s |
+| `--quick` | Representative cases | 1 | 1 × 250 ms | 3 × 250 ms | 3 s |
+
+The full matrix may take several hours. When a Python call exceeds the limit,
+the worker skips later sizes in the same operation, dataset and implementation.
 
 ### Set up
 
@@ -137,9 +155,9 @@ git submodule update --init moocore testsuite
 python3 benchmarks/cross-language/setup_environment.py
 ```
 
-The script requires Java 25 or newer. It creates the ignored virtual
-environment `benchmarks/cross-language/venv`, installs every dependency from
-`benchmarks/cross-language/requirements.txt`, verifies the Python/C API,
+The script requires Java 25 or newer and Python 3.11 or newer. It creates the ignored virtual
+environment `benchmarks/cross-language/venv`, installs the [Mork developer environment](../docs/tools/python.md#mork-developers) from
+`requirements-dev.txt`, verifies the Python/C API,
 and builds `benchmarks/target/benchmarks.jar`. Running it again safely updates
 the environment and rebuilds the JAR.
 
@@ -148,14 +166,13 @@ The equivalent manual environment commands on Unix-like systems are:
 ```bash
 python3 -m venv benchmarks/cross-language/venv
 benchmarks/cross-language/venv/bin/python -m pip install \
-    -r benchmarks/cross-language/requirements.txt
+    -r requirements-dev.txt
 ./mvnw -pl benchmarks -am -DskipTests clean package
 ```
 
 All dependencies are mandatory. If the runner finds a missing package, it
 stops before collecting measurements and prints the setup and manual commands.
-The requirements intentionally contain no competing multi-objective Python
-packages; only local Python/C `moocore` and reporting utilities are installed.
+The benchmark uses the Python/C `moocore` implementation from the pinned submodule.
 
 ### Run
 
@@ -178,7 +195,9 @@ benchmarks/cross-language/venv/bin/python \
 
 The runner prints timestamped phase and per-case progress. Python worker JSON
 is written after each complete fork, while JMH writes one raw result file per
-operation.
+operation. The runner stages the checkpoint in a temporary directory and
+publishes it after the reports and plots succeed. The gap, performance and GC
+report commands also keep existing outputs intact if generation fails.
 
 Use `--output` to select the result directory and `--java-jar` to use another
 JMH artifact. Generated inputs and results default to the ignored directory
@@ -199,6 +218,19 @@ benchmarks/cross-language/venv/bin/python benchmarks/cross-language/run.py \
   --java-jar benchmarks/target/cross-language/jars/stage-2-sort-pareto.jar
 ```
 
+Use a different output directory for each comparison. With `--reuse-python`,
+the runner regenerates the selected cases and checks them against the original
+Python run before starting JMH. You can select a subset with `--operations`.
+Keep the same timing profile, machine, Python, NumPy, moocore and testsuite
+versions. The Java artifact and Mork revision can change.
+
+Keep the baseline directory intact. The runner checks the manifest, case
+definitions, input matrices, correctness oracles, Java parameters and worker
+files against SHA-256 checksums. Each selected case needs a measurement or an
+explicit skip in each expected fork. Older runs without checksums require a
+fresh baseline. The report identifies the original run and the JSON output
+retains its environment under `python_baseline`.
+
 Omit `--quick` and `--reuse-python` for the full final/overnight matrix.
 
 ### Full comparison and gap report on a clean server
@@ -218,7 +250,7 @@ these prerequisites through `build-essential`, `python3-dev`, and
 `python3-venv`. JDK 25 installation is distribution-specific.
 
 ```bash
-# Check that Python >3.10 and a C/C++ compiler is available
+# Check for Python 3.11 or newer and a C compiler
 python3 --version
 cc --version
 ```
@@ -232,8 +264,8 @@ git submodule update --init moocore testsuite
 python3 benchmarks/cross-language/setup_environment.py
 ```
 
-The setup command installs the pinned local C+Python implementation and Python
-reporting dependencies into `benchmarks/cross-language/venv`, checks the
+The setup command installs the developer dependencies including the pinned local C+Python
+implementation into `benchmarks/cross-language/venv`, checks the
 dependencies, and builds `benchmarks/target/benchmarks.jar`.
 
 Because the full run takes several hours, run it inside `tmux` or `screen`. For example:

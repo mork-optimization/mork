@@ -4,7 +4,7 @@
 
 # MORK: Metaheuristic Optimization framewoRK 
 
-[![Maven Central](https://maven-badges.sml.io/sonatype-central/es.urjc.etsii.grafo/mork/badge.svg?style=flat&subject=Maven%20Central&color=blue)](https://search.maven.org/artifact/es.urjc.etsii.grafo/mork) 
+[![Maven Central](https://maven-badges.sml.io/sonatype-central/es.urjc.etsii.grafo/mork/badge.svg?style=flat&subject=Maven%20Central&color=blue)](https://central.sonatype.com/artifact/es.urjc.etsii.grafo/mork)
 [![Bugs](https://sonarcloud.io/api/project_badges/measure?project=rmartinsanta_mork&metric=bugs)](https://sonarcloud.io/dashboard?id=rmartinsanta_mork) [![Vulnerabilities](https://sonarcloud.io/api/project_badges/measure?project=rmartinsanta_mork&metric=vulnerabilities)](https://sonarcloud.io/dashboard?id=rmartinsanta_mork)
 [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=rmartinsanta_mork&metric=coverage)](https://sonarcloud.io/dashboard?id=rmartinsanta_mork) [![Duplicated Lines (%)](https://sonarcloud.io/api/project_badges/measure?project=rmartinsanta_mork&metric=duplicated_lines_density)](https://sonarcloud.io/dashboard?id=rmartinsanta_mork)
 
@@ -35,7 +35,9 @@ The idea of the project is to provide both high quality and tested componentes t
 TLDR: Automatically generate a project using [https://generator.mork-optimization.com/](https://generator.mork-optimization.com/), 
 import in your favourite IDE and start working!
 
-See [Getting started page](https://mork-optimization.readthedocs.io/en/latest/quickstart/starting/) in the [Official Documentation](https://mork-optimization.readthedocs.io/en/latest/) for more details.
+See [Getting started page](https://docs.mork-optimization.com/dev/quickstart/starting/) in the [Official Documentation](https://docs.mork-optimization.com/dev/) for more details.
+
+Run `java -jar MyProblem.jar --tools --server.port=0` from your project directory and open the printed local URL to select instances, screen a dataset or analyze complexity. See [Mork Tools and Python setup](docs/tools/python.md) for CLI alternatives, interpreter configuration and Pareto plots.
 
 ## Citing
 
@@ -78,7 +80,7 @@ The current development version is a Maven project structured in the following m
 | moocore-java      | Pure Java multi-objective indicators, Pareto operations, EAF ...                                                                      |
 | autoconfig        | Automatic configuration procedures that allow you to easily tune algorithms.                                                          |
 | template          | Base project used by the web generator to create the project zip files.                                                               |
-| example-tsp       | Example project implementation using Mork, the classic Travelling Salesman Problem.                                                   |
+| example-*         | Example implementations using Mork: TSP, TSPTW, VRPOD, BMSSC, MREFLP, facility layouts, graphs, and more.                           |
 | integration-tests | Integration tests used by Mork developers to validate the whole framework interactions and behaviour.                                 |
 
 
@@ -90,13 +92,13 @@ Releases require a clean Git working tree, a configured GPG key with a primed ag
 Specify both the release version and the following development version:
 
 ```shell
-./release.sh 0.23.1 0.24-SNAPSHOT
+./release.sh 0.23 0.24-SNAPSHOT
 ```
 
 Validate the version changes and release preparation without committing, tagging, pushing, signing, or deploying:
 
 ```shell
-./release.sh --dry-run 0.23.1 0.24-SNAPSHOT
+./release.sh --dry-run 0.23 0.24-SNAPSHOT
 ```
 
 Dry-run files are intentionally left for inspection and can be removed with `./mvnw release:clean`. The real release

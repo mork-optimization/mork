@@ -37,19 +37,25 @@ public enum RawSheetCol {
     TTB(5, "Time to Best (s)", ExcelSerializer.CType.VALUE),
 
     /**
-     * True if score is best known for instance
+     * True if score ties the best value in this report for the instance
      */
-    IS_BEST_KNOWN(6, "Is Best Known?", ExcelSerializer.CType.FORMULA),
+    IS_BEST_IN_REPORT(6, "Matches best in report?", ExcelSerializer.CType.FORMULA),
 
     /**
-     * %Dev to best value. Should be 0 if is best known.
+     * Relative gap to the best value in this report, zero for ties.
      */
-    DEV_TO_BEST(7, "% Dev. to best known", ExcelSerializer.CType.FORMULA),
+    DEV_TO_BEST(7, "Gap to best in report", ExcelSerializer.CType.FORMULA),
 
     /**
-     * Best known value for instance name in same row
+     * Best value among executions and references in this report for the instance
      */
-    BEST_KNOWN_FOR_INSTANCE(8, "Best value known", ExcelSerializer.CType.FORMULA);
+    BEST_IN_REPORT(8, "Best in report", ExcelSerializer.CType.FORMULA),
+
+    /** Best finite reference-provider score at export time. */
+    REFERENCE_SCORE(9, "Reference score", ExcelSerializer.CType.VALUE),
+
+    /** Signed relative gap: negative means an improvement over the reference. */
+    GAP_TO_REFERENCE(10, "Gap to reference", ExcelSerializer.CType.FORMULA);
 
     private final int index;
     private final String name;

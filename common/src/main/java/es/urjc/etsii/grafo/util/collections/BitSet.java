@@ -2,588 +2,390 @@ package es.urjc.etsii.grafo.util.collections;
 
 import java.util.*;
 import java.util.function.IntConsumer;
-import java.util.stream.Stream;
-import java.util.stream.StreamSupport;
 
 /**
- * Fast integer set implementation based on the JDK {@code BitSet} class.
+ * Mutable set of integers in {@code [0, capacity)}, iterated in ascending order.
+ * Capacity is fixed. Membership, size and single-bit changes take constant time.
+ * Unused high bits of the last word are always zero.
+ *
+ * <p>Indexed operations throw {@link IndexOutOfBoundsException} outside the domain.
+ * Forward scans accept the exclusive upper bound and backward scans accept -1.
+ * Ranges are half-open and may be empty at either end. The collection methods
+ * compare members independently of capacity. Named binary bitwise operations
+ * require equal capacities and throw {@link IllegalArgumentException} on mismatch.
+ *
+ * <p>This class is not thread-safe. Streams bind on first traversal, split or size
+ * query. During iteration, only the iterator's own {@code remove()} is supported.
  */
-public class BitSet extends AbstractSet<Integer> {
+public final class BitSet extends AbstractSet<Integer> {
+    private static final int WORD_SHIFT = 6;
+    private final long[] words;
+    private final int capacity;
+    private int size;
+
+    /** Creates an empty set. A negative capacity throws {@link NegativeArraySizeException}. */
+    public BitSet(int capacity) {
+        if (capacity < 0) {
+            throw new NegativeArraySizeException("Negative capacity: " + capacity);
+        }
+        this.capacity = capacity;
+        this.words = new long[Math.ceilDiv(capacity, Long.SIZE)];
+    }
+
+    /** Copies both the capacity and the members, with independent storage. */
+    public BitSet(BitSet other) {
+        this.capacity = other.capacity;
+        this.words = other.words.clone();
+        this.size = other.size;
+    }
 
     /**
-     * Initialize a new bitset with the given numbers
-     * @param maxSize biggest number that may be stored in set
-     * @param numbers numbers initially stored in set
-     * @return new set
+     * Copies the members into a set of the requested capacity.
+     * @throws IndexOutOfBoundsException if a member is outside the requested domain
      */
-    public static BitSet of(int maxSize, int... numbers){
-        var set = new BitSet(maxSize);
-        for(int n: numbers){
-            set.add(n);
+    public BitSet(int capacity, Collection<Integer> members) {
+        this(capacity);
+        if (members instanceof BitSet other) {
+            int outside = firstOutsideDomain(other);
+            if (outside >= 0) {
+                throw new IndexOutOfBoundsException("Member " + outside + " outside [0, " + capacity + ")");
+            }
+            System.arraycopy(other.words, 0, words, 0, Math.min(words.length, other.words.length));
+            size = other.size;
+        } else {
+            for (int member : members) {
+                add(member);
+            }
+        }
+    }
+
+    private int firstOutsideDomain(BitSet other) {
+        return other.capacity > capacity ? other.nextSetBit(capacity) : -1;
+    }
+
+    /** Returns a set containing the given numbers, each strictly below {@code capacity}. */
+    public static BitSet of(int capacity, int... numbers) {
+        var set = new BitSet(capacity);
+        for (int number : numbers) {
+            set.add(number);
         }
         return set;
     }
 
-    /**
-     * Returns the intersection between two sets as a new set
-     * @param a First set
-     * @param b Second set
-     * @return New set, original sets are not modified
-     */
-    public static BitSet intersection(BitSet a, BitSet b){
-        var r = new BitSet(a);
-        r.and(b); // Keep elements in R that are in B too
-        return r;
-    }
-
-    /**
-     * Returns a new BitSet containing all elements in range [0, n] except those present in the given set.
-     * @param a set
-     * @return New set, original set is not modified
-     */
-    public static BitSet not(BitSet a){
-        var r = new BitSet(a.capacity);
-        r.add(0, a.capacity);
-        r.xor(a);
-        return r;
-    }
-
-    /**
-     * Returns the union between two sets as a new set
-     * @param a First set
-     * @param b Second set
-     * @return New set, original sets are not modified
-     */
-    public static BitSet union(BitSet a, BitSet b){
-        var r = new BitSet(a);
-        r.or(b); // Keep elements in R that are in B too
-        return r;
-    }
-
-    /**
-     * Returns the difference between two sets as a new set.
-     * @param a First set
-     * @param b Second set
-     * @return New set, with all elements in set A removing those that are in set B
-     */
-    public static BitSet difference(BitSet a, BitSet b){
-        var r = new BitSet(a);
-        r.andNot(b); // Keep elements in R that are in B too
-        return r;
-    }
-
-    /**
-     * Returns the symmetric difference between two sets as a new set
-     * @param a First set
-     * @param b Second set
-     * @return New set, original sets are not modified
-     */
-    public static BitSet symmetricDifference(BitSet a, BitSet b){
-        var r = new BitSet(a);
-        r.xor(b); // Keep elements in R that are in B too
-        return r;
-    }
-
-
-    /*
-     * BitSets are packed into arrays of "words."  Currently a word is
-     * a long, which consists of 64 bits, requiring 6 address bits.
-     * The choice of word size is determined purely by performance concerns.
-     */
-    private static final int ADDRESS_BITS_PER_WORD = 6;
-    private static final int BITS_PER_WORD = 1 << ADDRESS_BITS_PER_WORD;
-
-    /* Used to shift left or right for a partial word mask */
-    private static final long WORD_MASK = 0xffffffffffffffffL;
-
-
-    /**
-     * The internal field corresponding to the serialField "bits".
-     */
-    private final long[] words;
-    private final int capacity;
-
-
-    /**
-     * Given a bit index, return word index containing it.
-     */
-    private static int wordIndex(int bitIndex) {
-        return bitIndex >> ADDRESS_BITS_PER_WORD;
-    }
-
-    /**
-     * Creates a bit set whose initial size is large enough to explicitly
-     * represent bits with indices in the range {@code 0} through
-     * {@code nbits-1}. All bits are initially {@code false}.
-     *
-     * @param nElements the initial size of the bit set. Will be rounded to the nearest multiple of 64.
-     * @throws NegativeArraySizeException if the specified initial size
-     *                                    is negative
-     */
-    public BitSet(int nElements) {
-        // nbits can't be negative; size 0 is OK
-        if (nElements < 0) {
-            throw new NegativeArraySizeException("nbits < 0: " + nElements);
-        }
-
-        int nWords = wordIndex(nElements - 1) + 1;
-        this.capacity = nElements;
-        this.words = new long[nWords];
-    }
-
-    public BitSet(BitSet other){
-        this.words = other.words.clone();
-        this.capacity = other.capacity;
-    }
-
-    public BitSet(int nElements, Collection<Integer> other){
-        if(other instanceof BitSet set){
-            this.words = set.words.clone();
-            this.capacity = set.capacity;
-        } else {
-            int nWords = wordIndex(nElements - 1) + 1;
-            this.capacity = nElements;
-            this.words = new long[nWords];
-            this.addAll(other);
-        }
-    }
-
-    /**
-     * BitSet can contain elements in range [0, capacity). Get the upper bound.
-     * @return capacity, as initialized in constructor method
-     */
+    /** Returns the exclusive upper bound for members. */
     public int getCapacity() {
         return capacity;
     }
 
-    /**
-     * Checks that fromIndex ... toIndex is a valid range of bit indices.
-     */
-    private void checkRange(int fromIndex, int toIndex) {
-        checkCapacity(fromIndex);
-        if (toIndex < 0 || toIndex > this.capacity) {
-            throw new IndexOutOfBoundsException("Invalid operation, breaks capacity constraint: 0 <= %s <= %s".formatted(fromIndex, capacity));
-        }
-        if (fromIndex > toIndex) {
-            throw new IndexOutOfBoundsException("fromIndex: %s  > toIndex: %s".formatted(fromIndex, toIndex));
-        }
-    }
-
-    /**
-     * Sets the bit at the specified index to the complement of its
-     * current value.
-     *
-     * @param bitIndex the index of the bit to flip
-     * @throws IndexOutOfBoundsException if the specified index is negative
-     * @since 1.4
-     */
-    public void flip(int bitIndex) {
-        checkCapacity(bitIndex);
-
-        int wordIndex = wordIndex(bitIndex);
-        words[wordIndex] ^= (1L << bitIndex);
-    }
-
-    /**
-     * Sets each bit from the specified {@code fromIndex} (inclusive) to the
-     * specified {@code toIndex} (exclusive) to the complement of its current
-     * value.
-     *
-     * @param fromIndex index of the first bit to flip
-     * @param toIndex   index after the last bit to flip
-     * @throws IndexOutOfBoundsException if {@code fromIndex} is negative,
-     *                                   or {@code toIndex} is negative, or {@code fromIndex} is
-     *                                   larger than {@code toIndex}
-     * @since 1.4
-     */
-    public void flip(int fromIndex, int toIndex) {
-        checkRange(fromIndex, toIndex);
-
-        if (fromIndex == toIndex) {
-            return;
-        }
-
-        int startWordIndex = wordIndex(fromIndex);
-        int endWordIndex = wordIndex(toIndex - 1);
-
-        long firstWordMask = WORD_MASK << fromIndex;
-        long lastWordMask = WORD_MASK >>> -toIndex;
-        if (startWordIndex == endWordIndex) {
-            // Case 1: One word
-            words[startWordIndex] ^= (firstWordMask & lastWordMask);
-        } else {
-            // Case 2: Multiple words
-            // Handle first word
-            words[startWordIndex] ^= firstWordMask;
-
-            // Handle intermediate words, if any
-            for (int i = startWordIndex + 1; i < endWordIndex; i++) {
-                words[i] ^= WORD_MASK;
-            }
-
-            // Handle last word
-            words[endWordIndex] ^= lastWordMask;
-        }
-    }
-
-    /**
-     * Sets the bit at the specified index to {@code true}.
-     *
-     * @param bitIndex a bit index
-     * @return true if an element was added, false if the set was not modified
-     * @throws IndexOutOfBoundsException if the specified index is negative
-     */
-    public boolean add(int bitIndex) {
-        checkCapacity(bitIndex);
-
-        int wordIndex = wordIndex(bitIndex);
-        var t = 1L << bitIndex;
-        boolean contains = (words[wordIndex] & t) != 0;
-        words[wordIndex] |= (1L << bitIndex);
-        return !contains;
-    }
-
-
     @Override
-    public boolean addAll(Collection<? extends Integer> c) {
-        boolean changed = false;
-        for (int n : c) {
-            changed |= add(n);
-        }
-        return changed;
-    }
-
-    /**
-     * Sets the bits from the specified {@code fromIndex} (inclusive) to the
-     * specified {@code toIndex} (exclusive) to {@code true}.
-     *
-     * @param fromIndex index of the first bit to be set, inclusive
-     * @param toIndex   index after the last bit to be set, exclusive
-     * @throws IndexOutOfBoundsException if {@code fromIndex} is negative,
-     *                                   or {@code toIndex} is negative, or {@code fromIndex} is
-     *                                   larger than {@code toIndex}
-     * @since 1.4
-     */
-    public void add(int fromIndex, int toIndex) {
-        checkRange(fromIndex, toIndex);
-
-        if (fromIndex == toIndex) {
-            return;
-        }
-
-        // Increase capacity if necessary
-        int startWordIndex = wordIndex(fromIndex);
-        int endWordIndex = wordIndex(toIndex - 1);
-
-        long firstWordMask = WORD_MASK << fromIndex;
-        long lastWordMask = WORD_MASK >>> -toIndex;
-        if (startWordIndex == endWordIndex) {
-            // Case 1: One word
-            words[startWordIndex] |= (firstWordMask & lastWordMask);
-        } else {
-            // Case 2: Multiple words
-            // Handle first word
-            words[startWordIndex] |= firstWordMask;
-
-            // Handle intermediate words, if any
-            for (int i = startWordIndex + 1; i < endWordIndex; i++) {
-                words[i] = WORD_MASK;
-            }
-
-            // Handle last word (restores invariants)
-            words[endWordIndex] |= lastWordMask;
-        }
-    }
-
-    /**
-     * Sets the bit specified by the index to {@code false}.
-     *
-     * @param bitIndex the index of the bit to be cleared
-     * @return true if an element was removed, false if the set was not modified
-     * @throws IndexOutOfBoundsException if the specified index is negative
-     */
-    public boolean remove(int bitIndex) {
-        checkCapacity(bitIndex);
-
-        int wordIndex = wordIndex(bitIndex);
-        var t = 1L << bitIndex;
-        boolean contains = (words[wordIndex] & t) != 0;
-        words[wordIndex] &= ~t;
-        return contains;
-    }
-
-    /**
-     * Sets the bits from the specified {@code fromIndex} (inclusive) to the
-     * specified {@code toIndex} (exclusive) to {@code false}.
-     *
-     * @param fromIndex index of the first bit to be cleared
-     * @param toIndex   index after the last bit to be cleared
-     * @throws IndexOutOfBoundsException if {@code fromIndex} is negative,
-     *                                   or {@code toIndex} is negative, or {@code fromIndex} is
-     *                                   larger than {@code toIndex}
-     * @since 1.4
-     */
-    public void remove(int fromIndex, int toIndex) {
-        checkRange(fromIndex, toIndex);
-
-        if (fromIndex == toIndex) {
-            return;
-        }
-
-        int startWordIndex = wordIndex(fromIndex);
-        int endWordIndex = wordIndex(toIndex - 1);
-
-        long firstWordMask = WORD_MASK << fromIndex;
-        long lastWordMask = WORD_MASK >>> -toIndex;
-        if (startWordIndex == endWordIndex) {
-            // Case 1: One word
-            words[startWordIndex] &= ~(firstWordMask & lastWordMask);
-        } else {
-            // Case 2: Multiple words
-            // Handle first word
-            words[startWordIndex] &= ~firstWordMask;
-
-            // Handle intermediate words, if any
-            for (int i = startWordIndex + 1; i < endWordIndex; i++) {
-                words[i] = 0;
-            }
-
-            // Handle last word
-            words[endWordIndex] &= ~lastWordMask;
-        }
-    }
-
-    /**
-     * Sets all of the bits in this BitSet to {@code false}.
-     *
-     * @since 1.4
-     */
-    public void clear() {
-        Arrays.fill(words, 0);
-    }
-
-    /**
-     * Returns the value of the bit with the specified index. The value
-     * is {@code true} if the bit with the index {@code bitIndex}
-     * is currently set in this {@code BitSet}; otherwise, the result
-     * is {@code false}.
-     *
-     * @param bitIndex the bit index
-     * @return the value of the bit with the specified index
-     * @throws IndexOutOfBoundsException if the specified index is negative
-     */
-    public boolean get(int bitIndex) {
-        checkCapacity(bitIndex);
-
-        int wordIndex = wordIndex(bitIndex);
-        return ((words[wordIndex] & (1L << bitIndex)) != 0);
-    }
-
-    /**
-     * Returns the index of the first bit that is set to {@code true}
-     * that occurs on or after the specified starting index. If no such
-     * bit exists then {@code -1} is returned.
-     *
-     * <p>To iterate over the {@code true} bits in a {@code BitSet},
-     * use the following loop:
-     *
-     * <pre> {@code
-     * for (int i = bs.nextSetBit(0); i >= 0; i = bs.nextSetBit(i+1)) {
-     *     // operate on index i here
-     *     if (i == Integer.MAX_VALUE) {
-     *         break; // or (i+1) would overflow
-     *     }
-     * }}</pre>
-     *
-     * @param fromIndex the index to start checking from (inclusive)
-     * @return the index of the next set bit, or {@code -1} if there
-     * is no such bit
-     * @throws IndexOutOfBoundsException if the specified index is negative
-     * @since 1.4
-     */
-    public int nextSetBit(int fromIndex) {
-        checkCapacity(fromIndex);
-
-        int wordIndex = wordIndex(fromIndex);
-        long word = words[wordIndex] & (WORD_MASK << fromIndex);
-
-        while (true) {
-            if (word != 0) {
-                return (wordIndex * BITS_PER_WORD) + Long.numberOfTrailingZeros(word);
-            }
-            if (++wordIndex == this.words.length) {
-                return -1;
-            }
-            word = words[wordIndex];
-        }
-    }
-
-    private void checkCapacity(int idx) {
-        if (idx < 0 || idx >= this.capacity) {
-            throw new IndexOutOfBoundsException("Invalid operation, breaks capacity constraint: 0 <= %s < %s".formatted(idx, capacity));
-        }
-    }
-
-    /**
-     * Returns the index of the first bit that is set to {@code false}
-     * that occurs on or after the specified starting index.
-     * If no such bit exists then {@code -1} is returned.
-     *
-     * @param fromIndex the index to start checking from (inclusive)
-     * @return the index of the next clear bit
-     * @throws IndexOutOfBoundsException if the specified index is negative
-     * @since 1.4
-     */
-    public int nextClearBit(int fromIndex) {
-        checkCapacity(fromIndex);
-
-        int wordIndex = wordIndex(fromIndex);
-        long word = ~words[wordIndex] & (WORD_MASK << fromIndex);
-
-        while (true) {
-            if (word != 0) {
-                return (wordIndex * BITS_PER_WORD) + Long.numberOfTrailingZeros(word);
-            }
-            if (++wordIndex == this.words.length) {
-                return -1;
-            }
-            word = ~words[wordIndex];
-        }
-    }
-
-    /**
-     * Returns the index of the nearest bit that is set to {@code true}
-     * that occurs on or before the specified starting index.
-     * If no such bit exists, or if {@code -1} is given as the
-     * starting index, then {@code -1} is returned.
-     *
-     * <p>To iterate over the {@code true} bits in a {@code BitSet},
-     * use the following loop:
-     *
-     * <pre> {@code
-     * for (int i = bs.length(); (i = bs.previousSetBit(i-1)) >= 0; ) {
-     *     // operate on index i here
-     * }}</pre>
-     *
-     * @param fromIndex the index to start checking from (inclusive)
-     * @return the index of the previous set bit, or {@code -1} if there
-     * is no such bit
-     * @throws IndexOutOfBoundsException if the specified index is less
-     *                                   than {@code -1}
-     * @since 1.7
-     */
-    public int previousSetBit(int fromIndex) {
-        checkCapacity(fromIndex);
-
-        int u = wordIndex(fromIndex);
-        long word = words[u] & (WORD_MASK >>> -(fromIndex + 1));
-
-        while (true) {
-            if (word != 0) {
-                return (u + 1) * BITS_PER_WORD - 1 - Long.numberOfLeadingZeros(word);
-            }
-            if (u-- == 0) {
-                return -1;
-            }
-            word = words[u];
-        }
-    }
-
-    /**
-     * Returns the index of the nearest bit that is set to {@code false}
-     * that occurs on or before the specified starting index.
-     * If no such bit exists, or if {@code -1} is given as the
-     * starting index, then {@code -1} is returned.
-     *
-     * @param fromIndex the index to start checking from (inclusive)
-     * @return the index of the previous clear bit, or {@code -1} if there
-     * is no such bit
-     * @throws IndexOutOfBoundsException if the specified index is less
-     *                                   than {@code -1}
-     * @since 1.7
-     */
-    public int previousClearBit(int fromIndex) {
-        checkCapacity(fromIndex);
-
-        int u = wordIndex(fromIndex);
-        long word = ~words[u] & (WORD_MASK >>> -(fromIndex + 1));
-
-        while (true) {
-            if (word != 0) {
-                return (u + 1) * BITS_PER_WORD - 1 - Long.numberOfLeadingZeros(word);
-            }
-            if (u-- == 0) {
-                return -1;
-            }
-            word = ~words[u];
-        }
-    }
-
-    /**
-     * Returns true if this {@code BitSet} contains no bits that are set
-     * to {@code true}.
-     *
-     * @return boolean indicating whether this {@code BitSet} is empty
-     * @since 1.4
-     */
-    public boolean isEmpty() {
-        return size() == 0;
-    }
-
-    /**
-     * Returns true if the specified {@code BitSet} has any bits set to
-     * {@code true} that are also set to {@code true} in this {@code BitSet}.
-     *
-     * @param set {@code BitSet} to intersect with
-     * @return boolean indicating whether this {@code BitSet} intersects
-     * the specified {@code BitSet}
-     * @since 1.4
-     */
-    public boolean intersects(BitSet set) {
-        checkSameSize(set);
-        for (int i = this.words.length - 1; i >= 0; i--) {
-            if ((words[i] & set.words[i]) != 0) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Returns the number of bits set to {@code true} in this {@code BitSet}.
-     *
-     * @return the number of bits set to {@code true} in this {@code BitSet}
-     * @since 1.4
-     */
     public int size() {
-        int sum = 0;
-        for (long word : words) {
-            sum += Long.bitCount(word);
-        }
-        return sum;
+        return size;
     }
 
     @Override
-    public boolean equals(Object object) {
-        if (this == object) {
+    public boolean isEmpty() {
+        return size == 0;
+    }
+
+    @Override
+    public BitSet clone() {
+        return new BitSet(this);
+    }
+
+    // Java masks long shift distances to their low six bits, selecting the bit within a word.
+    private static int wordIndex(int bit) {
+        return bit >>> WORD_SHIFT;
+    }
+
+    /** Tests an index in the fixed domain. */
+    public boolean get(int index) {
+        Objects.checkIndex(index, capacity);
+        return (words[wordIndex(index)] & (1L << index)) != 0;
+    }
+
+    /** Returns false for integers outside the domain. */
+    public boolean contains(int value) {
+        return value >= 0 && value < capacity && get(value);
+    }
+
+    @Override
+    public boolean contains(Object value) {
+        return value instanceof Integer n && contains(n.intValue());
+    }
+
+    /** Sets the indexed bit and returns whether it changed. */
+    public boolean add(int index) {
+        Objects.checkIndex(index, capacity);
+        int i = wordIndex(index);
+        long mask = 1L << index;
+        if ((words[i] & mask) != 0) {
+            return false;
+        }
+        words[i] |= mask;
+        size++;
+        return true;
+    }
+
+    /**
+     * @throws IllegalArgumentException if the value is outside the domain
+     * @throws NullPointerException if the value is null
+     */
+    @Override
+    public boolean add(Integer value) {
+        int n = value;
+        if (n < 0 || n >= capacity) {
+            throw invalidMember(n);
+        }
+        return add(n);
+    }
+
+    private IllegalArgumentException invalidMember(int n) {
+        return new IllegalArgumentException("Member " + n + " outside [0, " + capacity + ")");
+    }
+
+    /** Clears the indexed bit and returns whether it changed. */
+    public boolean remove(int index) {
+        Objects.checkIndex(index, capacity);
+        int i = wordIndex(index);
+        long mask = 1L << index;
+        if ((words[i] & mask) == 0) {
+            return false;
+        }
+        words[i] &= ~mask;
+        size--;
+        return true;
+    }
+
+    @Override
+    public boolean remove(Object value) {
+        return value instanceof Integer n && n >= 0 && n < capacity && remove(n.intValue());
+    }
+
+    /** Toggles one bit. */
+    public void flip(int index) {
+        Objects.checkIndex(index, capacity);
+        int i = wordIndex(index);
+        long mask = 1L << index;
+        size += (words[i] & mask) == 0 ? 1 : -1;
+        words[i] ^= mask;
+    }
+
+    @Override
+    public void clear() {
+        if (size != 0) {
+            Arrays.fill(words, 0);
+            size = 0;
+        }
+    }
+
+    /** Sets all bits in {@code [from, to)}. */
+    public void add(int from, int to) {
+        updateRange(from, to, Change.ADD);
+    }
+
+    /** Clears all bits in {@code [from, to)}. */
+    public void remove(int from, int to) {
+        updateRange(from, to, Change.REMOVE);
+    }
+
+    /** Toggles all bits in {@code [from, to)}. */
+    public void flip(int from, int to) {
+        updateRange(from, to, Change.FLIP);
+    }
+
+    private enum Change { ADD, REMOVE, FLIP }
+
+    private void updateRange(int from, int to, Change change) {
+        Objects.checkFromToIndex(from, to, capacity);
+        if (from == to) {
+            return;
+        }
+        int last = wordIndex(to - 1);
+        long mask = -1L << from;
+        for (int i = wordIndex(from); i <= last; i++) {
+            if (i == last) {
+                mask &= -1L >>> -to;
+            }
+            long word = words[i];
+            long updated = switch (change) {
+                case ADD -> word | mask;
+                case REMOVE -> word & ~mask;
+                case FLIP -> word ^ mask;
+            };
+            replaceWord(i, updated);
+            mask = -1L;
+        }
+    }
+
+    private void replaceWord(int i, long updated) {
+        size += Long.bitCount(updated) - Long.bitCount(words[i]);
+        words[i] = updated;
+    }
+
+    /**
+     * Returns the first member at or after {@code from}, or -1 if there is none.
+     * Starting at capacity ends the scan.
+     * <pre>{@code
+     * for (int i = set.nextSetBit(0); i >= 0; i = set.nextSetBit(i + 1)) {
+     *     // use i
+     * }
+     * }</pre>
+     */
+    public int nextSetBit(int from) {
+        return nextBit(from, false);
+    }
+
+    /** Returns the first clear index at or after {@code from}, or -1 if none exists or the start is capacity. */
+    public int nextClearBit(int from) {
+        return nextBit(from, true);
+    }
+
+    private int nextBit(int from, boolean clear) {
+        if (from == capacity) {
+            return -1;
+        }
+        Objects.checkIndex(from, capacity);
+        if (clear ? size == capacity : size == 0) {
+            return -1;
+        }
+        long invert = clear ? -1L : 0L;
+        long mask = -1L << from;
+        for (int i = wordIndex(from); i < words.length; i++) {
+            long candidates = (words[i] ^ invert) & mask;
+            if (candidates != 0) {
+                int bit = i * Long.SIZE + Long.numberOfTrailingZeros(candidates);
+                return bit < capacity ? bit : -1;
+            }
+            mask = -1L;
+        }
+        return -1;
+    }
+
+    /**
+     * Returns the last member at or before {@code from}, or -1 if there is none.
+     * Starting at -1 ends the scan.
+     * <pre>{@code
+     * for (int i = set.previousSetBit(set.getCapacity() - 1); i >= 0; i = set.previousSetBit(i - 1)) {
+     *     // use i
+     * }
+     * }</pre>
+     */
+    public int previousSetBit(int from) {
+        return previousBit(from, false);
+    }
+
+    /** Returns the last clear index at or before {@code from}, or -1 if none exists or the start is -1. */
+    public int previousClearBit(int from) {
+        return previousBit(from, true);
+    }
+
+    private int previousBit(int from, boolean clear) {
+        if (from == -1) {
+            return -1;
+        }
+        Objects.checkIndex(from, capacity);
+        if (clear ? size == capacity : size == 0) {
+            return -1;
+        }
+        long invert = clear ? -1L : 0L;
+        long mask = -1L >>> -(from + 1);
+        for (int i = wordIndex(from); i >= 0; i--) {
+            long candidates = (words[i] ^ invert) & mask;
+            if (candidates != 0) {
+                return i * Long.SIZE + (Long.SIZE - 1 - Long.numberOfLeadingZeros(candidates));
+            }
+            mask = -1L;
+        }
+        return -1;
+    }
+
+    /**
+     * Adds members in the fixed domain. If an insertion fails, earlier insertions may remain.
+     * @throws IllegalArgumentException if a member is outside the domain
+     */
+    @Override
+    public boolean addAll(Collection<? extends Integer> members) {
+        if (!(members instanceof BitSet other)) {
+            return super.addAll(members);
+        }
+        if (other == this || other.isEmpty()) {
+            return false;
+        }
+        int outside = firstOutsideDomain(other);
+        if (outside >= 0) {
+            throw invalidMember(outside);
+        }
+        int added = 0;
+        int common = Math.min(words.length, other.words.length);
+        for (int i = 0; i < common; i++) {
+            long mask = other.words[i];
+            added += Long.bitCount(mask & ~words[i]);
+            words[i] |= mask;
+        }
+        size += added;
+        return added != 0;
+    }
+
+    @Override
+    public boolean removeAll(Collection<?> members) {
+        if (!(members instanceof BitSet other)) {
+            return super.removeAll(members);
+        }
+        if (isEmpty() || other.isEmpty()) {
+            return false;
+        }
+        if (other == this) {
+            clear();
             return true;
         }
-        if (!(object instanceof BitSet other)) {
-            return super.equals(object);
+        int removed = 0;
+        int common = Math.min(words.length, other.words.length);
+        for (int i = 0; i < common; i++) {
+            long mask = other.words[i];
+            removed += Long.bitCount(words[i] & mask);
+            words[i] &= ~mask;
         }
+        size -= removed;
+        return removed != 0;
+    }
 
-        int commonWords = Math.min(this.words.length, other.words.length);
-        for (int i = 0; i < commonWords; i++) {
-            if (this.words[i] != other.words[i]) {
+    @Override
+    public boolean retainAll(Collection<?> members) {
+        if (!(members instanceof BitSet other)) {
+            return super.retainAll(members);
+        }
+        if (other == this || isEmpty()) {
+            return false;
+        }
+        if (other.isEmpty()) {
+            clear();
+            return true;
+        }
+        int before = size;
+        int common = Math.min(words.length, other.words.length);
+        writeIntersection(this, other, common);
+        Arrays.fill(words, common, words.length, 0L);
+        return size != before;
+    }
+
+    @Override
+    public boolean containsAll(Collection<?> members) {
+        if (!(members instanceof BitSet other)) {
+            return super.containsAll(members);
+        }
+        if (other == this || other.isEmpty()) {
+            return true;
+        }
+        if (other.size > size) {
+            return false;
+        }
+        int common = Math.min(words.length, other.words.length);
+        for (int i = 0; i < common; i++) {
+            if ((words[i] & other.words[i]) != other.words[i]) {
                 return false;
             }
         }
-        for (int i = commonWords; i < this.words.length; i++) {
-            if (this.words[i] != 0) {
-                return false;
-            }
-        }
-        for (int i = commonWords; i < other.words.length; i++) {
+        for (int i = common; i < other.words.length; i++) {
             if (other.words[i] != 0) {
                 return false;
             }
@@ -591,465 +393,332 @@ public class BitSet extends AbstractSet<Integer> {
         return true;
     }
 
+    private void requireSameCapacity(BitSet other) {
+        if (capacity != other.capacity) {
+            throw new IllegalArgumentException("Different capacities: " + capacity + " and " + other.capacity);
+        }
+    }
+
+    /** Tests whether two sets of equal capacity share a member. */
+    public boolean intersects(BitSet other) {
+        requireSameCapacity(other);
+        for (int i = 0; i < words.length; i++) {
+            if ((words[i] & other.words[i]) != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Counts common members without creating an intersection or changing either set.
+     * @throws IllegalArgumentException if the capacities differ
+     */
+    public int intersectionSize(BitSet other) {
+        requireSameCapacity(other);
+        if (other == this) {
+            return size;
+        }
+        if (isEmpty() || other.isEmpty()) {
+            return 0;
+        }
+        int count = 0;
+        for (int i = 0; i < words.length; i++) {
+            count += Long.bitCount(words[i] & other.words[i]);
+        }
+        return count;
+    }
+
+    /**
+     * Visits common members in ascending order without creating an intermediate set.
+     * The action must not modify either input during traversal.
+     * @throws IllegalArgumentException if the capacities differ
+     * @throws NullPointerException if the action is null
+     */
+    public void forEachCommon(BitSet other, IntConsumer action) {
+        requireSameCapacity(other);
+        Objects.requireNonNull(action);
+        if (isEmpty() || other.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < words.length; i++) {
+            for (long bits = words[i] & other.words[i]; bits != 0; bits &= bits - 1) {
+                action.accept(i * Long.SIZE + Long.numberOfTrailingZeros(bits));
+            }
+        }
+    }
+
+    /**
+     * Replaces this set with the intersection of {@code a} and {@code b}.
+     * This set may also be either input. All three capacities must match.
+     * @throws IllegalArgumentException if the capacities differ
+     */
+    public void intersectionInto(BitSet a, BitSet b) {
+        requireSameCapacity(a);
+        requireSameCapacity(b);
+        if (a.isEmpty() || b.isEmpty()) {
+            clear();
+            return;
+        }
+        writeIntersection(a, b, words.length);
+    }
+
+    private void writeIntersection(BitSet a, BitSet b, int common) {
+        int count = 0;
+        for (int i = 0; i < common; i++) {
+            long word = a.words[i] & b.words[i];
+            words[i] = word;
+            count += Long.bitCount(word);
+        }
+        size = count;
+    }
+
+    /** Keeps only members also present in the other set of equal capacity. */
+    public void and(BitSet other) {
+        requireSameCapacity(other);
+        retainAll(other);
+    }
+
+    /** Adds all members from the other set of equal capacity. */
+    public void or(BitSet other) {
+        requireSameCapacity(other);
+        addAll(other);
+    }
+
+    /** Removes members present in the other set of equal capacity. */
+    public void andNot(BitSet other) {
+        requireSameCapacity(other);
+        removeAll(other);
+    }
+
+    /** Toggles the members of the other set of equal capacity. */
+    public void xor(BitSet other) {
+        requireSameCapacity(other);
+        int count = 0;
+        for (int i = 0; i < words.length; i++) {
+            words[i] ^= other.words[i];
+            count += Long.bitCount(words[i]);
+        }
+        size = count;
+    }
+
+    /** Returns a new intersection, leaving both inputs unchanged. */
+    public static BitSet intersection(BitSet a, BitSet b) {
+        if (a == b) {
+            return a.clone();
+        }
+        a.requireSameCapacity(b);
+        var result = new BitSet(a.capacity);
+        result.writeIntersection(a, b, result.words.length);
+        return result;
+    }
+
+    /** Returns a new union, leaving both inputs unchanged. */
+    public static BitSet union(BitSet a, BitSet b) {
+        var result = a.clone();
+        result.or(b);
+        return result;
+    }
+
+    /** Returns a new set of members in {@code a} but absent from {@code b}. */
+    public static BitSet difference(BitSet a, BitSet b) {
+        var result = a.clone();
+        result.andNot(b);
+        return result;
+    }
+
+    /** Returns a new set of members present in exactly one input. */
+    public static BitSet symmetricDifference(BitSet a, BitSet b) {
+        var result = a.clone();
+        result.xor(b);
+        return result;
+    }
+
+    /** Returns a new set of absent members in {@code [0, set.getCapacity())}. */
+    public static BitSet not(BitSet set) {
+        var result = set.clone();
+        result.flip(0, set.capacity);
+        return result;
+    }
+
+    @Override
+    public boolean equals(Object object) {
+        if (object == this) {
+            return true;
+        }
+        if (!(object instanceof BitSet other)) {
+            return super.equals(object);
+        }
+        // Equal counts and identical common words imply that any extra words are empty.
+        int common = Math.min(words.length, other.words.length);
+        return size == other.size && Arrays.equals(words, 0, common, other.words, 0, common);
+    }
+
     @Override
     public int hashCode() {
         int hash = 0;
-        for (int wordIndex = 0; wordIndex < words.length; wordIndex++) {
-            long word = words[wordIndex];
-            while (word != 0) {
-                hash += wordIndex * BITS_PER_WORD + Long.numberOfTrailingZeros(word);
-                word &= word - 1;
+        for (int i = 0; i < words.length; i++) {
+            for (long word = words[i]; word != 0; word &= word - 1) {
+                hash += i * Long.SIZE + Long.numberOfTrailingZeros(word);
             }
         }
         return hash;
     }
 
-    /**
-     * Performs a logical <b>AND</b> of this target bit set with the
-     * argument bit set. This bit set is modified so that each bit in it
-     * has the value {@code true} if and only if it both initially
-     * had the value {@code true} and the corresponding bit in the
-     * bit set argument also had the value {@code true}.
-     *
-     * @param set a bit set
-     */
-    public void and(BitSet set) {
-        if (this == set) {
-            return;
+    @Override
+    public String toString() {
+        if (isEmpty()) {
+            return "{}";
         }
-        checkSameSize(set);
-
-        // Perform logical AND for each word
-        for (int i = 0; i < this.words.length; i++) {
-            words[i] &= set.words[i];
+        var result = new StringBuilder("{");
+        var it = intIterator();
+        result.append(it.nextInt());
+        while (it.hasNext()) {
+            result.append(", ").append(it.nextInt());
         }
-    }
-
-    /**
-     * Performs a logical <b>OR</b> of this bit set with the bit set
-     * argument. This bit set is modified so that a bit in it has the
-     * value {@code true} if and only if it either already had the
-     * value {@code true} or the corresponding bit in the bit set
-     * argument has the value {@code true}.
-     *
-     * @param set a bit set
-     */
-    public void or(BitSet set) {
-        if (this == set) {
-            return;
-        }
-        checkSameSize(set);
-
-        // Perform logical OR on all words
-        for (int i = 0; i < this.words.length; i++) {
-            words[i] |= set.words[i];
-        }
-
-    }
-
-    /**
-     * Performs a logical <b>XOR</b> of this bit set with the bit set
-     * argument. This bit set is modified so that a bit in it has the
-     * value {@code true} if and only if one of the following
-     * statements holds:
-     * <ul>
-     * <li>The bit initially has the value {@code true}, and the
-     *     corresponding bit in the argument has the value {@code false}.
-     * <li>The bit initially has the value {@code false}, and the
-     *     corresponding bit in the argument has the value {@code true}.
-     * </ul>
-     *
-     * @param set a bit set
-     */
-    public void xor(BitSet set) {
-        checkSameSize(set);
-
-        // Perform logical XOR on all words
-        for (int i = 0; i < this.words.length; i++) {
-            words[i] ^= set.words[i];
-        }
-
-        // Clear bits outside capacity range
-        long lastWordMask = WORD_MASK >>> -capacity;
-        words[words.length-1] &= lastWordMask;
-    }
-
-    /**
-     * Clears all of the bits in this {@code BitSet} whose corresponding
-     * bit is set in the specified {@code BitSet}.
-     *
-     * @param set the {@code BitSet} with which to mask this
-     *            {@code BitSet}
-     * @since 1.2
-     */
-    public void andNot(BitSet set) {
-        checkSameSize(set);
-
-        // Perform logical (a & !b) on all words
-        for (int i = 0; i < this.words.length; i++) {
-            words[i] &= ~set.words[i];
-        }
-
-        // Clear bits outside capacity range
-        long lastWordMask = WORD_MASK >>> -capacity;
-        words[words.length-1] &= lastWordMask;
-    }
-
-    public void checkSameSize(BitSet set) {
-        if (this.capacity != set.capacity) {
-            throw new IllegalArgumentException("Different size capacity, current %s, other %s".formatted(this.words.length, set.words.length));
-        }
-//
-//        if (this.words.length != set.words.length) {
-//            throw new IllegalArgumentException("Different size sets, current %s, other %s".formatted(this.words.length, set.words.length));
-//        }
+        return result.append('}').toString();
     }
 
     @Override
     public Iterator<Integer> iterator() {
+        return intIterator();
+    }
+
+    /** Iterates in ascending order without boxing when using {@link PrimitiveIterator.OfInt#nextInt()}. */
+    public PrimitiveIterator.OfInt intIterator() {
         return new BitSetIterator();
-    }
-
-    /**
-     * Cloning this {@code BitSet} produces a new {@code BitSet}
-     * that is equal to it.
-     * The clone of the bit set is another bit set that has exactly the
-     * same bits set to {@code true} as this bit set.
-     *
-     * @return a clone of this bit set
-     * @see #size()
-     */
-    public BitSet clone() {
-        return new BitSet(this);
-    }
-
-
-    /**
-     * Returns a string representation of this bit set. For every index
-     * for which this {@code BitSet} contains a bit in the set
-     * state, the decimal representation of that index is included in
-     * the result. Such indices are listed in order from lowest to
-     * highest, separated by ",&nbsp;" (a comma and a space) and
-     * surrounded by braces, resulting in the usual mathematical
-     * notation for a set of integers.
-     *
-     * <p>Example:
-     * <pre>
-     * BitSet drPepper = new BitSet();</pre>
-     * Now {@code drPepper.toString()} returns "{@code {}}".
-     * <pre>
-     * drPepper.set(2);</pre>
-     * Now {@code drPepper.toString()} returns "{@code {2}}".
-     * <pre>
-     * drPepper.set(4);
-     * drPepper.set(10);</pre>
-     * Now {@code drPepper.toString()} returns "{@code {2, 4, 10}}".
-     *
-     * @return a string representation of this bit set
-     */
-    public String toString() {
-        final int MAX_INITIAL_CAPACITY = Integer.MAX_VALUE - 8;
-        int numBits = (words.length > 128) ?
-                size() : words.length * BITS_PER_WORD;
-        // Avoid overflow in the case of a humongous numBits
-        int initialCapacity = (numBits <= (MAX_INITIAL_CAPACITY - 2) / 6) ?
-                6 * numBits + 2 : MAX_INITIAL_CAPACITY;
-        StringBuilder b = new StringBuilder(initialCapacity);
-        b.append('{');
-        var iterator = this.iterator();
-        if(iterator.hasNext()){
-            b.append(iterator.next());
-        }
-        while (iterator.hasNext()){
-            b.append(", ").append(iterator.next());
-        }
-        b.append('}');
-        return b.toString();
-    }
-
-    @Override
-    public boolean add(Integer integer) {
-        return add((int) integer);
-    }
-
-    @Override
-    public boolean remove(Object o) {
-        return remove((int) o);
-    }
-
-    @Override
-    public boolean contains(Object o) {
-        if (!(o instanceof Integer value)) {
-            return false;
-        }
-        return value >= 0 && value < this.capacity && this.get(value);
     }
 
     @Override
     public Spliterator<Integer> spliterator() {
-        return new BitSetSpliterator(0, -1, 0, true);
+        return new BitSetSpliterator();
     }
 
-    @Override
-    public boolean removeAll(Collection<?> c) {
-        if(c instanceof BitSet set){
-            long before = Arrays.hashCode(this.words);
-            this.andNot(set);
-            long after = Arrays.hashCode(this.words);
-            return before != after;
-        } else {
-            return super.removeAll(c);
-        }
-    }
+    // A count bounds each traversal, including prefixes that end in the middle of a word.
+    private abstract class BitCursor {
+        int remaining = -1;
+        int word;
+        long pending;
 
-    @Override
-    public boolean containsAll(Collection<?> c) {
-        if (c instanceof BitSet set) {
-            int commonWords = Math.min(this.words.length, set.words.length);
-            for (int i = 0; i < commonWords; i++) {
-                if ((this.words[i] & set.words[i]) != set.words[i]) {
-                    return false;
-                }
+        final void bind() {
+            if (remaining < 0) {
+                remaining = size;
+                pending = remaining == 0 ? 0 : words[0];
             }
-            for (int i = commonWords; i < set.words.length; i++) {
-                if (set.words[i] != 0) {
-                    return false;
-                }
+        }
+
+        final void advanceWord() {
+            if (++word >= words.length) {
+                throw new ConcurrentModificationException();
             }
-            return true;
-        } else {
-            return super.containsAll(c);
-        }
-    }
-
-    @Override
-    public boolean retainAll(Collection<?> c) {
-        if(c instanceof BitSet set){
-            long before = Arrays.hashCode(this.words);
-            this.and(set);
-            long after = Arrays.hashCode(this.words);
-            return before != after;
-        } else {
-            return super.retainAll(c);
-        }
-    }
-
-    /**
-     * Returns a stream of indices for which this {@code BitSet}
-     * contains a bit in the set state. The indices are returned
-     * in order, from lowest to highest. The size of the stream
-     * is the number of bits in the set state, equal to the value
-     * returned by the {@link #size()} ()} method.
-     *
-     * <p>The stream binds to this bit set when the terminal stream operation
-     * commences (specifically, the spliterator for the stream is
-     * <a href="Spliterator.html#binding"><em>late-binding</em></a>).  If the
-     * bit set is modified during that operation then the result is undefined.
-     *
-     * @return a stream of integers representing set indices
-     * @since 1.8
-     */
-    public Stream<Integer> stream() {
-        return StreamSupport.intStream(new BitSetSpliterator(0, -1, 0, true), false).boxed();
-    }
-
-    class BitSetSpliterator implements Spliterator.OfInt {
-        private int index; // current bit index for a set bit
-        private int fence; // -1 until used; then one past last bit index
-        private int est;   // size estimate
-        private boolean root; // true if root and not split
-        // root == true then size estimate is accurate
-        // index == -1 or index >= fence if fully traversed
-        // Special case when the max bit set is Integer.MAX_VALUE
-
-        BitSetSpliterator(int origin, int fence, int est, boolean root) {
-            this.index = origin;
-            this.fence = fence;
-            this.est = est;
-            this.root = root;
+            pending = words[word];
         }
 
-        private int getFence() {
-            int hi;
-            if ((hi = fence) < 0) {
-                // Round up fence to maximum cardinality for allocated words
-                // This is sufficient and cheap for sequential access
-                // When splitting this value is lowered
-                hi = fence = (words.length >= wordIndex(Integer.MAX_VALUE))
-                        ? Integer.MAX_VALUE
-                        : words.length << ADDRESS_BITS_PER_WORD;
-                est = size();
-                index = nextSetBit(0);
+        final int takeNext() {
+            while (pending == 0) {
+                advanceWord();
             }
-            return hi;
+            int next = word * Long.SIZE + Long.numberOfTrailingZeros(pending);
+            pending &= pending - 1;
+            remaining--;
+            return next;
+        }
+    }
+
+    private final class BitSetIterator extends BitCursor implements PrimitiveIterator.OfInt {
+        private int lastReturned = -1;
+
+        BitSetIterator() {
+            bind();
         }
 
         @Override
+        public boolean hasNext() {
+            return remaining > 0;
+        }
+
+        @Override
+        public int nextInt() {
+            if (!hasNext()) {
+                throw new NoSuchElementException();
+            }
+            lastReturned = takeNext();
+            return lastReturned;
+        }
+
+        @Override
+        public void remove() {
+            if (lastReturned < 0) {
+                throw new IllegalStateException();
+            }
+            BitSet.this.remove(lastReturned);
+            lastReturned = -1;
+        }
+    }
+
+    private final class BitSetSpliterator extends BitCursor implements Spliterator.OfInt {
+        @Override
         public boolean tryAdvance(IntConsumer action) {
             Objects.requireNonNull(action);
-
-            int hi = getFence();
-            int i = index;
-            if (i < 0 || i >= hi) {
-                // Check if there is a final bit set for Integer.MAX_VALUE
-                if (i == Integer.MAX_VALUE && hi == Integer.MAX_VALUE) {
-                    index = -1;
-                    action.accept(Integer.MAX_VALUE);
-                    return true;
-                }
+            bind();
+            if (remaining == 0) {
                 return false;
             }
-
-            index = nextSetBit(i + 1, wordIndex(hi - 1));
-            action.accept(i);
+            action.accept(takeNext());
             return true;
         }
 
         @Override
         public void forEachRemaining(IntConsumer action) {
             Objects.requireNonNull(action);
-
-            int hi = getFence();
-            int i = index;
-            index = -1;
-
-            if (i >= 0 && i < hi) {
-                action.accept(i++);
-
-                int u = wordIndex(i);      // next lower word bound
-                int v = wordIndex(hi - 1); // upper word bound
-
-                words_loop:
-                for (; u <= v && i <= hi; u++, i = u << ADDRESS_BITS_PER_WORD) {
-                    long word = words[u] & (WORD_MASK << i);
-                    while (word != 0) {
-                        i = (u << ADDRESS_BITS_PER_WORD) + Long.numberOfTrailingZeros(word);
-                        if (i >= hi) {
-                            // Break out of outer loop to ensure check of
-                            // Integer.MAX_VALUE bit set
-                            break words_loop;
-                        }
-
-                        // Flip the set bit
-                        word &= ~(1L << i);
-
-                        action.accept(i);
-                    }
-                }
-            }
-
-            // Check if there is a final bit set for Integer.MAX_VALUE
-            if (i == Integer.MAX_VALUE && hi == Integer.MAX_VALUE) {
-                action.accept(Integer.MAX_VALUE);
+            bind();
+            while (remaining > 0) {
+                action.accept(takeNext());
             }
         }
 
         @Override
         public OfInt trySplit() {
-            int hi = getFence();
-            int lo = index;
-            if (lo < 0) {
+            bind();
+            if (remaining < 2) {
                 return null;
             }
+            var prefix = new BitSetSpliterator();
+            prefix.word = word;
+            prefix.pending = pending;
+            prefix.remaining = remaining / 2;
+            remaining -= prefix.remaining;
 
-            // Lower the fence to be the upper bound of last bit set
-            // The index is the first bit set, thus this spliterator
-            // covers one bit and cannot be split, or two or more
-            // bits
-            hi = fence = (hi < Integer.MAX_VALUE || !get(Integer.MAX_VALUE))
-                    ? previousSetBit(Math.min(capacity-1,hi - 1)) + 1
-                    : Integer.MAX_VALUE;
-
-            // Find the mid point
-            int mid = (lo + hi) >>> 1;
-            if (lo >= mid) {
-                return null;
+            // Skip the prefix by whole words, then drop any remaining low bits.
+            int skip = prefix.remaining;
+            while (skip > 0) {
+                int count = Long.bitCount(pending);
+                if (count > skip) {
+                    for (int i = 0; i < skip; i++) {
+                        pending &= pending - 1;
+                    }
+                    break;
+                }
+                skip -= count;
+                advanceWord();
             }
-
-            // Raise the index of this spliterator to be the next set bit
-            // from the mid point
-            index = nextSetBit(mid, wordIndex(hi - 1));
-            root = false;
-
-            // Don't lower the fence (mid point) of the returned spliterator,
-            // traversal or further splitting will do that work
-            return new BitSetSpliterator(lo, mid, est >>>= 1, false);
+            return prefix;
         }
 
         @Override
         public long estimateSize() {
-            getFence(); // force init
-            return est;
+            bind();
+            return remaining;
         }
 
         @Override
         public int characteristics() {
-            // Only sized when root and not split
-            return (root ? Spliterator.SIZED : 0) |
-                    Spliterator.ORDERED | Spliterator.DISTINCT | Spliterator.SORTED;
+            return ORDERED | DISTINCT | SORTED | NONNULL | SIZED | SUBSIZED;
         }
 
         @Override
         public Comparator<? super Integer> getComparator() {
             return null;
-        }
-    }
-
-    /**
-     * Returns the index of the first bit that is set to {@code true}
-     * that occurs on or after the specified starting index and up to and
-     * including the specified word index
-     * If no such bit exists then {@code -1} is returned.
-     *
-     * @param fromIndex   the index to start checking from (inclusive)
-     * @param toWordIndex the last word index to check (inclusive)
-     * @return the index of the next set bit, or {@code -1} if there
-     * is no such bit
-     */
-    private int nextSetBit(int fromIndex, int toWordIndex) {
-        int u = wordIndex(fromIndex);
-        // Check if out of bounds
-        if (u > toWordIndex) {
-            return -1;
-        }
-
-        long word = words[u] & (WORD_MASK << fromIndex);
-
-        while (true) {
-            if (word != 0) {
-                return (u * BITS_PER_WORD) + Long.numberOfTrailingZeros(word);
-            }
-            // Check if out of bounds
-            if (++u > toWordIndex) {
-                return -1;
-            }
-            word = words[u];
-        }
-    }
-
-    private class BitSetIterator implements Iterator<Integer> {
-
-        private int lastReturned = -1;
-        private int nextIdx = capacity == 0 ? -1 : nextSetBit(0);
-
-        @Override
-        public boolean hasNext() {
-            return nextIdx != -1;
-        }
-
-        @Override
-        public Integer next() {
-            if(nextIdx == -1){
-                throw new NoSuchElementException("CurrentState{lastReturned=%s, nextIdx=%s}".formatted(lastReturned, nextIdx));
-            }
-            lastReturned = nextIdx;
-            nextIdx = nextIdx == capacity -1? -1: nextSetBit(nextIdx + 1);
-            return lastReturned;
-        }
-
-        @Override
-        public void remove() {
-            BitSet.this.remove(lastReturned);
         }
     }
 }

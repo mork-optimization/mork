@@ -1,12 +1,13 @@
 # yaml-language-server: $schema=https://squidfunk.github.io/mkdocs-material/schema.json
-site_name: "Mork Developers Guide"
-site_url: "https://docs.mork-optimization.com"
+site_name: "Mork documentation"
+site_url: "https://docs.mork-optimization.com/"
 repo_url: https://github.com/mork-optimization/mork
 edit_uri: edit/master/docs/
 theme:
   name: material
+  font: false
   logo: assets/logo_white.svg
-  favicon: assets/logo_white.svg
+  favicon: assets/logo.svg
   icon:
     edit: material/lead-pencil
   features:
@@ -23,6 +24,8 @@ theme:
   palette:
     # Palette toggle for automatic mode
     - media: "(prefers-color-scheme)"
+      primary: brown
+      accent: deep orange
       toggle:
         icon: material/brightness-auto
         name: Switch to light mode
@@ -46,11 +49,18 @@ theme:
 plugins:
   - search
   - mermaid2
-  - awesome-pages
+  - awesome-pages:
+      collapse_single_pages: true
   - git-revision-date-localized
+  - mike:
+      alias_type: redirect
+      canonical_version: stable
 
 markdown_extensions:
   - admonition
+  - pymdownx.snippets:
+      base_path: [!relative $config_dir]
+      check_paths: true
   - pymdownx.details
   - attr_list
   - pymdownx.emoji:
@@ -69,6 +79,15 @@ markdown_extensions:
           format: !!python/name:pymdownx.superfences.fence_code_format
 
 
+extra_css:
+  - assets/stylesheets/brand.css
+
 extra_javascript:
   #  - https://polyfill.io/v3/polyfill.min.js?features=es6
   - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
+
+extra:
+  version:
+    provider: mike
+    default: stable
+    alias: true

@@ -4,15 +4,17 @@ import es.urjc.etsii.grafo.bmssc.model.BMSSCInstance;
 import es.urjc.etsii.grafo.solution.Move;
 
 public abstract class BMSSCMove extends Move<BMSSCSolution, BMSSCInstance> {
+    private final double previousCost;
 
-    /**
-     * Move constructor
-     *
-     * @param solution solution
-     */
-    public BMSSCMove(BMSSCSolution solution) {
+    protected BMSSCMove(BMSSCSolution solution) {
         super(solution);
+        previousCost = solution.getCost();
     }
 
-    public abstract double getValue();
+    protected final double roundedDelta(double delta) {
+        // Report the change representable in the cached objective, including addition rounding.
+        return (previousCost + delta) - previousCost;
+    }
+
+    public abstract double getCostDelta();
 }

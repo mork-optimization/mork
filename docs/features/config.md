@@ -49,7 +49,7 @@ The following is a reference configuration as can be found in the generated proj
 ```yml
 # Defines any custom property or configuration for the current problem.
 # The config values can be retrieved at runtime, for example inside the experiment
-# See https://mork-optimization.readthedocs.io/en/latest/features/config/ for more details
+# See https://docs.mork-optimization.com/dev/features/config/ for more details
 custom:
   my-property: 'myvalue'
 
@@ -63,6 +63,9 @@ instances:
   path:
     # Default instance path for all experiments, can be overridden.
     default: 'instances'
+
+    # Shared instance for JVM warm-up and AutoLLM probes. Empty selects the fastest to load.
+    reference: ''
 
     # Override default instance path only for the experiment declared in file PreliminarExperiment.java
     # If an experiment does not have a specific path the default will be used. Example:
@@ -92,14 +95,13 @@ solver:
   # any number between 1 and MAX_INT, or -1 to automatically decide at runtime (available threads / 2)
   nWorkers: -1
 
-  # Execute benchmark before starting solver? False to skip benchmark.
+  # Reuse or run SciMark in this JVM before solving. False skips benchmark access entirely.
   benchmark: true
 
   # JVM warm-up before measured experiment executions.
-  # If enabled and instance-path is empty, Mork automatically selects a small/fast instance.
+  # Uses instances.path.reference, or the fastest-loading configured instance.
   warmup:
     enabled: false
-    instance-path: ''
     repetitions: 5
     # Optional warm-up time limit in milliseconds. Set 0 to use normal time control behavior.
     max-millis: 0
@@ -118,10 +120,16 @@ solver:
   ## WARNING: Any algorithm that does not report an o.f value before this limit is reached is considered invalid
   ignore-initial-millis: 10000
   ## Area will be measured in interval [ignoreInitialMillis, ignoreInitialMillis+intervalDurationMillis]
+  ## Automatic tuning uses the sum of the two durations as a cooperative execution budget.
   interval-duration-millis: 50000
   ## Scale o.f AUC using natural logarithm
   log-scale-area: true
+  ## Restart algorithms that finish early during automatic tuning, sharing the same deadline.
+  autorestart: true
   # End autoconfig properties
+
+  # Validate automatic restarts in tuning, AutoLLM and screening. Manual wrappers have their own setting.
+  validate-restarts: true
 
   # Enable or disable metrics tracking. Force enabled if using autoconfig.
   metrics: false
@@ -134,6 +142,10 @@ irace:
 
   # Maximum number of algorithm executions
   maxExperiments: 10000
+
+  # Enable the TimeLimitCalculator budget during manual tuning. A calculator is required if true.
+  # Automatic tuning always uses its own cooperative execution budget.
+  timecontrol: false
 
 # Event system integrations/configuration
 event:
@@ -165,3 +177,41 @@ errors:
 server:
   port : 8080
 ```
+
+## JVM benchmark
+
+When `solver.benchmark` is enabled, Mork reads `.mork/.benchmark` relative to the
+working directory. A valid measurement is reused; missing, invalid, or incompatible
+data causes a new SciMark measurement. Invalid files are removed before measurement.
+The old working-directory `.benchmark` file is ignored.
+
+SciMark executes synchronously in the current JVM, before solving, using the existing
+single-pass, small-dataset configuration and two-second minimum kernel timing target.
+It uses `solver.seed` converted to a 32-bit integer, as before. No additional warmup,
+repetitions, worker JVM, refresh option, or time limit is introduced. The timing target
+is not a bound on total benchmark duration.
+
+The versioned JSON file stores the effective seed, SciMark version and problem sizes,
+measurement timestamp, individual kernel scores, and composite score. Reuse requires
+matching hostname, CPU model, processor count, operating system, Java/JVM versions,
+maximum heap, and a fingerprint of JVM startup arguments. The arguments themselves
+are not saved, because they can contain credentials. If host identity cannot be
+determined, Mork measures without saving or reusing a file. There is no automatic
+expiry; changes to recorded inputs or environment trigger remeasurement.
+
+Writes use a temporary sibling file and atomic replacement. There are no locks or
+`tmp`/`cache` subdirectories; a project is expected to run once at a time. A storage
+failure still leaves the measured result available for the current report. An
+ordinary benchmark failure is reported as unavailable and solving continues.
+`mvn clean -Pultraclean` removes benchmark data specifically, preserving the other
+contents of `.mork`, including approved datasets and AutoLLM ownership information.
+
+Excel reports use the measurement selected for the execution, including whether it
+was reused, its timestamp, and its per-kernel scores. System information remains
+available when benchmarking is disabled. Offline reports use explicitly supplied
+execution metadata and show **Not recorded** when no measurement was saved with the
+execution; they never substitute a benchmark from the reporting machine.
+
+Scores are approximate MFLOPS for single-threaded numerical Java workloads, not a
+solver-performance guarantee or a conversion factor for experiment runtimes. See
+the [SciMark documentation](https://math.nist.gov/scimark2/about.html).

@@ -1,0 +1,433 @@
+@let review = store.proposal();
+@let scope = store.scopePreview();
+@let busy = store.busy();
+<mat-card appearance="outlined">
+  <mat-card-content>
+    @let approved = review && review.approvedDigest === review.digest;
+    @if (review) {
+      @let data = review.dataset;
+
+      <header>
+        <div>
+          <div class="eyebrow">{{ review.project }} · {{ review.commit.slice(0, 10) }}</div>
+          <h2 tabindex="-1">
+            {{ review.amendment ? 'Review campaign amendment' : 'Review campaign before launch' }}
+          </h2>
+          <div class="muted">
+            {{ review.id }} · SHA-256 <code>{{ review.digest.slice(0, 12) }}</code>
+          </div>
+        </div>
+        <strong class="status" role="status">
+          {{
+            store.reviewProblem()
+              ? 'Refresh required'
+              : !review.ready
+                ? 'Blocked'
+                : approved
+                  ? 'Approved'
+                  : 'Awaiting approval'
+          }}
+        </strong>
+      </header>
+
+      @if (review.blockers.length) {
+        <div class="notice error" role="alert">
+          <strong>Approval blocked</strong>
+          @for (blocker of review.blockers; track $index) {
+            <div>{{ blocker }}</div>
+          }
+        </div>
+      }
+      @if (review.changes.length) {
+        <div class="notice">
+          <strong>Changes to approve</strong>
+          @for (change of review.changes; track $index) {
+            <div>{{ change }}</div>
+          }
+        </div>
+      }
+      <div class="metrics">
+        <div>
+          <span>Independent trials</span><strong>{{ review.trials | number }}</strong>
+        </div>
+        <div>
+          <span>Tuning evaluations</span><strong>{{ review.totalEvaluations | number }}</strong>
+        </div>
+        <div>
+          <span>Final pairs</span><strong>{{ review.pairs | number }}</strong>
+        </div>
+        <div>
+          <span>Final solver runs</span><strong>{{ review.solverRuns | number }}</strong>
+        </div>
+      </div>
+      <dl>
+        <dt>Generation &amp; repairs</dt>
+        <dd>
+          @if (review.generation.stockControl) {
+            <strong>Stock control</strong> · Tune the unchanged baseline without generation or repairs.
+          } @else {
+            <strong>{{ review.generation.model || 'Choose a generation model' }}</strong>
+            · {{ review.generation.agent === 'CODEX' ? 'Codex' : 'Claude Code' }} ·
+            {{ review.generation.reasoningEffort || 'default (unpinned)' }} effort
+            <div class="muted">
+              Inherited provider · No automatic fallback ·
+              {{ review.maxConcurrentSessions }} concurrent
+              {{ review.maxConcurrentSessions === 1 ? 'session' : 'sessions' }} · Up to
+              {{ review.maxRepairs }} {{ review.maxRepairs === 1 ? 'repair' : 'repairs' }} per trial
+            </div>
+          }
+        </dd>
+        <dt>Tuning</dt>
+        <dd>
+          <strong>{{ review.tuning.evaluations | number }} evaluations per trial</strong>
+          · {{ review.tuningMillisPerEvaluation / 1000 }} s each · Seed {{ review.seed }}
+          <div class="muted">
+            Ignore {{ review.tuning.ignoreInitialMillis / 1000 }} s, score
+            {{ review.tuning.intervalDurationMillis / 1000 }} s ·
+            {{ review.tuning.logScaleArea ? 'Log-scale' : 'Linear' }} AUC
+          </div>
+        </dd>
+        <dt>Instances</dt>
+        <dd>
+          <strong>{{ data.training | number }} training · {{ data.testing | number }} final</strong>
+          · {{ data.overlap | number }} in both · {{ data.outsideTraining | number }} outside
+          training
+          <div class="muted">
+            {{ data.origin }} ·
+            {{
+              data.mode === 'RETAINED'
+                ? 'Retained only'
+                : data.mode === 'INCLUDED'
+                  ? 'Includes trivial cases'
+                  : data.mode === 'CUSTOM'
+                    ? 'Custom selection'
+                    : 'Classification unknown'
+            }}
+            @if (data.screened != null) {
+              · {{ data.screened | number }} screened
+            }
+            @if (data.retained != null) {
+              · {{ data.retained | number }} retained
+            }
+            @if (data.inconclusive != null) {
+              · {{ data.inconclusive | number }} inconclusive
+            }
+          </div>
+          @if (data.trivial != null && data.includedTrivial != null) {
+            <div>
+              {{ data.includedTrivial | number }} of {{ data.trivial | number }} trivial instances
+              included in finals
+            </div>
+          } @else {
+            <div>Trivial classification unavailable</div>
+          }
+          @if (!review.amendment && !scope) {
+            <button
+              mat-button
+              [disabled]="busy || dirty() || settingsDirty() || !!store.reviewProblem()"
+              (click)="
+                store.previewScope(!data.includedTrivial || data.includedTrivial !== data.trivial)
+              "
+            >
+              Review trivial cases
+            </button>
+          }
+        </dd>
+        <dt>Final comparison</dt>
+        <dd>
+          <strong>{{ review.comparison.repetitions }} paired repetitions per case</strong>
+          ·
+          @if (review.minLimitMillis == null || review.maxLimitMillis == null) {
+            Limit unresolved
+          } @else {
+            {{ review.minLimitMillis / 1000 }}
+            @if (review.minLimitMillis !== review.maxLimitMillis) {
+              –{{ review.maxLimitMillis / 1000 }}
+            }
+            s per solver
+          }
+          ({{ review.comparison.timeLimitMillis > 0 ? 'explicit' : 'application calculator' }})
+          <div class="muted">
+            Winner vs {{ review.reference }} · Same host and seeds · {{ review.objective }}
+          </div>
+        </dd>
+        <dt>Execution</dt>
+        <dd>
+          <strong
+            >{{ selected().length }} of {{ hosts().length }}
+            {{ hosts().length === 1 ? 'host' : 'hosts' }} selected</strong
+          >
+          · Up to {{ review.capacity }} {{ review.capacity === 1 ? 'trial' : 'trials' }} at once ·
+          {{ review.queued }} queued
+          @if (review.amendment) {
+            <div>
+              {{ review.previousTrials }} → {{ review.trials }} total trials ·
+              {{ review.remainingTrials }} remaining
+            </div>
+          }
+          <div class="muted">
+            {{ review.localBuilds }} local {{ review.localBuilds === 1 ? 'build' : 'builds' }} ·
+            Preparation queue {{ review.readyQueueSize }} ·
+            {{ review.parameterCount ?? 'Unknown' }} of {{ review.maxParameters }} parameters
+          </div>
+          @for (group of hostGroups(); track group.description) {
+            <div>{{ group.ids.join(', ') }} · {{ group.description }}</div>
+          }
+        </dd>
+        <dt>Storage</dt>
+        <dd>
+          <strong>Controller</strong> · {{ disk(review.storage.controller) }}
+          <div class="muted">
+            Estimated additional peak · {{ review.storage.observedAt | date: 'medium' }}
+          </div>
+        </dd>
+      </dl>
+      @if (review.warnings.length) {
+        <div class="notice warning">
+          <strong>Warnings</strong>
+          @for (warning of review.warnings; track $index) {
+            <div>{{ warning }}</div>
+          }
+        </div>
+      }
+      <details>
+        <summary>Hosts, storage and solver time</summary>
+        @for (host of hosts(); track host[0]) {
+          <p>
+            <strong>{{ host[0] }}</strong> · {{ host[1].selected ? 'Selected' : 'Idle' }} ·
+            {{ host[1].ready ? 'Ready' : 'Unqualified' }} ·
+            {{ host[1].workers ?? 'Unknown' }} workers · {{ host[1].heap || 'Unknown' }} heap
+            @if (review.storage.workers[host[0]]; as location) {
+              · {{ location.label }} · {{ disk(location) }}
+              @if (location.capacity.observedAt) {
+                · {{ location.capacity.observedAt | date: 'medium' }}
+              }
+            }
+          </p>
+        }
+        <p>
+          Full-budget solver hours · Tuning {{ review.tuningHours | number: '1.0-2' }} · Comparison
+          {{
+            review.comparisonHours == null ? 'unknown' : (review.comparisonHours | number: '1.0-2')
+          }}. Wall time varies with scheduling, overhead and retries.
+        </p>
+        <p>{{ review.storage.approvalLine }}</p>
+      </details>
+      <details>
+        <summary>Review identity and terminal summary</summary>
+        <p>
+          SHA-256 <code>{{ review.digest }}</code>
+        </p>
+        <p>
+          Commit <code>{{ review.commit }}</code>
+        </p>
+        @if (review.approvedDigest) {
+          <p>
+            Approved SHA-256 <code>{{ review.approvedDigest }}</code>
+          </p>
+        }
+        <pre>{{ review.text }}</pre>
+      </details>
+      @if (store.proposalDetails(); as full) {
+        <details open>
+          <summary>Training, finals and exclusions</summary>
+          <label
+            >Find instances or reasons
+            <input
+              type="search"
+              [value]="search()"
+              (input)="search.set($any($event.target).value); page.set(0)"
+          /></label>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Instance</th>
+                  <th>Training order</th>
+                  <th>Final order</th>
+                  <th>Final limit (ms)</th>
+                  <th>Exclusion reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of matches().slice(page() * 25, (page() + 1) * 25); track row.path) {
+                  <tr>
+                    <td>{{ row.path }}</td>
+                    <td>{{ row.training ?? '—' }}</td>
+                    <td>{{ row.testing ?? '—' }}</td>
+                    <td>{{ full.comparisonLimits[row.path] ?? '—' }}</td>
+                    <td>{{ row.reason }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+          <mat-paginator
+            [length]="matches().length"
+            [pageSize]="25"
+            [pageIndex]="page()"
+            (page)="page.set($event.pageIndex)"
+            aria-label="Campaign membership pages"
+          />
+        </details>
+        @if (full.differences.length) {
+          <details>
+            <summary>Full change list</summary>
+            <div class="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Setting</th>
+                    <th>Earlier</th>
+                    <th>Current</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (change of full.differences; track $index) {
+                    <tr>
+                      <td>{{ change.path }}</td>
+                      <td>{{ change.reviewed | json }}</td>
+                      <td>{{ change.current | json }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </details>
+        }
+        <details #resolved (toggle)="showEvidence.set(resolved.open)">
+          <summary>Effective campaign configuration and full evidence</summary>
+          @if (showEvidence()) {
+            <pre>{{ full | json }}</pre>
+          }
+        </details>
+        @if (!review.amendment) {
+          <details #editor (toggle)="editing.set(editor.open || dirty())">
+            <summary>Edit testing, training and exclusions</summary>
+            @if (editing()) {
+              <app-autollm-dataset-editor
+                [initial]="selection()"
+                [busy]="busy || !!scope || !!store.reviewProblem() || settingsDirty()"
+                (dirtyChange)="dirty.set($event)"
+                (save)="reviseDataset($event)"
+              />
+            }
+          </details>
+          @if (dirty()) {
+            <button mat-button [disabled]="busy" (click)="editor.open = false; cancelDataset()">
+              Cancel dataset edit
+            </button>
+          }
+        }
+      } @else {
+        <button
+          mat-stroked-button
+          [disabled]="busy || !!store.reviewProblem()"
+          (click)="store.inspectProposal()"
+        >
+          Inspect membership and resolved settings
+        </button>
+      }
+    }
+
+    @if (scope) {
+      <section class="notice scope">
+        <h2 tabindex="-1">Include screened-out trivial cases in final comparison?</h2>
+        <p>
+          Current selection · {{ scope.mode.toLowerCase() }}
+          @if (scope.training != null && scope.comparison != null) {
+            · {{ scope.training | number }} training, {{ scope.comparison | number }} final,
+            {{ scope.overlap | number }} in both.
+          }
+          @if (scope.includedTrivial != null) {
+            {{ scope.includedTrivial }} trivial cases in finals.
+          }
+        </p>
+        @if (scope.available) {
+          <p>
+            <strong
+              >{{ scope.includeTrivial ? 'Add ' + scope.added : 'Remove ' + scope.removed }} trivial
+              cases in finals only.</strong
+            >
+            Training remains unchanged. {{ scope.proposedComparison | number }} final,
+            {{ scope.proposedOverlap | number }} in both. {{ scope.deltaPairs > 0 ? '+' : ''
+            }}{{ scope.deltaPairs | number }} pairs · {{ scope.deltaSolverRuns > 0 ? '+' : ''
+            }}{{ scope.deltaSolverRuns | number }} solver runs.
+          </p>
+          <p>Qualification resolves the time limits and storage estimate before approval.</p>
+        } @else {
+          <p>{{ scope.reason }}</p>
+        }
+        <div class="actions">
+          <button
+            mat-stroked-button
+            [disabled]="busy || (!review && settingsDirty())"
+            (click)="
+              review ? store.scopePreview.set(null) : store.retryQualification(store.startTargets())
+            "
+          >
+            {{ review ? 'Dismiss preview' : 'Keep current selection and qualify' }}
+          </button>
+          @if (scope.includeTrivial ? scope.restorable > 0 : scope.eligible > 0) {
+            <button
+              mat-button
+              [disabled]="busy"
+              (click)="store.previewScope(!scope.includeTrivial)"
+            >
+              {{ scope.includeTrivial ? 'Preview undo' : 'Preview inclusion' }}
+            </button>
+          }
+          <button
+            mat-flat-button
+            [disabled]="busy || !scope.available || settingsDirty() || !!store.reviewProblem()"
+            (click)="applyScope()"
+          >
+            {{
+              scope.includeTrivial ? 'Include in finals and qualify' : 'Undo inclusion and qualify'
+            }}
+          </button>
+        </div>
+      </section>
+    }
+    @if (review) {
+      @if (blocked()) {
+        <p role="status">{{ blocked() }}</p>
+      }
+      <footer>
+        <button
+          mat-button
+          [disabled]="busy || dirty() || settingsDirty()"
+          (click)="store.leaveReview()"
+        >
+          Leave pending
+        </button>
+        <button
+          mat-button
+          [disabled]="busy || dirty() || settingsDirty()"
+          (click)="store.reviewProposal()"
+        >
+          Refresh review
+        </button>
+        @if (!review.amendment) {
+          <button mat-stroked-button [disabled]="busy || dirty() || !!scope" (click)="edit.emit()">
+            Edit settings
+          </button>
+        }
+        <button
+          mat-flat-button
+          class="approve"
+          [disabled]="busy || !!blocked()"
+          (click)="store.approveAndStart()"
+        >
+          @if (review.amendment) {
+            Approve amendment and dispatch work
+          } @else {
+            {{ approved ? 'Launch' : 'Approve' }} {{ review.trials }}
+            {{ review.trials === 1 ? 'trial' : 'trials' }} on {{ selected().length }}
+            {{ selected().length === 1 ? 'host' : 'hosts' }}{{ approved ? '' : ' and launch' }}
+          }
+        </button>
+      </footer>
+    }
+  </mat-card-content>
+</mat-card>

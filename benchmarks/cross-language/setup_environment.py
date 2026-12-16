@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_DIR = Path(__file__).resolve().parent
 ENVIRONMENT = SCRIPT_DIR / "venv"
-REQUIREMENTS = SCRIPT_DIR / "requirements.txt"
+REQUIREMENTS = ROOT / "requirements-dev.txt"
 
 
 def run(command: list[str], cwd: Path = ROOT) -> None:
@@ -33,6 +33,7 @@ def check_submodules() -> None:
     required = [
         ROOT / "moocore" / "python" / "pyproject.toml",
         ROOT / "testsuite" / "data",
+        ROOT / "testsuite" / "requirements.txt",
     ]
     missing = [str(path.relative_to(ROOT)) for path in required if not path.exists()]
     if missing:
@@ -59,8 +60,8 @@ def check_java() -> None:
 
 
 def main() -> None:
-    if sys.version_info < (3, 10):
-        raise SystemExit("Python 3.10 or newer is required")
+    if sys.version_info < (3, 11):
+        raise SystemExit("Python 3.11 or newer is required")
     check_submodules()
     check_java()
     print(f"Creating benchmark environment at {ENVIRONMENT}")

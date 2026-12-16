@@ -1,92 +1,87 @@
-# Complexity Analysis
+# Complexity analysis
 
-## Summary
+Estimate how the runtime of each algorithm component changes with instance size or other numeric properties.
+The dashboard shows the call hierarchy, time spent in each component and the best-fitting functions.
 
-The complexity analysis tool is designed to estimate the time complexity of each algorithm component
-by collecting data on method execution times. It provides insights into how
-each component scales according to the instance properties allowing developers to identify bottlenecks and optimize performance.
+## Run from Mork
 
-The main difference against a traditional profiler is that profilers measure the time spent in each method.
-We further take this data and analyze it to understand how the execution time of each method changes with respect to the instance properties.
+In [Mork Tools](python.md#launch-tools-from-the-dashboard), choose **Complexity analysis** and start a new recording or select the directory of a saved recording. The interactive results appear in the same page. Mork uses the Python dashboard’s Plotly charts and runs the controls in Angular. No additional server is needed.
 
-```mermaid
-flowchart TD
-    A[Instances] -->|Instance Properties| C[Time Data]
-    B[Algorithm components] -->|Time Data| C[Offline analysis]
-    C --> E[TreeMap visualization]
+1. Choose an experiment and algorithm. Click a tile in **Call hierarchy** or use the component list. Hover over a tile for its inclusive and exclusive timings. **Reset view** returns to the full tree.
+2. Choose a measurement, then pick a ranked fit. The number before the arrow is its rank. For example, `#3 →` marks the third fit for this component and measurement. The dot inside a formula means multiplication.
+3. Compare observed instances with the fitted curve. For two properties, drag to rotate the fitted surface. It spans the observed range of each property, including combinations with no observations. Constant measurements show a single value.
+4. Inspect the coefficients, standard errors and mean squared error. **Compare time estimates** shows how the direct fit compares with the exclusive and combined estimates.
+
+Changing the view or refreshing the page reuses the completed analysis. To fit the data again, choose **Saved recording**, enter the TimeStats run directory and click **Analyze recording**. This leaves the original measurements intact and skips solver execution.
+
+The equivalent CLI command runs the configured experiments, records component timings and fits each experiment and algorithm separately.
+
+```bash
+java -jar MyProblem.jar --complexity-analysis --solver.repetitions=5
 ```
 
-## Data inputs
+Mork saves the exact measured inputs' numeric properties as `instance_properties.csv` alongside the trace and `complexity.json` in `time-stats/<run-id>/`. At least one complete numeric property needs five distinct values. Use `--solver.experiments=NAME` to restrict the run and `--complexity.input=instances/` to override the input for every selected experiment.
 
-### Instance properties 
+To fit a completed trace again without executing the solver, pass its directory.
 
-### Time data
-
-Each time an observed method is executed, the following data is collected:
-```json
-{
-    "enter" : true,
-    "when" : 90191241430166,
-    "clazz" : "SimpleAlgorithm",
-    "method" : "algorithm"
-  }
+```bash
+java -jar MyProblem.jar --complexity-analysis --complexity.run=time-stats/RUN_ID \
+    --complexity.output=reports/complexity.json
 ```
 
-and when the method finalizes:
-```json
-{
-    "enter" : false,
-    "when" : 90191243185083,
-    "clazz" : "SimpleAlgorithm",
-    "method" : "algorithm"
-  }
+For older recordings, supply `--complexity.properties=PATH` if the matching CSV is missing from both the trace and the launch directory. Use `--complexity.experiment=NAME` or `--complexity.algorithm=NAME` to filter the report. Omitting `--complexity.output` writes or replaces `complexity.json` in the trace directory.
+
+## Record timing and properties separately
+
+Run both commands from the same directory with the same instance configuration. Replace `MyProblem.jar` with your solver JAR.
+
+```bash
+java -jar MyProblem.jar --instance-properties
+java -jar MyProblem.jar --solver.time-stats=true --solver.repetitions=5
 ```
 
-This way, we can calculate the time spent in each method by subtracting the timestamps of the `enter` and `exit` events.
-Data can be stacked, for example if the algorithm calls a constructor method, the data will look like this:
-```json
-[
-  {
-    "enter": true,
-    "when": 90191241430166,
-    "clazz": "SimpleAlgorithm",
-    "method": "algorithm"
-  },
-  {
-    "enter": true,
-    "when": 90191241446083,
-    "clazz": "SleepyConstructive",
-    "method": "construct"
-  },
-  {
-    "enter": false,
-    "when": 90191243185083,
-    "clazz": "SleepyConstructive",
-    "method": "construct"
-  },
-  {
-    "enter": false,
-    "when": 90191243186083,
-    "clazz": "SimpleAlgorithm",
-    "method": "algorithm"
-  }
-]
+The first command writes `instance_properties.csv`. At least one numeric property must have a value for every
+analyzed instance and at least five distinct values. The analysis matches instances by both ID and path.
+Keep the CSV in the launch directory so relative paths in the trace match the exported absolute paths.
+
+The second command records [component timings](../features/time-stats.md) in `time-stats/<run-id>/`.
+Wait for the run to finish. A usable directory contains `manifest.json`, `executions.csv` and `events.csv`.
+The analysis rejects incomplete runs, dropped events and inconsistent row counts. Mork 0.23 uses this
+directory as its input. Legacy solution JSON and per-execution CSV exports are unsupported.
+
+## Open the dashboard
+
+The original standalone Panel interface is available for users running Python directly. Mork Tools provides the same interactive charts within the existing frontend.
+
+Follow the [Python setup instructions](python.md#framework-users). From the Mork checkout, supply the
+properties file and one run directory. Replace the example paths and run ID with your own.
+
+```bash
+python py-tools/complexity-analysis/complexity-analysis.py \
+    -p /path/to/experiment/instance_properties.csv \
+    -i /path/to/experiment/time-stats/RUN_ID
 ```
 
-## Offline analysis
+If the run contains multiple experiments, add `--experiment NAME`. If that experiment compares several
+algorithms, add `--algorithm NAME`. The tool lists the available names when a choice is required.
+You can analyze another algorithm from the same recording without rerunning the solver.
+For headless use, add `--report complexity.json` to the Python command. This writes a JSON report for all matching experiment and algorithm pairs without starting Panel. The report includes plain text and presentation MathML for the fitted equations. The Mork frontend renders the MathML locally.
 
-Data is imported directly from the JSON files generated by exporting the solutions.
-By offline analysis, we mean that the analysis is performed after the algorithm has been executed, not during its execution, and therefore can be done with different configurations and parameters without requiring the algorithm to be run again.
+## Read the results
 
-For each algorithm component that has been used, we try to fit complexity functions against each instance property individually.
-Fitting is performed using `curve_fit` from scipy, and the quality of the fit is measured using the configured metric (MSE by default).
-The best fit for each algorithm component is stored and then used to generate a treemap visualization.
+Select a component in the treemap and choose a measurement to inspect the ranked fits.
 
-If the experiment has been run multiple times, all data is loaded and execution times are averaged for each algorithm component.
+| Measurement | Meaning |
+|---|---|
+| `time` | Average milliseconds per call, including nested calls |
+| `time_exclusive` | Average milliseconds per call after subtracting directly nested calls on the same thread |
+| `time_count` | Average calls per execution of an instance, including repetitions where the component did not run |
 
-## Output
+The tool reconstructs calls separately for each execution and thread. It fits functions of one or two
+instance properties to each call path using nonnegative least squares. The candidate functions include
+logarithmic, linear, linearithmic, quadratic, cubic and exponential growth.
 
-
-### TreeMap visualization
-
-### Fitness chart
+The treemap compares a direct fit to total time per call with a combined estimate from exclusive time
+and nested calls. The ranking favors simpler models. A two-property fit needs a 20% reduction in mean
+squared error to outrank a one-property fit. The dashboard always displays the original error.
+Selecting a fit draws its scatter plot and shows the coefficients and estimated standard errors.

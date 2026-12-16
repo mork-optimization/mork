@@ -1,0 +1,2508 @@
+@let campaign = store.campaign();
+<mat-toolbar class="topbar"
+  ><span class="brand"><img src="favicon.svg" alt="" /> Mork AutoLLM</span
+  ><span class="spacer"></span
+  ><mat-chip-set aria-label="Connection state"
+    ><mat-chip>{{
+      store.connectionError()
+        ? 'Connection problem'
+        : store.lastUpdated()
+          ? 'Connected'
+          : 'Connecting'
+    }}</mat-chip></mat-chip-set
+  ><button mat-button (click)="newCampaign()" [disabled]="store.busy() || !!store.active()">
+    New campaign
+  </button></mat-toolbar
+>
+<main>
+  <div class="campaign-picker">
+    <mat-form-field appearance="outline" subscriptSizing="dynamic"
+      ><mat-label>Saved campaign</mat-label
+      ><select
+        matNativeControl
+        [disabled]="store.busy()"
+        [ngModel]="store.selectedId()"
+        (change)="selectCampaign($any($event.target).value)"
+      >
+        <option value="" disabled>Select campaign</option>
+        @for (item of store.campaigns(); track item.id) {
+          <option [value]="item.id">
+            {{ item.createdAt | date: 'short' }} · {{ label(item.status) }} ·
+            {{ item.id.slice(0, 8) }}
+          </option>
+        }
+      </select></mat-form-field
+    >
+    @if (campaign) {
+      <button mat-stroked-button [disabled]="store.busy() || !!store.scopePreview()" (click)="openSettings()">Settings &amp; dataset</button>
+    }
+  </div>
+  @if (store.error()) {
+    <p class="error-banner" role="alert">{{ store.error() }}</p>
+  }
+  @if (store.connectionError()) {
+    <p class="error-banner" role="alert">
+      Connection problem · showing last known data. {{ store.connectionError() }}
+      <button mat-button (click)="store.retryNow()">Retry now</button>
+    </p>
+  }
+  @if (store.busy()) {
+    <p role="status">Applying operation…</p>
+  }
+  @if (settingsOpen() || !campaign) {
+    <mat-card appearance="outlined" class="campaign-settings"
+      ><mat-card-content
+        ><div class="section-heading">
+          <h2 tabindex="-1">{{ campaign ? 'Campaign settings'  : 'New campaign' }}</h2>
+          @if (campaign) {
+            <button mat-button [disabled]="store.busy()" (click)="cancelSettings()">{{campaign.status === 'DRAFT' ? 'Cancel settings edit' : 'Close settings'}}</button>
+          }
+        </div>
+        @if (store.config(); as config) {
+          <fieldset
+            [disabled]="
+              !!store.active() || store.busy() || (!!campaign && campaign.status !== 'DRAFT')
+            "
+          >
+            <mat-stepper orientation="vertical" #setupStepper>
+              <ng-template matStepperIcon="edit" let-index="index"
+                ><span>{{ index + 1 }}</span></ng-template
+              >
+              <ng-template matStepperIcon="done" let-index="index"
+                ><span>{{ index + 1 }}</span></ng-template
+              >
+              <mat-step label="Project"
+                ><div class="fields">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Baseline repository</mat-label
+                    ><input
+                      matInput
+                      [value]="config.project.repository"
+                      (change)="update('project.repository', $event)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Git ref</mat-label
+                    ><input
+                      matInput
+                      [value]="config.project.ref"
+                      (change)="update('project.ref', $event)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Built JAR path</mat-label
+                    ><input
+                      matInput
+                      [value]="config.project.artifact"
+                      (change)="update('project.artifact', $event)"
+                  /></mat-form-field>
+                  <label>
+                    <input type="checkbox" [checked]="!!config.generation.stockControl"
+                      (change)="stockControl($any($event.target).checked)" />
+                    Stock control · Tune the existing components without generation or repairs
+                  </label>
+                  @if (!config.generation.stockControl) {
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+                      <mat-label>Generation agent</mat-label>
+                      <mat-select [value]="config.generation.agent" (selectionChange)="generationAgent($event.value)">
+                        <mat-option value="CODEX">Codex</mat-option>
+                        <mat-option value="CLAUDE_CODE">Claude Code</mat-option>
+                      </mat-select>
+                    </mat-form-field>
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                      ><mat-label>Generation model</mat-label
+                      ><input
+                        matInput
+                        [value]="config.generation.model ?? ''"
+                        (change)="update('generation.model', $event)"
+                    /></mat-form-field>
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                      ><mat-label>Reasoning effort (blank uses agent default)</mat-label
+                      ><input
+                        matInput
+                        [value]="config.generation.reasoningEffort ?? ''"
+                        (change)="update('generation.reasoningEffort', $event)"
+                    /></mat-form-field>
+                  }
+                  <details>
+                    <summary>Build and prompt options</summary>
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                      ><mat-label>Build command (JSON arguments)</mat-label
+                      ><input
+                        matInput
+                        [value]="config.project.buildCommand | json"
+                        (change)="buildCommand($event)"
+                    /></mat-form-field>
+                    @if (!config.generation.stockControl) {
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Custom prompt file (optional)</mat-label
+                        ><input
+                          matInput
+                          [value]="config.generation.promptFile ?? ''"
+                          (change)="update('generation.promptFile', $event)"
+                      /></mat-form-field>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Prompt override (optional)</mat-label
+                        ><textarea
+                          matInput
+                          rows="6"
+                          [value]="config.generation.prompt ?? ''"
+                          (change)="update('generation.prompt', $event)"
+                        ></textarea>
+                      </mat-form-field>
+                    }
+                  </details>
+                </div>
+                <div class="actions">
+                  <button mat-stroked-button matStepperNext>Continue</button>
+                </div></mat-step
+              >
+              <mat-step label="Dataset"
+                ><div class="fields">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>SOTA component JSON</mat-label
+                    ><input
+                      matInput
+                      [value]="config.sotaFile ?? ''"
+                      (change)="update('sotaFile', $event)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Training instances</mat-label
+                    ><input
+                      matInput
+                      [value]="config.trainingPath ?? ''"
+                      (change)="update('trainingPath', $event)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Comparison instances</mat-label
+                    ><input
+                      matInput
+                      [value]="config.comparisonPath ?? ''"
+                      (change)="update('comparisonPath', $event)"
+                  /></mat-form-field>
+                  <p>
+                    Configured training and comparison datasets skip screening and splitting. Their
+                    membership is preserved, including any overlap.
+                  </p>
+                  <details (toggle)="$any($event.target).open && store.loadDatasets()">
+                    <summary>Approved project datasets</summary>
+                    <button mat-button [disabled]="store.busy()" (click)="store.loadDatasets()">
+                      Refresh saved datasets
+                    </button>
+                    <mat-form-field appearance="outline">
+                      <mat-label>Saved dataset selection</mat-label>
+                      <select
+                        matNativeControl
+                        [disabled]="store.busy()"
+                        (change)="store.useDataset($any($event.target).value)"
+                      >
+                        <option value="">Select a saved dataset</option>
+                        @for (entry of store.datasets(); track entry.id) {
+                          <option [value]="entry.id">
+                            {{ entry.name }} · {{ entry.trainingCount }} training /
+                            {{ entry.comparisonCount }} comparison · {{ entry.overlap }} shared
+                          </option>
+                        }
+                      </select>
+                    </mat-form-field>
+                    <p>
+                      Saved selections survive campaign cleanup. Saving does not approve or start a
+                      campaign.
+                    </p>
+                    <mat-form-field appearance="outline"
+                      ><mat-label>Selection name</mat-label>
+                      <input
+                        matInput
+                        [ngModel]="store.datasetName()"
+                        (ngModelChange)="
+                          store.datasetName.set($event); store.datasetReview.set(null)
+                        "
+                      />
+                    </mat-form-field>
+                    <button
+                      mat-button
+                      [disabled]="store.busy() || !store.datasetName().trim()"
+                      (click)="store.previewDataset()"
+                    >
+                      Review current datasets for saving
+                    </button>
+                    @if (store.datasetReview(); as review) {
+                      <p>
+                        {{ review.name }} · {{ review.training.length }} training /
+                        {{ review.comparison.length }} comparison
+                      </p>
+                      <details>
+                        <summary>Exact membership, checksums and historical provenance</summary>
+                        <pre>{{ review | json }}</pre>
+                      </details>
+                      <p>
+                        Review digest: <code class="dataset-digest">{{ review.digest }}</code>
+                      </p>
+                      <button
+                        mat-flat-button
+                        [disabled]="store.busy()"
+                        (click)="store.publishDataset()"
+                      >
+                        Approve and save selection
+                      </button>
+                    }
+                  </details>
+                  <details>
+                    <summary>Prepare a screened dataset</summary>
+                    <div class="fields">
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Full original input pool</mat-label
+                        ><input
+                          matInput
+                          [value]="originalPool()"
+                          (input)="originalPool.set($any($event.target).value)"
+                      /></mat-form-field>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Training fraction</mat-label
+                        ><input
+                          matInput
+                          type="number"
+                          min="0.01"
+                          max="0.99"
+                          step="0.01"
+                          [value]="trainingFraction()"
+                          (input)="trainingFraction.set(+$any($event.target).value)"
+                      /></mat-form-field>
+                    </div>
+                    <p>
+                      Screening uses one sequential worker. Review the completed screening evidence
+                      together with campaign settings before launch. Testing includes all retained
+                      instances, including training. Campaign approval covers reuse by qualified
+                      servers; measurement provenance remains tied to the screening server.
+                    </p>
+                    <button
+                      mat-button
+                      [disabled]="
+                        !executionChoice() ||
+                        !originalPool() ||
+                        !!store.active() ||
+                        !!store.activeScreening() ||
+                        store.busy()
+                      "
+                      (click)="store.createScreening(originalPool(), trainingFraction())"
+                    >
+                      Prepare dataset
+                    </button>
+                  </details>
+                </div>
+                <div class="actions">
+                  <button mat-button matStepperPrevious>Back</button
+                  ><button mat-stroked-button matStepperNext>Continue</button>
+                </div></mat-step
+              >
+              <mat-step label="Budget"
+                ><div class="fields">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Independent trials</mat-label
+                    ><input
+                      matInput
+                      type="number"
+                      min="1"
+                      [value]="config.trials"
+                      (change)="update('trials', $event, true)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Main evaluations</mat-label
+                    ><input
+                      matInput
+                      type="number"
+                      min="1"
+                      [value]="config.tuning.evaluations"
+                      (change)="update('tuning.evaluations', $event, true)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Comparison repetitions</mat-label
+                    ><input
+                      matInput
+                      type="number"
+                      min="1"
+                      [value]="config.comparison.repetitions"
+                      (change)="update('comparison.repetitions', $event, true)" /></mat-form-field
+                  ><mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Ignored initial time (seconds)</mat-label
+                    ><input
+                      matInput
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      [value]="config.tuning.ignoreInitialMillis / 1000"
+                      (change)="duration('tuning.ignoreInitialMillis', $event)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Measured tuning interval (seconds)</mat-label
+                    ><input
+                      matInput
+                      type="number"
+                      min="0.001"
+                      step="0.1"
+                      [value]="config.tuning.intervalDurationMillis / 1000"
+                      (change)="duration('tuning.intervalDurationMillis', $event)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Comparison time (seconds; 0 = auto)</mat-label
+                    ><input
+                      matInput
+                      type="number"
+                      min="0"
+                      step="0.1"
+                      [value]="config.comparison.timeLimitMillis / 1000"
+                      (change)="duration('comparison.timeLimitMillis', $event)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Probe duration (seconds)</mat-label
+                    ><input
+                      matInput
+                      type="number"
+                      min="0.001"
+                      step="0.1"
+                      [value]="config.preparation.probeDurationMillis / 1000"
+                      (change)="duration('preparation.probeDurationMillis', $event)"
+                  /></mat-form-field>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Pilot duration (seconds)</mat-label
+                    ><input
+                      matInput
+                      type="number"
+                      min="0.001"
+                      step="0.1"
+                      [value]="config.preparation.pilotDurationMillis / 1000"
+                      (change)="duration('preparation.pilotDurationMillis', $event)"
+                  /></mat-form-field>
+                  <details>
+                    <summary>Advanced budget and reproducibility</summary>
+                    <div class="fields">
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Campaign seed</mat-label
+                        ><input
+                          matInput
+                          type="number"
+                          [value]="config.seed"
+                          (change)="update('seed', $event, true)"
+                      /></mat-form-field>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Initial configurations file (optional)</mat-label
+                        ><input
+                          matInput
+                          [value]="config.initialConfigurationsFile ?? ''"
+                          (change)="update('initialConfigurationsFile', $event)"
+                      /></mat-form-field>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Parameter limit</mat-label
+                        ><input
+                          matInput
+                          type="number"
+                          min="1"
+                          max="299"
+                          [value]="config.maxParameters"
+                          (change)="update('maxParameters', $event, true)"
+                      /></mat-form-field>
+                      @if (!config.generation.stockControl) {
+                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                          ><mat-label>Repair turns</mat-label
+                          ><input
+                            matInput
+                            type="number"
+                            min="0"
+                            [value]="config.preparation.maxRepairs"
+                            (change)="update('preparation.maxRepairs', $event, true)"
+                        /></mat-form-field>
+                      }
+                    </div>
+                  </details>
+                </div>
+                <div class="actions">
+                  <button mat-button matStepperPrevious>Back</button
+                  ><button mat-stroked-button matStepperNext>Continue</button>
+                </div></mat-step
+              >
+              <mat-step label="Execution"
+                ><div class="fields">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Where should the actual workloads run?</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="executionChoice()"
+                      (change)="executionTarget($event)"
+                    >
+                      <option value="" disabled>Select execution location</option>
+                      <option value="LOCAL">Locally on this computer</option>
+                      <option value="SSH">Configure SSH servers</option>
+                    </select></mat-form-field
+                  >
+                  @if (config.execution.target === 'SSH') {
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                      ><mat-label>Screening server</mat-label
+                      ><select
+                        matNativeControl
+                        [ngModel]="config.execution.ssh?.screeningServerId"
+                        (change)="update('execution.ssh.screeningServerId', $event)"
+                      >
+                        @for (server of config.execution.ssh?.servers ?? []; track $index) {
+                          <option [value]="server.id">{{ server.id }}</option>
+                        }
+                      </select></mat-form-field
+                    >
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                      ><mat-label>Local remote-runner JAR</mat-label
+                      ><input
+                        matInput
+                        [value]="config.execution.ssh?.runnerArtifact ?? ''"
+                        (change)="update('execution.ssh.runnerArtifact', $event)"
+                    /></mat-form-field>
+                    @for (
+                      server of config.execution.ssh?.servers ?? [];
+                      track $index;
+                      let i = $index
+                    ) {
+                      <fieldset class="server-definition">
+                        <legend>Server {{ i + 1 }}</legend>
+                        <app-autollm-server-editor [initial]="server" (save)="updateServer(i, $event)" />
+                        <label><input type="checkbox" [checked]="!skippedTargets().has(server.id)"
+                          (change)="toggleQualification(server.id)" /> Qualify this server</label>
+                        <button mat-button (click)="removeServer(i)">
+                          Remove from configuration
+                        </button>
+                      </fieldset>
+                    }
+                    <button mat-button (click)="addServer()">Add server</button>
+                  }
+
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Workers</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="config.execution.workers < 1 ? 'AUTO' : 'CUSTOM'"
+                      (change)="workerMode($event)"
+                    >
+                      <option value="AUTO">
+                        Auto: half the available processors on the execution host
+                      </option>
+                      <option value="CUSTOM">Set worker count</option>
+                    </select></mat-form-field
+                  >
+                  @if (config.execution.workers > 0) {
+                    <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                      ><mat-label>Worker count</mat-label
+                      ><input
+                        matInput
+                        type="number"
+                        min="1"
+                        [value]="config.execution.workers"
+                        (change)="update('execution.workers', $event, true)"
+                    /></mat-form-field>
+                  }
+                  <details>
+                    <summary>Preparation and concurrency</summary>
+                    <div class="fields">
+                      <label><input type="checkbox" [checked]="!!config.preparation.deadlineProbe"
+                        (change)="toggleDeadlineProbe($any($event.target).checked)" /> Probe a training instance with a deadline</label>
+                      @if (config.preparation.deadlineProbe; as probe) {
+                        <mat-form-field appearance="outline"><mat-label>Training instance number (from 1)</mat-label>
+                          <input matInput type="number" min="1" [value]="probe.trainingIndex" (change)="update('preparation.deadlineProbe.trainingIndex', $event, true)" />
+                        </mat-form-field>
+                        <mat-form-field appearance="outline"><mat-label>Solver deadline (ms)</mat-label>
+                          <input matInput type="number" min="1" [value]="probe.timeLimitMillis" (change)="update('preparation.deadlineProbe.timeLimitMillis', $event, true)" />
+                        </mat-form-field>
+                      }
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Local preparation builds</mat-label
+                        ><input
+                          matInput
+                          type="number"
+                          min="1"
+                          [value]="config.preparation.localBuilds ?? 2"
+                          (change)="update('preparation.localBuilds', $event, true)"
+                      /></mat-form-field>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Prepared trials waiting for a server</mat-label
+                        ><input
+                          matInput
+                          type="number"
+                          min="1"
+                          [value]="config.preparation.readyQueueSize ?? 4"
+                          (change)="update('preparation.readyQueueSize', $event, true)"
+                      /></mat-form-field>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Local preparation workers</mat-label
+                        ><input
+                          matInput
+                          type="number"
+                          min="1"
+                          [value]="config.preparation.localWorkers ?? 1"
+                          (change)="update('preparation.localWorkers', $event, true)"
+                      /></mat-form-field>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Local preparation heap</mat-label
+                        ><input
+                          matInput
+                          [value]="config.preparation.localHeap ?? '2g'"
+                          (change)="update('preparation.localHeap', $event)"
+                      /></mat-form-field>
+                      @if (!config.generation.stockControl) {
+                        <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                          ><mat-label>Concurrent generation sessions</mat-label
+                          ><input
+                            matInput
+                            type="number"
+                            min="1"
+                            [value]="config.generation.maxConcurrentSessions"
+                            (change)="update('generation.maxConcurrentSessions', $event, true)"
+                        /></mat-form-field>
+                      }
+                    </div>
+                  </details>
+                  <button
+                    mat-stroked-button
+                    [disabled]="!executionChoice() || !!store.active() || store.busy()"
+                    (click)="store.probeTarget()"
+                  >
+                    Check execution host
+                  </button>
+                  @if (store.targetStatus(); as target) {
+                    <p role="status">Host check: {{ label($any(target)['status']) }}</p>
+                    <details>
+                      <summary>Host check details</summary>
+                      <pre>{{ target | json }}</pre>
+                    </details>
+                  }
+                </div>
+                <div class="actions">
+                  <button mat-button matStepperPrevious>Back</button
+                  ><button mat-stroked-button matStepperNext>Continue</button>
+                </div></mat-step
+              >
+              <mat-step label="Review"
+                ><div class="fields">
+                  <dl class="facts">
+                    <dt>Trials</dt>
+                    <dd>{{ config.trials }}</dd>
+                    <dt>Generation model</dt>
+                    <dd>{{ config.generation.stockControl ? 'Stock control · no generation' : config.generation.model || 'Choose a model before approval' }}</dd>
+                    <dt>Tuning</dt>
+                    <dd>
+                      {{ config.tuning.evaluations | number }} evaluations per trial ·
+                      {{
+                        (config.tuning.ignoreInitialMillis + config.tuning.intervalDurationMillis) /
+                          1000
+                      }}
+                      s per evaluation
+                    </dd>
+                    <dt>Comparison</dt>
+                    <dd>
+                      {{ config.comparison.repetitions }} paired repetitions ·
+                      {{
+                        config.comparison.timeLimitMillis > 0
+                          ? config.comparison.timeLimitMillis / 1000 + ' s'
+                          : 'application time limits'
+                      }}
+                    </dd>
+                    <dt>Execution</dt>
+                    <dd>{{ label(config.execution.target) }}</dd>
+                  </dl>
+                  <p>
+                    Each trial starts from the same baseline. Both algorithms restart within their
+                    comparison budget. Ablation is disabled.
+                  </p>
+                  <details>
+                    <summary>All settings, including timeouts (JSON)</summary>
+                    <textarea
+                      aria-label="All campaign settings"
+                      rows="16"
+                      [value]="config | json"
+                      (change)="advanced($event)"
+                    ></textarea>
+                  </details>
+                  @if (campaign?.status === 'DRAFT') {
+                    <button
+                      mat-flat-button
+                      [disabled]="store.busy() || (config.execution.target === 'SSH' && qualificationTargets().length === 0)"
+                      (click)="store.saveDraftChanges(config.execution.target === 'SSH' ? qualificationTargets() : [])"
+                    >
+                      Save edited configuration
+                    </button>
+                    <button mat-button [disabled]="store.busy() || draftDirty() || (config.execution.target === 'SSH' && qualificationTargets().length === 0)"
+                      (click)="store.retryQualification(config.execution.target === 'SSH' ? qualificationTargets() : [])">
+                      Retry qualification
+                    </button>
+                  } @else {
+                    <button
+                      mat-flat-button
+                      [disabled]="
+                        !executionChoice() ||
+                        (executionChoice() === 'SSH' && qualificationTargets().length === 0) ||
+                        !!store.active() ||
+                        !!store.activeScreening() ||
+                        store.busy()
+                      "
+                      (click)="prepareSelected()"
+                    >
+                      Prepare campaign for review
+                    </button>
+                  }
+                  @if (store.summary()) {
+                    <details>
+                      <summary>Resolved budgets and workload estimate</summary>
+                      <pre>{{ store.summary() | json }}</pre>
+                    </details>
+                  }
+                </div>
+                <div class="actions">
+                  <button mat-button matStepperPrevious>Back</button>
+                </div></mat-step
+              >
+            </mat-stepper>
+          </fieldset>
+        }
+        @if (store.screenings().length) {
+          <mat-card
+            ><mat-card-content
+              ><h2>Dataset preparation</h2>
+              <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                ><mat-label>Saved screening</mat-label
+                ><select
+                  matNativeControl
+                  [ngModel]="store.selectedScreening()"
+                  (change)="store.selectScreening($any($event.target).value)"
+                >
+                  @for (job of store.screenings(); track job.id) {
+                    <option [value]="job.id">
+                      {{ job.createdAt | date: 'short' }} · {{ job.status }} · {{ job.id }}
+                    </option>
+                  }
+                </select></mat-form-field
+              >
+              @if (store.screening(); as job) {
+                <p>
+                  {{ job.status }} ·
+                  {{ job.progress?.phase || job.activity?.phase || 'Waiting to start' }}
+                </p>
+                @if (job.progress; as progress) {
+                  <p>
+                    Initial measurements: {{ progress.initialCompleted }}/{{
+                      progress.initialTotal
+                    }}
+                    · Confirmations: {{ progress.confirmationsCompleted }}/{{
+                      progress.confirmationsTotal
+                    }}
+                    · Last activity: {{ progress.updatedAt | date: 'mediumTime' }}
+                  </p>
+                  @if (progress.phase === 'INITIAL' && progress.initialTotal) {
+                    <mat-progress-bar
+                      mode="determinate"
+                      [value]="(100 * progress.initialCompleted) / progress.initialTotal"
+                    />
+                  }
+                  @if (progress.phase === 'CONFIRMATIONS' && progress.confirmationsTotal) {
+                    <mat-progress-bar
+                      mode="determinate"
+                      [value]="
+                        (100 * progress.confirmationsCompleted) / progress.confirmationsTotal
+                      "
+                    />
+                  }
+                }
+                @if (job.problem; as problem) {
+                  <p class="error">{{ problem.category }} · {{ problem.message }}</p>
+                  <p>{{ problem.recovery }}</p>
+                }
+                @if (job.activity?.remote; as remote) {
+                  <p>
+                    Remote job {{ remote.jobId }} · {{ remote.status }} · Last contact:
+                    {{ remote.lastContactAt || remote.lastSynchronizedAt | date: 'mediumTime' }}
+                  </p>
+                }
+                <div class="actions">
+                  @if (
+                    ['DRAFT', 'INTERRUPTED', 'CANCELLED', 'NEEDS_ATTENTION'].includes(job.status)
+                  ) {
+                    <button
+                      mat-button
+                      [disabled]="!!store.active() || !!store.activeScreening() || store.busy()"
+                      (click)="store.screeningAction('resume')"
+                    >
+                      Resume preparation
+                    </button>
+                  }
+                  @if (store.activeScreening() === job.id || job.status === 'NEEDS_ATTENTION') {
+                    <button
+                      mat-button
+                      [disabled]="store.busy()"
+                      (click)="store.screeningAction('cancel')"
+                    >
+                      Cancel preparation
+                    </button>
+                  }
+                  @if (['READY_FOR_REVIEW'].includes(job.status)) {
+                    <button mat-button [disabled]="store.busy()" (click)="store.reviewScreening()">
+                      Review proposal
+                    </button>
+                  }
+                  @if (['READY_FOR_REVIEW'].includes(job.status)) {
+                    <button mat-button [disabled]="store.busy() || !store.review()?.proposal?.trainingCount || !store.review()?.proposal?.testingCount || !!store.review()?.proposal?.splitFailure" (click)="store.useSelection()">
+                      Use proposed selection
+                    </button>
+                  }
+                </div>
+              }
+              @if (store.review(); as review) {
+                @if (review.proposal.splitFailure || !review.proposal.trainingCount || !review.proposal.testingCount) {
+                  <p role="alert">Cannot use this selection. {{review.proposal.splitFailure || 'Training and comparison must both contain instances.'}}</p>
+                }
+                <pre class="screening-report">{{ review.report }}</pre>
+                <p>Reviewed proposal SHA-256: {{ review.proposalSha256 }}</p>
+                <div class="actions">
+                  @for (
+                    name of [
+                      'instances.csv',
+                      'proposed-retained.index',
+                      'proposed-train.index',
+                      'proposed-test.index',
+                      'manifest.json',
+                    ];
+                    track name
+                  ) {
+                    <a [href]="store.screeningArtifactUrl(review.artifactPrefix + '/' + name)">{{
+                      name
+                    }}</a>
+                  }
+                </div>
+                <details>
+                  <summary>All instance decisions</summary>
+                  <mat-form-field appearance="outline"
+                    ><mat-label>Search instance decisions</mat-label
+                    ><input
+                      matInput
+                      [value]="decisionSearch()"
+                      (input)="decisionSearch.set($any($event.target).value); decisionPage.set(0)"
+                  /></mat-form-field>
+                  <div class="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Instance</th>
+                          <th>Decision</th>
+                          <th>Fast confirmations</th>
+                          <th>Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (decision of decisionRows(); track decision.instance) {
+                          <tr>
+                            <td>{{ decision.instance }}</td>
+                            <td>{{ decision.classification }}</td>
+                            <td>{{ decision.fastHits }}/{{ decision.confirmations }}</td>
+                            <td>{{ decision.reason }}</td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                  <mat-paginator
+                    [length]="filteredDecisions().length"
+                    [pageSize]="25"
+                    [pageIndex]="effectiveDecisionPage()"
+                    (page)="decisionPage.set($event.pageIndex)"
+                    aria-label="Instance decision pages"
+                  />
+                </details>
+              }</mat-card-content
+          ></mat-card>
+        }</mat-card-content
+    ></mat-card>
+  }
+  @if (!store.inspecting() && (store.proposal() || store.scopePreview())) {
+    <app-autollm-approval class="proposal" [settingsDirty]="settingsOpen() || draftDirty()"
+      (edit)="openSettings()" (saved)="saveLocation()" />
+  }
+  @if (store.approvalDifferences().length) {
+    <mat-card appearance="outlined"
+      ><mat-card-content
+        ><h2>Proposal changed</h2>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>Reviewed</th>
+                <th>Current</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (difference of store.approvalDifferences(); track difference.path) {
+                <tr>
+                  <td>{{ difference.path }}</td>
+                  <td>{{ difference.reviewed | json }}</td>
+                  <td>{{ difference.current | json }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div></mat-card-content
+      ></mat-card
+    >
+  }
+  @if (campaign) {
+    @if (store.inspecting()) {
+      <ng-container *ngTemplateOutlet="inspector" />
+    } @else {
+      <mat-card appearance="outlined" class="status-card"
+        ><mat-card-content>
+          <div class="section-heading">
+            <div>
+              <span class="eyebrow">Campaign · {{ campaign.id.slice(0, 8) }}</span>
+              <h1 tabindex="-1">{{ label(campaign.status) }}</h1>
+            </div>
+            @if (store.lastUpdated(); as updated) {
+              <span class="muted">Updated {{ updated | date: 'mediumTime' }}</span>
+            }
+          </div>
+          <div class="summary-counts" aria-label="Filter timeline by trial outcome">
+            <button
+              mat-stroked-button
+              [attr.aria-pressed]="tab() === 0 && timelineSettings().outcome === 'all'"
+              (click)="filterOverview('all')"
+            >
+              All trials <strong>{{ campaign.trials.length }}</strong>
+            </button>
+            <button
+              mat-stroked-button
+              [attr.aria-pressed]="tab() === 0 && timelineSettings().outcome === 'finished'"
+              (click)="filterOverview('finished')"
+            >
+              Finished <strong>{{ store.completed() }} / {{ campaign.trials.length }}</strong>
+            </button>
+            <button
+              mat-stroked-button
+              [attr.aria-pressed]="tab() === 0 && timelineSettings().outcome === 'active'"
+              (click)="filterOverview('active')"
+            >
+              Active <strong>{{ runningCount() }}</strong>
+            </button>
+            <button
+              mat-stroked-button
+              [attr.aria-pressed]="tab() === 0 && timelineSettings().outcome === 'attention'"
+              (click)="filterOverview('attention')"
+            >
+              Needs attention <strong>{{ issueTrials().length }}</strong>
+            </button>
+            <span class="elapsed-summary"
+              >Elapsed <strong>{{ campaignDuration() }}</strong></span
+            >
+          </div>
+          <mat-progress-bar
+            mode="determinate"
+            [value]="percent(store.completed(), campaign.trials.length)"
+            aria-label="Finished trials"
+          />
+          <details class="campaign-outcomes">
+            <summary>
+              Outcomes · {{ succeededCount() }} succeeded · {{ failedCount() }} failed ·
+              {{ pendingCount() }} pending
+            </summary>
+            <p>
+              Created {{ campaign.createdAt | date: 'medium' }}. {{ store.completed() }}/{{
+                campaign.trials.length
+              }}
+              trials finished, including failures. This is a count of outcomes, not a time estimate.
+            </p>
+          </details>
+          <div class="actions">
+            @if (!store.proposal() && !store.scopePreview() && primaryAction().kind !== 'active') {
+              <button
+                mat-flat-button
+                [disabled]="store.busy() || !!primaryAction().reason"
+                (click)="runPrimaryAction()"
+              >
+                {{ primaryAction().label }}
+              </button>
+            }
+            <button mat-button [matMenuTriggerFor]="campaignActions">More actions</button>
+            <mat-menu #campaignActions="matMenu">
+              <button mat-menu-item (click)="openSettings()">Settings &amp; dataset</button>
+              @if (
+                ['NEEDS_ATTENTION', 'WAITING_FOR_TARGETS'].includes(campaign.status) &&
+                !store.active()
+              ) {
+                <button
+                  mat-menu-item
+                  [disabled]="store.busy() || !store.recovery()?.resumeCampaign?.allowed"
+                  (click)="store.action('resume')"
+                >
+                  Resume campaign
+                </button>
+              }
+              @if (store.active() === campaign.id || campaign.status === 'NEEDS_ATTENTION') {
+                <button
+                  mat-menu-item
+                  [disabled]="store.busy() || campaign.status === 'CANCELLATION_PENDING'"
+                  (click)="store.action('cancel')"
+                >
+                  Cancel campaign
+                </button>
+              }
+              <button mat-menu-item (click)="openCleanup()">Review cleanup</button>
+            </mat-menu>
+          </div>
+          <details class="portable-report">
+            <summary>Portable campaign report</summary>
+            <p>
+              Generate a standalone HTML snapshot with results, component descriptions, timings and
+              token usage. Use your browser’s Print command to save it as PDF.
+            </p>
+            <div class="actions">
+              <label
+                >Report objective
+                <input
+                  list="report-objectives"
+                  [ngModel]="store.reportObjective()"
+                  (ngModelChange)="store.selectReportObjective($event)"
+                  placeholder="Saved primary objective"
+                />
+              </label>
+              <datalist id="report-objectives">
+                @for (objective of store.reportObjectives(); track objective) {
+                  <option [value]="objective"></option>
+                }
+              </datalist>
+              <label
+                >Direction
+                <select
+                  [ngModel]="store.reportMode()"
+                  (ngModelChange)="store.reportMode.set($event)"
+                >
+                  <option value="MINIMIZE">Minimize</option>
+                  <option value="MAXIMIZE">Maximize</option>
+                </select>
+              </label>
+              <button
+                mat-stroked-button
+                [disabled]="store.busy() || store.reportBusy()"
+                (click)="store.generateReport()"
+              >
+                {{ store.report()?.path ? 'Regenerate report' : 'Generate report' }}
+              </button>
+              @if (store.report()?.path; as path) {
+                <a mat-button [href]="store.artifactUrl(path)" download="autollm-report.html"
+                  >Download HTML</a
+                >
+              }
+            </div>
+            @if (store.report(); as report) {
+              <p role="status">
+                {{ report.state }}
+                @if (report.snapshotAt) {
+                  · Snapshot {{ report.snapshotAt | date: 'medium' }}
+                }
+              </p>
+              @if (report.failure) {
+                <p role="alert">
+                  Report generation failed: {{ report.failure }}. Any previous report remains
+                  available.
+                </p>
+              }
+              @if (report.exportFailure) {
+                <p role="alert">Other exports: {{ report.exportFailure }}</p>
+              }
+            }
+            @if (store.reportError(); as error) {
+              <p role="alert">Report status unavailable: {{ error }}</p>
+            }
+          </details>
+          @if (!store.proposal() && !store.scopePreview() && primaryAction().reason) {
+            <p class="muted" role="status">{{ primaryAction().reason }}</p>
+          }
+          @if (
+            ['NEEDS_ATTENTION', 'WAITING_FOR_TARGETS'].includes(campaign.status) &&
+            !store.active() &&
+            !store.recovery()?.resumeCampaign?.allowed
+          ) {
+            <p class="muted">
+              Resume unavailable:
+              {{ store.recovery()?.resumeCampaign?.reason || 'Checking recovery options…' }}
+            </p>
+          }
+          @if (campaign.status === 'DRAFT' && store.targets().length > 1 && !store.proposal() && !store.scopePreview()) {
+            <details>
+              <summary>Choose servers for review</summary>
+              <p>Keep the saved selection or choose one or more qualified servers.</p>
+              @for (target of store.targets(); track target.id) {
+                <label
+                  ><input
+                    type="checkbox"
+                    [checked]="store.startTargets().includes(target.id)"
+                    [disabled]="
+                      store.busy() || (!store.startTargets().includes(target.id) && (!!target.problem || !(target.baselineReady || target.status === 'VALIDATED')))
+                    "
+                    (change)="store.toggleStartTarget(target.id, $any($event.target).checked)"
+                  />
+                  {{ target.id }}</label
+                >
+                @if (target.problem || !(target.baselineReady || target.status === 'VALIDATED')) {
+                  <p class="muted">
+                    {{ target.id }}:
+                    {{ target.problem?.message || 'Server qualification is not complete.' }}
+                  </p>
+                }
+              }
+            </details>
+          }
+
+          @if (store.recoveryError()) {
+            <p class="error">Recovery actions unavailable: {{ store.recoveryError() }}</p>
+          }
+          @if (campaign.problem; as problem) {
+            <p class="error" role="alert">{{ problem.message }}</p>
+            <p>{{ problem.recovery }}</p>
+          }
+          @if (campaign.reportFailure && !store.report()) {
+            <details>
+              <summary>Report export failed</summary>
+              <pre>{{ campaign.reportFailure }}</pre>
+            </details>
+          }
+        </mat-card-content></mat-card
+      >
+      <mat-tab-group
+        [selectedIndex]="tab()"
+        (selectedIndexChange)="selectTab($event)"
+        animationDuration="0ms"
+      >
+        <mat-tab label="Overview"
+          ><ng-template matTabContent>
+            <div class="overview-actions overview-summary">
+              @if (issueTrials().length) {
+                <button mat-button (click)="filterOverview('attention')">
+                  ! {{ issueTrials().length }} trials need attention
+                </button>
+              } @else {
+                <span class="muted">✓ No trials need attention</span>
+              }
+              <button mat-button (click)="selectTab(2)">
+                {{ store.results()?.trials?.length ?? 0 }} complete comparisons · View results
+              </button>
+            </div>
+            <app-autollm-timeline
+              [trials]="campaign.trials"
+              [now]="timingNow()"
+              [settings]="timelineSettings()"
+              (settingsChange)="setTimelineSettings($event)"
+              (inspectAttempt)="openTimedAttempt($event)"
+              (inspectTrial)="openTrial($event)"
+            />
+            <details class="overview-details">
+              <summary>Active trials · {{ runningCount() }} · More campaign details</summary>
+              <div class="overview-actions">
+                <p class="muted">Progress and outcomes across independent proposals</p>
+                <button mat-button [matMenuTriggerFor]="panelMenu">Panels</button
+                ><mat-menu #panelMenu="matMenu">
+                  @for (panel of panels; track panel.id) {
+                    <button
+                      mat-menu-item
+                      (click)="
+                        preferences.isHidden(panel.id)
+                          ? preferences.show(panel.id)
+                          : preferences.hide(panel.id)
+                      "
+                    >
+                      {{ preferences.isHidden(panel.id) ? 'Show' : 'Hide' }} {{ panel.label }}
+                    </button>
+                  }
+                </mat-menu>
+              </div>
+              <div class="overview-grid">
+                @if (activeOverviewTrials().length) {
+                  <app-monitor-panel panelId="autollm-active" title="Active trials">
+                    @for (trial of activeOverviewTrials(); track trial.number) {
+                      <div class="active-row">
+                        <div>
+                          <strong>Trial {{ trial.number }}</strong>
+                          <p>
+                            {{
+                              label(
+                                store.activeProgress()[trial.number]?.progress?.substage ||
+                                  trial.status
+                              )
+                            }}
+                            · {{ trial.targetId || 'Awaiting assignment' }}
+                          </p>
+                          @if (store.activeProgress()[trial.number]?.stale) {
+                            <p class="error">Progress unavailable; showing last update</p>
+                          }
+                        </div>
+                        <button mat-button (click)="openTrial(trial.number)">Inspect</button>
+                      </div>
+                    } @empty {
+                      <p class="empty-state">No trials are currently active.</p>
+                    }
+                  </app-monitor-panel>
+                }
+                @if (issueTrials().length) {
+                  <app-monitor-panel panelId="autollm-issues" title="Needs attention">
+                    @for (trial of issueTrials(); track trial.number) {
+                      <div class="active-row">
+                        <div>
+                          <strong>Trial {{ trial.number }} · {{ label(trial.status) }}</strong>
+                          <p>
+                            {{
+                              trial.problem?.message ||
+                                'Inspect the saved evidence and available recovery actions.'
+                            }}
+                          </p>
+                        </div>
+                        <button mat-button (click)="openTrial(trial.number)">Inspect</button>
+                      </div>
+                    } @empty {
+                      <p class="empty-state">No trials need attention.</p>
+                    }
+                  </app-monitor-panel>
+                }
+                <app-monitor-panel panelId="autollm-results" title="Comparison outcomes"
+                  ><p>
+                    {{ succeededCount() }} trials completed successfully. Comparison availability is
+                    shown below.
+                  </p>
+                  @if (store.results(); as results) {
+                    <p>
+                      {{ results.objective }} · {{ label(results.mode) }} ·
+                      {{ results.trials.length }} complete comparisons
+                    </p>
+                    <p>{{ results.reference }}</p>
+                  } @else {
+                    <p class="muted">
+                      Execution success does not imply improvement. View host-matched comparisons in
+                      Results to compare proposals.
+                    </p>
+                  }
+                  <button mat-stroked-button (click)="selectTab(2)">
+                    Compare results
+                  </button></app-monitor-panel
+                >
+              </div>
+            </details>
+          </ng-template></mat-tab
+        >
+        <mat-tab label="Trials"
+          ><ng-template matTabContent>
+            <mat-card appearance="outlined"
+              ><mat-card-content
+                ><h2>Trials</h2>
+                <div class="filters">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Search trial or server</mat-label
+                    ><input
+                      matInput
+                      [value]="trialSearch()"
+                      (input)="
+                        trialSearch.set($any($event.target).value); trialPage.set(0); saveLocation()
+                      " /></mat-form-field
+                  ><mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Outcome</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="trialFilter()"
+                      (change)="
+                        trialFilter.set($any($event.target).value); trialPage.set(0); saveLocation()
+                      "
+                    >
+                      <option value="all">All trials</option>
+                      <option value="finished">Finished</option>
+                      <option value="active">Active</option>
+                      <option value="attention">Needs attention</option>
+                      <option value="SUCCEEDED">Succeeded</option>
+                      <option value="FAILED">Failed</option>
+                      <option value="PENDING">Pending</option>
+                    </select></mat-form-field
+                  ><mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Sort</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="trialSort()"
+                      (change)="
+                        trialSort.set($any($event.target).value); trialPage.set(0); saveLocation()
+                      "
+                    >
+                      <option value="number">Trial number</option>
+                      <option value="status">Stage / outcome</option>
+                      <option value="duration">Longest duration</option>
+                    </select></mat-form-field
+                  >
+                </div>
+                <div class="table-scroll">
+                  <table class="trial-table">
+                    <caption class="sr-only">
+                      Campaign trials
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th>Trial</th>
+                        @if (campaign.config.execution.target === 'SSH') {
+                          <th>Server</th>
+                        }
+                        <th>Stage / outcome</th>
+                        <th>Progress</th>
+                        <th>Comparison vs SOTA</th>
+                        <th>Duration</th>
+                        <th>Issues</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (trial of trialRows(); track trial.number) {
+                        <tr
+                          [class.selected]="
+                            store.inspecting() && store.selectedTrial() === trial.number
+                          "
+                        >
+                          <td>{{ trial.number }}</td>
+                          @if (campaign.config.execution.target === 'SSH') {
+                            <td>{{ trial.targetId || 'Unassigned' }}</td>
+                          }
+                          <td>
+                            <span
+                              class="status"
+                              [class.failure]="
+                                ['FAILED', 'BLOCKED', 'INTERRUPTED'].includes(trial.status)
+                              "
+                              [class.waiting]="trial.status.startsWith('WAITING_FOR_')"
+                              >{{ label(trial.status) }}</span
+                            >
+                          </td>
+                          <td>{{ trialProgress(trial) }}</td>
+                          <td>{{ comparisonLabel(trial.number) }}</td>
+                          <td>{{ durationLabel(trialDuration(trial)) }}</td>
+                          <td>
+                            {{
+                              trial.problem
+                                ? label(trial.problem.category)
+                                : trial.status === 'FAILED'
+                                  ? 'Failed'
+                                  : '—'
+                            }}
+                          </td>
+                          <td>
+                            <button mat-button (click)="openTrial(trial.number)">Open trial</button>
+                          </td>
+                        </tr>
+                      } @empty {
+                        <tr>
+                          <td colspan="8">No trials match these filters.</td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+                <mat-paginator
+                  [length]="filteredTrials().length"
+                  [pageSize]="25"
+                  [pageIndex]="effectiveTrialPage()"
+                  (page)="trialPage.set($event.pageIndex); saveLocation()"
+                  aria-label="Trial pages"
+                /> </mat-card-content
+            ></mat-card> </ng-template
+        ></mat-tab>
+        <mat-tab label="Results"
+          ><ng-template matTabContent>
+            <mat-card appearance="outlined"
+              ><mat-card-content
+                ><h2>Proposal versus SOTA</h2>
+                <p>
+                  Each proposal is compared with SOTA on the same server. Only complete trials count
+                  toward headline results, with equal weight per instance.
+                </p>
+                <div class="filters">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Objective</mat-label>
+                    <select
+                      matNativeControl
+                      [ngModel]="store.resultObjective()"
+                      [disabled]="!store.objectiveNames().length"
+                      (ngModelChange)="store.loadResults($event)"
+                    >
+                      @for (objective of store.objectiveNames(); track objective) {
+                        <option [value]="objective">{{ objective }}</option>
+                      }
+                    </select>
+                  </mat-form-field>
+                  @if (store.resultObjective()) {
+                    <span>{{
+                      store.resultMode() === 'MINIMIZE' ? 'Lower is better' : 'Higher is better'
+                    }}</span>
+                  }
+                  <button
+                    mat-button
+                    [disabled]="!store.resultObjective() || store.resultsLoading()"
+                    (click)="store.refreshResults(true)"
+                  >
+                    Refresh results
+                  </button>
+                </div>
+                @if (store.objectivesError()) {
+                  <p class="error" role="alert">
+                    Objective definitions unavailable: {{ store.objectivesError() }}
+                    <button mat-button (click)="store.retryNow()">Retry</button>
+                  </p>
+                }
+                @if (store.resultsLoading()) {
+                  <p role="status">Loading comparisons…</p>
+                }
+                @if (store.resultsError()) {
+                  <p class="error" role="alert">
+                    {{ store.resultsError() }} · Previous results may be stale.
+                  </p>
+                }
+                @if (store.results(); as results) {
+                  <p>
+                    <strong>{{ results.objective }} · {{ label(results.mode) }}</strong> ·
+                    {{ results.trials.length }}/{{ campaign.trials.length }} complete comparisons ·
+                    Updated {{ results.checkedAt | date: 'mediumTime' }}
+                  </p>
+                  <ng-container
+                    *ngTemplateOutlet="
+                      pairCoverage;
+                      context: { $implicit: results.coverage.totals }
+                    "
+                  />
+                  <h3>Complete comparisons</h3>
+                  <div class="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Trial</th>
+                          <th>Server</th>
+                          <th>Wins / ties / losses</th>
+                          <th>Mean improvement</th>
+                          <th>Coverage</th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (run of results.trials; track run.trial) {
+                          <tr>
+                            <td>{{ run.trial }}</td>
+                            <td>{{ run.targetId || 'Local' }}</td>
+                            <td>{{ run.wins }} / {{ run.ties }} / {{ run.losses }}</td>
+                            <td>
+                              {{
+                                run.meanImprovementPercent === null
+                                  ? 'Undefined (zero reference)'
+                                  : (run.meanImprovementPercent | number: '1.0-2') + '%'
+                              }}
+                            </td>
+                            <td>
+                              {{ run.instances.length }} instances ·
+                              {{ run.repetitions }} repetitions
+                            </td>
+                            <td>
+                              <button mat-button (click)="openTrial(run.trial, 1)">
+                                Inspect results
+                              </button>
+                            </td>
+                          </tr>
+                        } @empty {
+                          <tr>
+                            <td colspan="6">No complete comparisons for this objective yet.</td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="muted">
+                    Positive percentages mean improvement. Wins and ties describe measured means,
+                    not statistical significance. Trials are not globally ranked.
+                  </p>
+                  @for (exclusion of resultExclusions(); track exclusion[0]) {
+                    <p class="muted">Trial {{ exclusion[0] }}: {{ exclusion[1] }}</p>
+                  }
+                } @else {
+                  <p class="empty-state">
+                    Comparison statistics will appear when objective definitions are available.
+                  </p>
+                }
+              </mat-card-content></mat-card
+            >
+          </ng-template></mat-tab
+        >
+        <mat-tab label="Infrastructure"
+          ><ng-template matTabContent
+            ><mat-card appearance="outlined"
+              ><mat-card-content>
+                <h2>Execution servers</h2>
+                <p class="muted">Pool revision {{ campaign.poolRevision }}</p>
+                <p>
+                  Each server runs one trial at a time. SOTA and proposal measurements stay paired
+                  on that server; reports are grouped by server.
+                </p>
+                <div class="target-grid">
+                  @for (target of store.targets(); track target.id) {
+                    <article class="target-card" [class.selected]="selectedTarget() === target.id">
+                      <h3 tabindex="-1">{{ target.id }} · {{ label(target.status) }}</h3>
+                      <p>
+                        Qualification: {{ label(target.qualification || 'UNQUALIFIED') }} ·
+                        Availability: {{ label(target.availability || 'UNKNOWN') }} · Host health:
+                        {{ label(target.health || 'UNKNOWN') }}
+                      </p>
+                      <p>
+                        {{ target.definition.host || 'Local' }} · Trial
+                        {{ target.assignedTrial ?? '—' }} · Workers
+                        {{ target.host?.effectiveWorkers ?? 'Pending qualification' }}
+                      </p>
+                      @if (target.remote; as remote) {
+                        <p>
+                          {{ remote.status }} · Last contact
+                          {{
+                            remote.lastContactAt || remote.lastSynchronizedAt | date: 'mediumTime'
+                          }}
+                          @if (
+                            ['BUSY', 'QUALIFYING'].includes(target.status) &&
+                            store.targetStale(remote.lastContactAt || remote.lastSynchronizedAt)
+                          ) {
+                            <strong class="error">Status is stale</strong>
+                          }
+                        </p>
+                      }
+                      @if (target.remote?.workspaceId; as workspaceId) {
+                        <p>Execution workspace: {{ workspaceId }} · {{ target.remote.status }}</p>
+                      }
+                      @if (target.problem; as problem) {
+                        <p class="error">{{ problem.category }} · {{ problem.message }}</p>
+                        <p>{{ problem.recovery }}</p>
+                      }
+                      @if (
+                        campaign.config.execution.target === 'SSH' && target.status !== 'REMOVED'
+                      ) {
+                        @let recovery = store.recovery()?.targets?.[target.id];
+                        <button
+                          mat-button
+                          [disabled]="store.busy() || target.draining"
+                          (click)="store.targetAction(target.id, 'drain')"
+                        >
+                          Drain
+                        </button>
+                        <button
+                          mat-button
+                          [disabled]="store.busy() || !recovery?.resume?.allowed"
+                          [title]="recovery?.resume?.reason || recovery?.resume?.effect || ''"
+                          (click)="store.targetAction(target.id, 'resume')"
+                        >
+                          Resume server
+                        </button>
+                        <button
+                          mat-button
+                          [disabled]="store.busy() || !recovery?.requalify?.allowed"
+                          [title]="recovery?.requalify?.reason || recovery?.requalify?.effect || ''"
+                          (click)="store.targetAction(target.id, 'requalify')"
+                        >
+                          Requalify server
+                        </button>
+                        @if (recovery) {
+                          <p>{{ recovery.resume.reason || recovery.resume.effect }}</p>
+                          @if (
+                            recovery.requalify.allowed ||
+                            recovery.requalify.reason !== recovery.resume.reason
+                          ) {
+                            <p>{{ recovery.requalify.reason || recovery.requalify.effect }}</p>
+                          }
+                        }
+                        <button
+                          mat-button
+                          [disabled]="
+                            store.busy() || !!target.assignedTrial || target.status === 'QUALIFYING'
+                          "
+                          (click)="store.targetAction(target.id, 'remove')"
+                        >
+                          Remove idle server
+                        </button>
+                      }
+                    </article>
+                  }
+                </div>
+                @if (
+                  campaign.config.execution.target === 'SSH' &&
+                  !['SUCCEEDED', 'COMPLETED_WITH_FAILURES'].includes(campaign.status)
+                ) {
+                  <details>
+                    <summary>Add a server to this campaign</summary>
+                    <p>
+                      New servers qualify automatically while the campaign is active. Existing trial
+                      assignments stay on their original server.
+                    </p>
+                    <app-autollm-server-editor
+                      [existingIds]="targetIds()"
+                      [busy]="store.busy()"
+                      (save)="store.addTarget($event)"
+                    />
+                  </details>
+                }</mat-card-content></mat-card></ng-template
+        ></mat-tab>
+        <mat-tab label="Artifacts"
+          ><ng-template matTabContent
+            ><mat-card appearance="outlined"
+              ><mat-card-content
+                ><div class="section-heading">
+                  <h2>Saved data and artifacts</h2>
+                  <button
+                    mat-button
+                    (click)="store.refreshArtifacts()"
+                    [disabled]="store.artifactsLoading()"
+                  >
+                    Refresh artifacts
+                  </button>
+                </div>
+                <div class="filters">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Search files</mat-label
+                    ><input
+                      matInput
+                      [value]="artifactSearch()"
+                      (input)="
+                        artifactSearch.set($any($event.target).value); artifactPage.set(0)
+                      " /></mat-form-field
+                  ><mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>File type</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="artifactType()"
+                      (change)="artifactType.set($any($event.target).value); artifactPage.set(0)"
+                    >
+                      <option value="all">All files</option>
+                      <option value="Reports">Reports</option>
+                      <option value="Logs">Logs</option>
+                      <option value="Conversations">Conversations</option>
+                      <option value="Source">Source</option>
+                      <option value="Data">Data and configuration</option>
+                    </select></mat-form-field
+                  ><mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Trial</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="artifactTrial()"
+                      (change)="artifactTrial.set($any($event.target).value); artifactPage.set(0)"
+                    >
+                      <option value="">Whole campaign</option>
+                      @for (trial of campaign.trials; track trial.number) {
+                        <option [value]="trial.number">Trial {{ trial.number }}</option>
+                      }
+                    </select></mat-form-field
+                  >
+                </div>
+                @if (store.artifactsLoading()) {
+                  <p role="status">Loading files…</p>
+                }
+                @if (store.artifactsError()) {
+                  <p class="error" role="alert">{{ store.artifactsError() }}</p>
+                }
+                <div class="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>File</th>
+                        <th>Type</th>
+                        <th>Size</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (artifact of artifactRows(); track artifact.path) {
+                        <tr class="artifact">
+                          <td>
+                            <a
+                              [href]="store.artifactUrl(artifact.path)"
+                              download
+                              [title]="artifact.path"
+                              >{{ fileName(artifact.path) }}</a
+                            >
+                            <details>
+                              <summary>Path and checksum</summary>
+                              <p>{{ artifact.path }}</p>
+                              <code>{{ artifact.sha256 || 'Checksum not requested' }}</code>
+                            </details>
+                          </td>
+                          <td>{{ fileType(artifact.path) }}</td>
+                          <td>{{ fileSize(artifact.size) }}</td>
+                          <td>
+                            @if (canPreviewFile(artifact.path)) {
+                              <button mat-button (click)="openLog(artifact.path)">
+                                Preview tail
+                              </button>
+                            }
+                          </td>
+                        </tr>
+                      } @empty {
+                        <tr>
+                          <td colspan="4">
+                            {{
+                              store.artifactsLoading()
+                                ? 'Loading files…'
+                                : 'No files match these filters.'
+                            }}
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+                <mat-paginator
+                  [length]="filteredArtifacts().length"
+                  [pageSize]="25"
+                  [pageIndex]="effectiveArtifactPage()"
+                  (page)="artifactPage.set($event.pageIndex)"
+                  aria-label="Artifact pages"
+                />
+                <details>
+                  <summary>Frozen campaign settings and versions</summary>
+                  <pre>{{ campaign.config | json }}</pre>
+                  <pre>{{ campaign.versions | json }}</pre>
+                </details>
+                <details id="campaign-cleanup">
+                  <summary>Complete cleanup</summary>
+                  <p>
+                    Review owned directories, worker resources and native transcripts before
+                    deleting this campaign.
+                  </p>
+                  <button mat-button [disabled]="store.busy()" (click)="store.reviewCleanup()">
+                    Plan cleanup
+                  </button>
+                  @if (store.cleanupPlan(); as plan) {
+                    <p>
+                      {{ plan.delete.length }} owned paths · {{ plan.remote.length }} remote
+                      operations · {{ plan.blockers.length }} blockers
+                    </p>
+                    <details>
+                      <summary>Review every deletion and retained resource</summary>
+                      <pre>{{ plan | json }}</pre>
+                    </details>
+                    <button
+                      mat-button
+                      [disabled]="store.busy() || plan.blockers.length > 0"
+                      (click)="store.applyCleanup()"
+                    >
+                      Apply reviewed cleanup
+                    </button>
+                  }
+                  @if (store.cleanupReceipt(); as receipt) {
+                    <pre>{{ receipt | json }}</pre>
+                  }
+                </details>
+              </mat-card-content></mat-card
+            ></ng-template
+          ></mat-tab
+        >
+      </mat-tab-group>
+    }
+    @if (settingsOpen()) {
+      <mat-card appearance="outlined"
+        ><mat-card-content>
+          @if (store.active() === campaign.id) {
+            <details>
+              <summary>Review a campaign amendment</summary>
+              <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                ><mat-label>Total trials</mat-label
+                ><input
+                  matInput
+                  type="number"
+                  [min]="campaign.trials.length"
+                  max="10000"
+                  [value]="amendedTrials()"
+                  (input)="amendedTrials.set(+$any($event.target).value)"
+              /></mat-form-field>
+              <button
+                mat-button
+                [disabled]="store.busy()"
+                (click)="store.amendTrials(amendedTrials())"
+              >
+                Propose trial count
+              </button>
+              <button mat-button [disabled]="store.busy()" (click)="store.reviewProposal()">
+                Review enrolled servers
+              </button>
+            </details>
+          }
+          @if (campaign.generationUsage; as usage) {
+            <p class="codex-usage">
+              Generation token usage · {{ usage.status }} · Input:
+              {{
+                usage.tokens.inputTokens === null ? 'Unknown' : (usage.tokens.inputTokens | number)
+              }}
+              · Output:
+              {{
+                usage.tokens.outputTokens === null
+                  ? 'Unknown'
+                  : (usage.tokens.outputTokens | number)
+              }}
+              · Total:
+              {{
+                usage.tokens.totalTokens === null ? 'Unknown' : (usage.tokens.totalTokens | number)
+              }}
+            </p>
+            <p>
+              {{ usage.completeAttempts }}/{{ usage.attempts }} attempts have complete usage;
+              {{ usage.partialAttempts }} partial, {{ usage.unavailableAttempts }} unavailable.
+              Includes repairs and failed or interrupted attempts.
+              @if (usage.status === 'PARTIAL') {
+                Known totals may be incomplete.
+              }
+            </p>
+          } @else {
+            <p class="codex-usage">Generation token usage · UNAVAILABLE</p>
+          }
+        </mat-card-content></mat-card
+      >
+    }
+  }
+  @if (store.logPath()) {
+    <mat-card class="log-preview"
+      ><mat-card-content>
+        <h2 tabindex="-1">{{ store.logPath() }}</h2>
+        <div class="actions">
+          <mat-form-field appearance="outline" subscriptSizing="dynamic"
+            ><mat-label>Last lines</mat-label
+            ><select
+              matNativeControl
+              [ngModel]="store.logLines()"
+              (change)="store.setLogLines(+$any($event.target).value)"
+            >
+              <option value="100">100</option>
+              <option value="500">500</option>
+              <option value="1000">1,000</option>
+            </select></mat-form-field
+          >
+          <label class="follow-log"
+            ><input
+              type="checkbox"
+              [checked]="store.logFollow()"
+              (change)="store.logFollow.set($any($event.target).checked)"
+            />Follow latest</label
+          >
+          <button mat-button (click)="store.refreshLog()" [disabled]="store.logLoading()">
+            Refresh preview
+          </button>
+          <a mat-button [href]="store.artifactUrl(store.logPath())" download>Download full file</a>
+          <button mat-button (click)="store.selectLog('')">Close preview</button>
+        </div>
+        <p>Preview of up to the last {{ store.logLines() | number }} lines, limited to 256 KiB.</p>
+        @if (store.logLoading()) {
+          <p role="status">Loading latest lines…</p>
+        }
+        @if (store.logError()) {
+          <p role="alert" class="error">{{ store.logError() }}</p>
+        }
+        @if (store.logPreview(); as preview) {
+          <p>
+            {{ preview.lineCount | number }} lines shown · {{ preview.sizeBytes | number }} bytes in
+            the full file.
+            @if (preview.truncated) {
+              Earlier content is omitted.
+            }
+            @if (preview.byteLimited) {
+              Preview shortened by the 256 KiB byte limit.
+            }
+          </p>
+          <pre class="logs">{{ preview.text }}</pre>
+        }
+      </mat-card-content></mat-card
+    >
+  }
+</main>
+<ng-template #pairCoverage let-rows>
+  <h3>Paired measurements · {{ store.results()?.objective }}</h3>
+  <p class="muted">
+    Includes excluded trials. A pair is returned when both solvers report an outcome for the same
+    instance, repetition and seed. Means use only mutually valid pairs, weighted equally. Outside
+    training can overlap either screening subset.
+  </p>
+  <div class="table-scroll">
+    <table class="pair-coverage">
+      <thead>
+        <tr>
+          <th>Subset</th>
+          <th>Scheduled</th>
+          <th>Returned</th>
+          <th>Mutually valid</th>
+          <th>Invalid</th>
+          <th>Missing</th>
+          <th>SOTA mean</th>
+          <th>Proposal mean</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (row of rows; track row.subset) {
+          <tr>
+            <th scope="row">{{ row.subset }}</th>
+            @if (row.scheduled === null) {
+              <td colspan="7" class="muted">Membership or classification unavailable</td>
+            } @else {
+              <td>{{ row.scheduled | number }}</td>
+              <td>{{ row.returned | number }}</td>
+              <td>
+                <strong>{{ row.valid | number }}</strong>
+              </td>
+              <td>{{ row.invalid | number }}</td>
+              <td>{{ row.missing | number }}</td>
+              <td>{{ (row.sotaMean | number: '1.0-3') ?? '—' }}</td>
+              <td>{{ (row.proposalMean | number: '1.0-3') ?? '—' }}</td>
+            }
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+</ng-template>
+
+<ng-template #inspector>
+  @if (store.trial(); as trial) {
+    <mat-card appearance="outlined" class="trial-inspector"
+      ><mat-card-content
+        ><div class="section-heading">
+          <div>
+            <nav aria-label="Breadcrumb">
+              <button mat-button (click)="closeTrial()">
+                Campaign {{ store.selectedId().slice(0, 8) }}
+              </button>
+              <span aria-hidden="true"> / </span
+              ><span aria-current="page">Trial {{ trial.number }}</span>
+            </nav>
+            <h2 tabindex="-1">Trial {{ trial.number }} · {{ label(trial.status) }}</h2>
+            @if (trial.portfolio; as portfolio) {
+              @if (portfolio.status === 'STOCK_CONTROL') {
+                <p>Stock control · no generated components</p>
+              } @else {
+                <p>{{ portfolio.status === 'PARTIAL' ? 'Partial' : 'Complete' }} portfolio ·
+                  {{ portfolio.count }} verified {{ portfolio.count === 1 ? 'addition' : 'additions' }}</p>
+              }
+            }
+          </div>
+          <div class="actions">
+            <button mat-button [disabled]="trialPosition() <= 0" (click)="adjacentTrial(-1)">
+              Previous trial
+            </button>
+            <button
+              mat-button
+              [disabled]="trialPosition() < 0 || trialPosition() >= trialSequence().length - 1"
+              (click)="adjacentTrial(1)"
+            >
+              Next trial
+            </button>
+            <button mat-stroked-button (click)="closeTrial()">Back to campaign</button>
+          </div>
+        </div>
+        @if (store.detailLoading()) {
+          <p role="status">Loading saved evidence…</p>
+        }
+        @if (store.detailError()) {
+          <p class="error" role="alert">
+            Saved evidence may be stale: {{ store.detailError() }}
+            <button mat-button (click)="store.refreshDetail(true)">Retry details</button>
+          </p>
+        }
+        <mat-tab-group
+          [selectedIndex]="detailTab()"
+          (selectedIndexChange)="selectDetailTab($event)"
+          animationDuration="0ms"
+        >
+          <mat-tab label="Summary"
+            ><ng-template matTabContent>
+              @if (notice(); as notice) {
+                <app-autollm-trial-notice
+                  [notice]="notice"
+                  [trial]="trial"
+                  (reviewServer)="reviewTrialServer()"
+                  (inspectError)="inspectTrialError()"
+                />
+              }
+              <ol class="stage-timeline" aria-label="Trial stages">
+                @for (stage of stageSummaries(); track stage.id; let index = $index) {
+                  <li
+                    [class.current]="stage.current"
+                    [class.complete]="stage.state === 'complete'"
+                    [class.attention]="stage.state === 'attention'"
+                    [class.waiting]="stage.state === 'waiting'"
+                  >
+                    <button
+                      mat-button
+                      [attr.aria-current]="stage.current ? 'step' : null"
+                      [attr.aria-pressed]="selectedStage() === stage.id"
+                      (click)="selectStage(stage.id)"
+                    >
+                      <span class="stage-number">{{
+                        stage.state === 'complete'
+                          ? '✓'
+                          : stage.state === 'waiting'
+                            ? '◷'
+                            : stage.state === 'attention'
+                              ? '!'
+                              : index + 1
+                      }}</span>
+                      {{ stage.label }}
+                    </button>
+                    <strong>{{ label(stage.statusLabel) }}</strong>
+                    <span>{{
+                      stage.duration === null
+                        ? 'Duration unavailable'
+                        : timingDuration(stage.duration)
+                    }}</span>
+                    @if (stage.attempts.length > 1) {
+                      <small
+                        >{{ stage.attempts.length }} attempts ·
+                        {{ stage.attempts.length - 1 }}
+                        {{
+                          stage.attempts.length === 2 ? 'retry / repair' : 'retries / repairs'
+                        }}</small
+                      >
+                    }
+                  </li>
+                }
+              </ol>
+              <p class="muted">
+                Stages show workflow progress, not a percentage of time remaining. Durations include
+                all attempts and may include downtime or reconnection.
+              </p>
+              @if (inspectedStage(); as stage) {
+                <section class="stage-evidence" aria-label="Selected stage attempts">
+                  <h3>{{ stage.label }} attempts</h3>
+                  <div class="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Attempt</th>
+                          <th>State</th>
+                          <th>Duration</th>
+                          <th>Started</th>
+                          <th>Finished</th>
+                          <th>Evidence</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        @for (attempt of stage.attempts; track attempt.number) {
+                          <tr [class.selected-row]="selectedAttempt() === attempt.number">
+                            <td>
+                              {{ attempt.number
+                              }}{{ attempt.stage === 'REPAIR' ? ' · Repair' : '' }}
+                            </td>
+                            <td>{{ label(attempt.status) }}</td>
+                            <td>{{ attemptDuration(attempt.number) }}</td>
+                            <td>{{ attempt.startedAt | date: 'medium' }}</td>
+                            <td>
+                              {{
+                                attempt.finishedAt
+                                  ? (attempt.finishedAt | date: 'medium')
+                                  : 'No end recorded'
+                              }}
+                            </td>
+                            <td>
+                              <button
+                                mat-button
+                                (click)="
+                                  inspectAttemptActivity(attempt.number, stage.id === 'GENERATION')
+                                "
+                              >
+                                Inspect attempt {{ attempt.number }}
+                              </button>
+                            </td>
+                          </tr>
+                        } @empty {
+                          <tr>
+                            <td colspan="6">No attempts recorded for this stage.</td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              }
+              @if (['BLOCKED', 'INTERRUPTED'].includes(trial.status)) {
+                <details class="trial-recovery">
+                  <summary>Recovery options for trial {{ trial.number }}</summary>
+                  @if (store.trialRecovery(); as recovery) {
+                    <p>{{ recovery.resume.reason || recovery.resume.effect }}</p>
+                    <button
+                      mat-button
+                      [disabled]="store.busy() || !recovery.resume.allowed"
+                      (click)="store.resumeTrial()"
+                    >
+                      Resume existing work
+                    </button>
+                    <details class="fail-trial-options">
+                      <summary>Mark this trial failed instead</summary>
+                      <p>{{ recovery.fail.reason || recovery.fail.effect }}</p>
+                      <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                        ><mat-label>Reason for marking this trial failed</mat-label
+                        ><textarea
+                          matInput
+                          rows="2"
+                          [value]="failureReason()"
+                          (input)="failureReason.set($any($event.target).value)"
+                        ></textarea>
+                      </mat-form-field>
+                      <button
+                        mat-button
+                        [disabled]="
+                          store.busy() || !recovery.fail.allowed || !failureReason().trim()
+                        "
+                        (click)="store.failTrial(failureReason())"
+                      >
+                        Mark trial failed and continue
+                      </button>
+                    </details>
+                  } @else {
+                    <p>
+                      Recovery availability is loading or unavailable. {{ store.recoveryError() }}
+                    </p>
+                  }
+                </details>
+              }
+              @if (notice()?.kind === 'waiting') {
+                <details class="wait-details">
+                  <summary>Wait details and retry history</summary>
+                  @if (trial.capacityWait; as wait) {
+                    <p>
+                      Model capacity wait: retry {{ wait.retries }} at
+                      {{ wait.nextRetryAt | date: 'medium' }}; deadline
+                      {{ wait.deadline | date: 'medium' }}. {{ wait.diagnostic }}
+                    </p>
+                  }
+                  @if (trial.quotaRetryAt) {
+                    <p>
+                      Saved quota retry time:
+                      {{ trial.quotaRetryAt | date: 'medium' }}.
+                    </p>
+                  }
+                  @if (trial.problem; as problem) {
+                    <p>{{ problem.message }}</p>
+                    <p>{{ problem.recovery }}</p>
+                  }
+                </details>
+              }
+
+              @if (store.progressError()) {
+                <p class="error" role="alert">
+                  {{ store.progressError() }}
+                  <button mat-button (click)="store.retryNow()">Retry progress</button>
+                </p>
+              }
+              @if (store.progress(); as progress) {
+                <p>
+                  Current stage: {{ label(progress.substage || progress.status) }} ·
+                  {{ durationLabel(progress.elapsedMillis ?? 0) }}
+                </p>
+              }
+              @if (store.tuning(); as tuning) {
+                <p>
+                  {{ label(tuning.phase) }} · {{ tuning.budget.used }}/{{
+                    tuning.budget.maximum
+                  }}
+                  evaluations · {{ tuning.evaluations.succeeded }} succeeded ·
+                  {{ tuning.evaluations.rejected }} rejected ·
+                  {{ tuning.evaluations.failed }} failed
+                </p>
+                <mat-progress-bar
+                  mode="determinate"
+                  [value]="percent(tuning.budget.used, tuning.budget.maximum)"
+                  aria-label="Trial evaluation budget"
+                />
+              }
+              @if (!notice() && trial.problem; as problem) {
+                <p class="error">{{ problem.message }}</p>
+                <p>{{ problem.recovery }}</p>
+              }
+            </ng-template></mat-tab
+          >
+          <mat-tab label="Results"
+            ><ng-template matTabContent>
+              @if (store.results(); as results) {
+                @if (results.coverage.byTrial[trial.number]; as pairs) {
+                  <ng-container *ngTemplateOutlet="pairCoverage; context: { $implicit: pairs }" />
+                }
+                @if (results.excluded[trial.number]; as reason) {
+                  <p class="muted">Excluded from headline results · {{ reason }}</p>
+                }
+              }
+              @if (selectedResult(); as run) {
+                <h3>{{ store.results()?.objective }} · {{ label(store.results()?.mode) }}</h3>
+                <p>
+                  {{ run.wins }} wins · {{ run.ties }} ties · {{ run.losses }} losses ·
+                  {{ run.repetitions }} paired repetitions per instance
+                </p>
+                <mat-form-field appearance="outline"
+                  ><mat-label>Search comparison instances</mat-label
+                  ><input
+                    matInput
+                    [value]="resultInstanceSearch()"
+                    (input)="
+                      resultInstanceSearch.set($any($event.target).value); resultInstancePage.set(0)
+                    "
+                /></mat-form-field>
+                <div class="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Instance</th>
+                        <th>SOTA mean ± SD</th>
+                        <th>Proposal mean ± SD</th>
+                        <th>Improvement</th>
+                        <th>Outcome</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (row of resultInstanceRows(); track row.instanceId) {
+                        <tr>
+                          <td [title]="row.instance">{{ fileName(row.instance) }}</td>
+                          <td>
+                            {{ row.sota.objective.mean | number: '1.0-4' }} ±
+                            {{ row.sota.objective.standardDeviation | number: '1.0-4' }}
+                          </td>
+                          <td>
+                            {{ row.proposal.objective.mean | number: '1.0-4' }} ±
+                            {{ row.proposal.objective.standardDeviation | number: '1.0-4' }}
+                          </td>
+                          <td>
+                            {{
+                              row.improvementPercent === null
+                                ? 'Undefined'
+                                : (row.improvementPercent | number: '1.0-2') + '%'
+                            }}
+                          </td>
+                          <td>{{ label(row.outcome) }}</td>
+                          <td>
+                            <button mat-button (click)="store.selectCurveInstance(row.instanceId)">
+                              View curves
+                            </button>
+                          </td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+                <mat-paginator
+                  [length]="filteredResultInstances().length"
+                  [pageSize]="25"
+                  [pageIndex]="effectiveResultPage()"
+                  (page)="resultInstancePage.set($event.pageIndex)"
+                  aria-label="Comparison instance pages"
+                />
+              } @else if (!store.results()) {
+                <p>
+                  Comparison statistics load automatically when objective definitions are available.
+                  View campaign Results to change the objective.
+                </p>
+              }
+              @if (store.comparisonError()) {
+                <p class="error" role="alert">
+                  Comparison unavailable; showing last known data. {{ store.comparisonError() }}
+                  <button mat-button (click)="store.retryNow()">Retry comparison</button>
+                </p>
+              }
+              @if (store.comparisonUpdated(); as updated) {
+                <p class="muted">Comparison refreshed {{ updated | date: 'mediumTime' }}</p>
+              }
+              @if (instances().length) {
+                <div class="fields comparison-controls">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Convergence instance</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="store.curveInstance()"
+                      [title]="activeInstance()?.instance ?? ''"
+                      (change)="store.selectCurveInstance($any($event.target).value)"
+                    >
+                      @for (instance of instances(); track instance.instanceId) {
+                        <option [value]="instance.instanceId" [title]="instance.instance">
+                          {{ instanceLabels().get(instance.instance) }}
+                        </option>
+                      }
+                    </select></mat-form-field
+                  >
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Objective</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="activeObjective()"
+                      (change)="selectedObjective.set($any($event.target).value)"
+                    >
+                      @for (objective of objectives(); track objective) {
+                        <option [value]="objective">{{ objective }}</option>
+                      }
+                    </select></mat-form-field
+                  >
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Y-axis scale</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="effectiveYAxisScale()"
+                      (change)="yAxisScale.set($any($event.target).value)"
+                    >
+                      <option value="linear">Linear</option>
+                      <option value="logarithmic" [disabled]="!canLogYAxis()">Logarithmic</option>
+                    </select></mat-form-field
+                  >
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic"
+                    ><mat-label>Chart height</mat-label
+                    ><select
+                      matNativeControl
+                      [ngModel]="chartHeight()"
+                      (change)="chartHeight.set(+$any($event.target).value)"
+                    >
+                      <option value="520">Standard</option>
+                      <option value="760">Tall</option>
+                      <option value="1000">Extra tall</option>
+                    </select></mat-form-field
+                  >
+                </div>
+                <p>
+                  All available repetitions for this instance, sampled to at most 256 points per
+                  curve. Full data is available in the comparison journal.
+                </p>
+                @for (count of curveCounts(); track count.algorithm) {
+                  <p>
+                    {{ count.algorithm }}: {{ count.succeeded }}/{{
+                      store.campaign()!.config.comparison.repetitions
+                    }}
+                    repetitions completed
+                    @if (count.failed) {
+                      · {{ count.failed }} failed
+                    }
+                  </p>
+                }
+                @if (store.curvesLoading()) {
+                  <p role="status">Loading saved curves…</p>
+                }
+                @if (store.curvesError()) {
+                  <p role="alert" class="error">
+                    {{ store.curvesError() }}
+                    <button mat-button (click)="store.refreshCurves()">Retry loading curves</button>
+                  </p>
+                }
+                @if (!store.curvesLoading() && !store.curvesError() && !selectedCurves().length) {
+                  <p>No successful comparison curves available for this instance.</p>
+                }
+                @if (selectedCurves().length) {
+                  <p class="chart-help">
+                    Drag a rectangle to zoom, Shift-drag to pan, or resize from the bottom-right
+                    corner. Click an algorithm in the legend to show or hide all its repetitions.
+                  </p>
+                  @if (!canLogYAxis()) {
+                    <p class="chart-help">
+                      Logarithmic scale requires positive objective values; this selection uses a
+                      linear scale.
+                    </p>
+                  }
+                  <app-dashboard-chart
+                    [model]="curveChart()"
+                    [resizable]="true"
+                    [style.height.px]="chartHeight()"
+                    aria-label="Comparison convergence chart"
+                  />
+                }
+              }
+
+              <details>
+                <summary>Raw comparison data</summary>
+                <pre>{{ store.comparison() | json }}</pre>
+              </details>
+            </ng-template></mat-tab
+          >
+          <mat-tab label="Algorithm"
+            ><ng-template matTabContent>
+              @if (trial.winner) {
+                <div class="section-heading">
+                  <h3>First-ranked proposal: components and parameters</h3>
+                  <button mat-stroked-button (click)="downloadAlgorithm()">
+                    Download algorithm
+                  </button>
+                </div>
+                <p>Generated algorithm components end in New.</p>
+                <div class="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Component / parameter</th>
+                        <th>Value</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @for (entry of algorithmEntries(); track entry.path) {
+                        <tr>
+                          <td>{{ entry.path }}</td>
+                          <td>{{ entry.value }}</td>
+                        </tr>
+                      }
+                    </tbody>
+                  </table>
+                </div>
+                <details>
+                  <summary>Algorithm JSON</summary>
+                  <pre>{{ trial.winner | json }}</pre>
+                </details>
+              } @else {
+                <p class="empty-state">The selected algorithm is available after winner export.</p>
+              }
+            </ng-template></mat-tab
+          >
+          <mat-tab label="Activity"
+            ><ng-template matTabContent>
+              @if (store.conversationAttempt(); as attempt) {
+                <details open class="conversation">
+                  <summary>
+                    Conversation · {{ attempt.stage }} attempt {{ attempt.number }} ·
+                    {{ attempt.status }}
+                  </summary>
+                  <div class="activity-feed" aria-live="polite">
+                    @for (event of store.activity(); track $index) {
+                      <article>
+                        <small>{{ event.timestamp | date: 'mediumTime' }} · {{ event.type }}</small>
+                        <pre>{{ event.text }}</pre>
+                      </article>
+                    } @empty {
+                      <p>
+                        Waiting for conversation events. Raw stdout and stderr remain available
+                        below.
+                      </p>
+                    }
+                  </div>
+                  <button mat-button (click)="openLog(attempt.directory + '/stdout.log')">
+                    Raw stdout</button
+                  ><button mat-button (click)="openLog(attempt.directory + '/stderr.log')">
+                    Raw stderr
+                  </button>
+                </details>
+              }
+              @for (attempt of trial.attempts; track attempt.number) {
+                <div class="attempt" [class.selected-row]="selectedAttempt() === attempt.number">
+                  <span
+                    >{{ attempt.stage }} · {{ attempt.status }} ·
+                    {{ attempt.startedAt | date: 'short' }}</span
+                  >
+                  <button
+                    mat-button
+                    (click)="
+                      openLog(
+                        attempt.directory +
+                          (['PREPARATION', 'LOCAL_PREPARATION'].includes(attempt.stage)
+                            ? '/build'
+                            : '') +
+                          '/stdout.log'
+                      )
+                    "
+                  >
+                    View log
+                  </button>
+                  @if (['GENERATION', 'REPAIR'].includes(attempt.stage)) {
+                    <button mat-button (click)="store.watchGeneration(attempt.number)">
+                      View conversation
+                    </button>
+                  }
+                  @if (attempt.generationEvidence; as evidence) {
+                    <span
+                      >Conversation: {{ evidence.status }} · Usage:
+                      {{ evidence.usage.status }}</span
+                    >
+                    @for (conversation of evidence.conversations; track conversation.sessionId) {
+                      <a [href]="store.artifactUrl(attempt.directory + '/' + conversation.path)"
+                        >Download conversation {{ conversation.sessionId }}</a
+                      >
+                    }
+                  }
+                  @if (attempt.failure) {
+                    <details>
+                      <summary>Failure details</summary>
+                      <pre>{{ attempt.failure }}</pre>
+                    </details>
+                  }
+                </div>
+              }
+            </ng-template></mat-tab
+          >
+          <mat-tab label="Diagnostics"
+            ><ng-template matTabContent>
+              <dl class="facts">
+                <dt>Pilot seed</dt>
+                <dd>{{ trial.pilotSeed }}</dd>
+                <dt>Tuning seed</dt>
+                <dd>{{ trial.tuningSeed }}</dd>
+                <dt>Comparison seed</dt>
+                <dd>{{ trial.comparisonSeed }}</dd>
+                <dt>Component repairs</dt>
+                <dd>{{ trial.repairTurns }}</dd>
+                <dt>Infrastructure retries</dt>
+                <dd>{{ trial.infrastructureRetries ?? 0 }}</dd>
+                <dt>Server</dt>
+                <dd>{{ trial.targetId || 'Unassigned' }}</dd>
+              </dl>
+              @if (store.progress()?.modelSelection; as selection) {
+                <p>
+                  Model: {{ selection.resolvedModel || 'Unknown' }} · Provider:
+                  {{ selection.resolvedProvider || 'Unknown' }} · Requested model:
+                  {{ selection.requestedModel || 'CLI default' }}
+                </p>
+              }
+              @if (store.generation(); as generation) {
+                <p>
+                  Generation: {{ generation.state }} · Session:
+                  {{ generation.sessionId || 'Waiting for session event' }} · Last activity:
+                  {{
+                    generation.lastActivityAt
+                      ? (generation.lastActivityAt | date: 'mediumTime')
+                      : 'No events received'
+                  }}
+                </p>
+                <p>
+                  Turns started: {{ generation.turns }} · Commands:
+                  {{ generation.commandsCompleted }} completed /
+                  {{ generation.commandsStarted }} started · Edit events: {{ generation.edits }} ·
+                  Assistant messages: {{ generation.messages }}
+                </p>
+                @if (generation.usage) {
+                  <p>Reported usage: {{ generation.usage | json }}</p>
+                }
+                <p>
+                  These are observed CLI events. Component repair turns are counted separately;
+                  model iteration totals are unavailable.
+                </p>
+              }
+
+              @if (trial.generationUsage; as usage) {
+                <details>
+                  <summary>Trial token usage · {{ label(usage.status) }}</summary>
+                  <pre>{{ usage | json }}</pre>
+                </details>
+              }
+              @if (trial.failure) {
+                <details open>
+                  <summary>Failure details</summary>
+                  <pre>{{ trial.failure }}</pre>
+                </details>
+              }
+              <details>
+                <summary>Campaign provenance and failure evidence</summary>
+                <dl class="facts">
+                  <dt>Baseline commit</dt>
+                  <dd>{{ store.detail()?.baselineCommit || 'Unavailable' }}</dd>
+                  <dt>Campaign ID</dt>
+                  <dd>{{ store.selectedId() }}</dd>
+                </dl>
+                <pre>{{ store.detail()?.versions | json }}</pre>
+                @if (store.detail()?.failure) {
+                  <pre class="error">{{ store.detail()?.failure }}</pre>
+                }
+                <details>
+                  <summary>Frozen generation prompt</summary>
+                  <pre>{{ store.detail()?.prompt || 'Unavailable' }}</pre>
+                </details>
+              </details>
+              <details>
+                <summary>Complete trial record</summary>
+                <pre>{{ trial | json }}</pre>
+              </details>
+              <button mat-stroked-button (click)="showTrialArtifacts(trial.number)">
+                Browse trial artifacts
+              </button>
+            </ng-template></mat-tab
+          ></mat-tab-group
+        >
+      </mat-card-content></mat-card
+    >
+  }
+</ng-template>

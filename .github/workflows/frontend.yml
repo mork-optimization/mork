@@ -1,0 +1,65 @@
+name: Frontend
+
+on:
+  push:
+    paths:
+      - "template/frontend/**"
+      - "example-tsp/frontend/**"
+      - "example-tsp/src/main/resources/static/**"
+      - "template/src/main/resources/static/**"
+      - ".github/workflows/frontend.yml"
+      - "core/src/main/java/es/urjc/etsii/grafo/**"
+      - "common/src/main/java/es/urjc/etsii/grafo/**"
+      - "autoconfig/src/main/java/es/urjc/etsii/grafo/autoconfig/**"
+  pull_request:
+    paths:
+      - "template/frontend/**"
+      - "example-tsp/frontend/**"
+      - "example-tsp/src/main/resources/static/**"
+      - "template/src/main/resources/static/**"
+      - ".github/workflows/frontend.yml"
+      - "core/src/main/java/es/urjc/etsii/grafo/**"
+      - "common/src/main/java/es/urjc/etsii/grafo/**"
+      - "autoconfig/src/main/java/es/urjc/etsii/grafo/autoconfig/**"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: template/frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: template/frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build:static
+      - run: npm run verify:static
+      - name: Production browser smoke test
+        run: npm run test:browser
+        env:
+          MORK_STATIC_ROOT: ../src/main/resources/static
+          MORK_BROWSER: /usr/bin/google-chrome
+      - run: npm run typecheck:tsp
+      - run: npm run test:tsp
+      - run: npm run build:tsp
+      - run: npm run verify:tsp
+      - name: TSP solution browser smoke test
+        run: npm run test:browser
+        env:
+          MORK_STATIC_ROOT: ../../example-tsp/src/main/resources/static
+          MORK_TSP_VIEW: "1"
+          MORK_BROWSER: /usr/bin/google-chrome
+      - name: Verify committed Spring assets
+        working-directory: .
+        run: |
+          git diff --exit-code -- template/src/main/resources/static example-tsp/src/main/resources/static
+          test -z "$(git ls-files --others --exclude-standard -- template/src/main/resources/static example-tsp/src/main/resources/static)"

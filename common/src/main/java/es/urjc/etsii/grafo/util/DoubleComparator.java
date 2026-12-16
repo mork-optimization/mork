@@ -29,6 +29,11 @@ public class DoubleComparator {
         DoubleComparator.epsilon = epsilon;
     }
 
+    /** Return the configured absolute and relative comparison tolerance. */
+    public static double getPrecision() {
+        return epsilon;
+    }
+
     /**
      * Test two doubles for equality, uses default error margin
      *

@@ -1,186 +1,132 @@
 package es.urjc.etsii.grafo.bmssc.create;
 
+import es.urjc.etsii.grafo.annotations.AutoconfigConstructor;
+import es.urjc.etsii.grafo.annotations.RealParam;
+import es.urjc.etsii.grafo.bmssc.Main;
 import es.urjc.etsii.grafo.bmssc.model.BMSSCInstance;
 import es.urjc.etsii.grafo.bmssc.model.sol.AssignMove;
 import es.urjc.etsii.grafo.bmssc.model.sol.BMSSCSolution;
-import es.urjc.etsii.grafo.annotations.AutoconfigConstructor;
-import es.urjc.etsii.grafo.annotations.RealParam;
+import es.urjc.etsii.grafo.bmssc.util.BMSSCUtil;
 import es.urjc.etsii.grafo.create.Constructive;
 import es.urjc.etsii.grafo.metrics.Metrics;
+import es.urjc.etsii.grafo.util.Context;
+import es.urjc.etsii.grafo.util.TimeControl;
 import es.urjc.etsii.grafo.util.random.RandomManager;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-
 public class BMSSCGRASPConstructor extends Constructive<BMSSCSolution, BMSSCInstance> {
+    private final double alpha;
 
-    private double a;
-
-    private float margin;
-
-    /**
-     * GRASP Constructor
-     * @param alpha Randomness, adjusts the candidate list size.
-     *                   Takes values between [0,1] being 1 --> totally random, 0 --> full greedy.
-     *                   Special Values:
-     *                   MIN_VALUE (Generate a random value each construction, and keep it until the solution is built)
-     *                   MAX_VALUE (Generate a random value each time we read it, this way it will take different values in the same construction)
-     */
     @AutoconfigConstructor
-    public BMSSCGRASPConstructor(
-            @RealParam(min = 0, max = 1) double alpha
-    ){
-        assert alpha == Double.MIN_VALUE || alpha == Double.MAX_VALUE || (alpha >= 0d && alpha <= 1d);
-        a = (alpha == Double.MIN_VALUE)? RandomManager.getRandom().nextDouble() : alpha;
+    public BMSSCGRASPConstructor(@RealParam(min = 0, max = 1) double alpha) {
+        if (!Double.isFinite(alpha) || alpha < 0 || alpha > 1) throw new IllegalArgumentException("Invalid alpha: " + alpha);
+        this.alpha = alpha;
     }
 
     @Override
     public BMSSCSolution construct(BMSSCSolution solution) {
-        var ins = solution.getInstance();
-        var r = RandomManager.getRandom();
-
-        assert solution.getInstance().k > 1 && solution.getInstance().n > 1;
-
-        // Assign a random point to the first cluster
-        int firstPoint = r.nextInt(ins.n);
-        new AssignMove(solution, firstPoint, 0).execute(solution);
-
-        // Assign a point to each remaining cluster
-        for (int j = 1; j < ins.k; j++) {
-
-            double globalMax = 0;
-            int point = -1;
-
-            for (int n = 0; n < ins.n; n++) {
-
-                if (solution.isAssigned(n))
-                    continue;
-
-                double localMin = Double.MAX_VALUE;
-                for (int l = 0; l < j; l++) {
-                    double distanceToPoint = ins.distance(solution.getCluster(l).iterator().next(), n);
-                    if (distanceToPoint < localMin)
-                        localMin = distanceToPoint;
-                }
-
-
-                if (localMin > globalMax) {
-                    globalMax = localMin;
-                    point = n;
+        var instance = solution.getInstance();
+        if (solution.getNotAssignedPoints().size() != instance.n) {
+            throw new IllegalArgumentException("Construction requires an empty solution");
+        }
+        // Prepare a complete fallback so cancellation does not require another quota rebuild.
+        var fallback = TimeControl.isEnabled() ? completeQuotas(solution) : null;
+        if (fallback != null) {
+            assert Context.validate(fallback);
+        }
+        var result = BMSSCUtil.withPartialSolution(() -> {
+            seed(solution);
+            if (!TimeControl.isTimeUp() && !solution.getNotAssignedPoints().isEmpty()) {
+                // Reuse primitive buffers instead of rebuilding n*k move objects after every assignment.
+                var costs = new double[Math.multiplyExact(instance.n, instance.k)];
+                var candidates = new int[costs.length];
+                while (!solution.getNotAssignedPoints().isEmpty() && !TimeControl.isTimeUp()) {
+                    int candidate = select(solution, costs, candidates);
+                    if (candidate < 0) break;
+                    new AssignMove(solution, candidate % instance.n, candidate / instance.n).execute(solution);
                 }
             }
-
-            assert point != -1;
-            var move = new AssignMove(solution, point, j);
-            move.execute(solution);
-        }
-
-        List<PointDistance> pd = generateCandidateList(solution);
-
-        while (!pd.isEmpty()) {
-
-            double min = pd.get(0).cost;
-            double max = pd.get(pd.size() - 1).cost;
-            double umbral = min + (a == Double.MAX_VALUE? RandomManager.getRandom().nextDouble() : a ) * (max - min);
-
-            int indexTope;
-            for (indexTope = 0; indexTope < pd.size(); indexTope++) {
-
-                if (pd.get(indexTope).cost > umbral)
-                    break;
-            }
-            PointDistance chosen = pd.remove(r.nextInt(indexTope));
-            var assignMove = new AssignMove(solution, chosen.point, chosen.cluster);
-            assignMove.execute(solution);
-            //solution.assign(chosen.point, chosen.cluster, chosen.cost);
-
-            pd = updateCandidateList(solution, pd, chosen.cluster);
-
-        }
-
-        solution.notifyUpdate();
-        Metrics.addCurrentObjectives(solution);
-        return solution;
+            if (fallback != null && !solution.feasibleClusterSizes()) return fallback;
+            return completeQuotas(solution);
+        });
+        if (!result.feasibleClusterSizes()) throw new IllegalStateException("Construction did not fill cluster quotas");
+        assert result == fallback || Context.validate(result);
+        Metrics.addCurrentObjectives(result);
+        return result;
     }
 
-
-    private List<PointDistance> generateCandidateList(BMSSCSolution solution) {
-        var ins = solution.getInstance();
-        List<PointDistance> candidateList = new ArrayList<>(ins.n);
-
-        for (int i = 0; i < ins.n; i++) {
-
-            if (solution.isAssigned(i))
-                continue;
-
-            PointDistance temp = new PointDistance(i, new double[ins.k]);
-
-            for (int k = 0; k < ins.k; k++) {
-                assert !solution.isFullCluster(k);
-                temp.othercosts[k] = solution.cachedAssignCost(i, k);
+    private void seed(BMSSCSolution solution) {
+        if (TimeControl.isTimeUp()) return;
+        var instance = solution.getInstance();
+        var seeds = new int[instance.k];
+        seeds[0] = RandomManager.getRandom().nextInt(instance.n);
+        new AssignMove(solution, seeds[0], 0).execute(solution);
+        for (int cluster = 1; cluster < instance.k; cluster++) {
+            double maximum = Double.NEGATIVE_INFINITY;
+            int chosen = -1;
+            for (int point = 0; point < instance.n; point++) {
+                if (TimeControl.isTimeUp()) return;
+                if (solution.isAssigned(point)) continue;
+                double minimum = Double.POSITIVE_INFINITY;
+                for (int c = 0; c < cluster; c++) {
+                    minimum = Math.min(minimum, instance.distance(seeds[c], point));
+                }
+                if (minimum > maximum) {
+                    maximum = minimum;
+                    chosen = point;
+                }
             }
-
-            candidateList.add(temp.refresh());
+            seeds[cluster] = chosen;
+            new AssignMove(solution, chosen, cluster).execute(solution);
         }
-
-        Collections.sort(candidateList);
-        return candidateList;
     }
 
+    private int select(BMSSCSolution solution, double[] costs, int[] candidates) {
+        var instance = solution.getInstance();
+        double min = Double.POSITIVE_INFINITY, max = Double.NEGATIVE_INFINITY;
+        for (int cluster = 0; cluster < instance.k; cluster++) {
+            if (TimeControl.isTimeUp()) return -1;
+            if (solution.isFullCluster(cluster)) continue;
+            for (int point = 0; point < instance.n; point++) {
+                if ((point & 63) == 0 && TimeControl.isTimeUp()) return -1;
+                if (solution.isAssigned(point)) continue;
+                double cost = solution.assignDelta(point, cluster);
+                costs[cluster * instance.n + point] = cost;
+                min = Math.min(min, cost);
+                max = Math.max(max, cost);
+            }
+        }
+        double limit = min + alpha * (max - min);
+        int count = 0;
+        for (int cluster = 0; cluster < instance.k; cluster++) {
+            if (TimeControl.isTimeUp()) return -1;
+            if (solution.isFullCluster(cluster)) continue;
+            for (int point = 0; point < instance.n; point++) {
+                if ((point & 63) == 0 && TimeControl.isTimeUp()) return -1;
+                if (solution.isAssigned(point)) continue;
+                int candidate = cluster * instance.n + point;
+                if (Main.OBJ.isBetterOrEqual(costs[candidate], limit)) candidates[count++] = candidate;
+            }
+        }
+        return candidates[RandomManager.getRandom().nextInt(count)];
+    }
+
+    private BMSSCSolution completeQuotas(BMSSCSolution solution) {
+        // Cancellation must still return a complete feasible solution, without another greedy scan.
+        if (solution.feasibleClusterSizes()) return solution;
+        var instance = solution.getInstance();
+        int[] assignments = solution.getPointAssignments();
+        int[] sizes = new int[instance.k];
+        for (int c = 0; c < instance.k; c++) sizes[c] = solution.getClusterSize(c);
+        int cluster = 0;
+        for (int point = 0; point < instance.n; point++) {
+            if (solution.isAssigned(point)) continue;
+            while (sizes[cluster] == instance.getClusterSize(cluster)) cluster++;
+            assignments[point] = cluster;
+            sizes[cluster]++;
+        }
+        return new BMSSCSolution(instance, assignments);
+    }
 
     @Override
-    public String toString() {
-        return "BMSSCGRASPConstructor{" +
-                "a=" + a +
-                ", margin=" + margin +
-                '}';
-    }
-
-    private List<PointDistance> updateCandidateList(BMSSCSolution solution, List<PointDistance> oldList, int cluster) {
-
-        boolean isFull = solution.isFullCluster(cluster);
-        for (PointDistance item : oldList) {
-
-            // Update the cost of the updated cluster, refresh mininum cost and best cluster
-            item.othercosts[cluster] = isFull ? Double.MAX_VALUE : solution.cachedAssignCost(item.point, cluster);
-            if (cluster == item.cluster)
-                item.refresh();
-        }
-
-        // Some points may have updated their best cluster, resort.
-        Collections.sort(oldList);
-        return oldList;
-    }
-
-    private static class PointDistance implements Comparable<PointDistance> {
-
-        int point;
-        double cost;
-        int cluster = -1;
-
-        double[] othercosts;
-
-        PointDistance(int point, double[] othercosts) {
-            this.point = point;
-            this.othercosts = othercosts;
-        }
-
-        @Override
-        public int compareTo(PointDistance pointDistance) {
-            return Double.compare(cost, pointDistance.cost);
-        }
-
-        PointDistance refresh() {
-            cost = Double.MAX_VALUE;
-            for (int i = 0; i < othercosts.length; i++) {
-                if (othercosts[i] < cost) {
-                    cost = othercosts[i];
-                    cluster = i;
-                }
-            }
-            assert cost < Double.MAX_VALUE;
-            return this;
-        }
-    }
+    public String toString() { return "BMSSCGRASPConstructor{alpha=" + alpha + "}"; }
 }

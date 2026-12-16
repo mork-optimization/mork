@@ -1,5 +1,9 @@
 package es.urjc.etsii.grafo.executors;
 
+import es.urjc.etsii.grafo.metrics.timing.TimeStatsService;
+import es.urjc.etsii.grafo.metrics.timing.TimeStatsExecution;
+import es.urjc.etsii.grafo.util.ExecutionJournalUtil;
+import es.urjc.etsii.grafo.util.TimeStatsUtil;
 import es.urjc.etsii.grafo.algorithms.Algorithm;
 import es.urjc.etsii.grafo.annotations.InheritedComponent;
 import es.urjc.etsii.grafo.config.SolverConfig;
@@ -7,6 +11,8 @@ import es.urjc.etsii.grafo.events.MorkEventPublisher;
 import es.urjc.etsii.grafo.events.types.ErrorEvent;
 import es.urjc.etsii.grafo.events.types.InstanceProcessingEndedEvent;
 import es.urjc.etsii.grafo.events.types.SolutionGeneratedEvent;
+import es.urjc.etsii.grafo.events.types.WorkUnitStartedEvent;
+import es.urjc.etsii.grafo.monitoring.NormalExperimentRunState;
 import es.urjc.etsii.grafo.exception.ExceptionHandler;
 import es.urjc.etsii.grafo.exceptions.DefaultExceptionHandler;
 import es.urjc.etsii.grafo.experiment.Experiment;
@@ -60,6 +66,9 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
     protected final MorkEventPublisher eventPublisher;
     protected final ResultStore<S, I> resultStore;
     protected final ResultsSerializerListener<S, I> resultsSerializer;
+    protected final NormalExperimentRunState<S, I> runState;
+
+    protected final TimeStatsService timeStats;
 
     private final ExceptionHandler<S, I> exceptionHandler;
 
@@ -90,7 +99,6 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
      * @param exceptionHandlers      list of exception handlers available
      * @param referenceResultManager reference result manager
      */
-    @SuppressWarnings({"unchecked"}) // due to current decideImplementation required cast
     protected Executor(
             Optional<SolutionValidator<S, I>> validator,
             Optional<TimeLimitCalculator<S, I>> timeLimitCalculator,
@@ -101,7 +109,7 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
             ReferenceResultManager referenceResultManager,
             MorkEventPublisher eventPublisher,
             ResultStore<S, I> resultStore,
-            ResultsSerializerListener<S, I> resultsSerializer) {
+            ResultsSerializerListener<S, I> resultsSerializer, TimeStatsService timeStats, NormalExperimentRunState<S, I> runState) {
         this.timeLimitCalculator = timeLimitCalculator;
         this.solverConfig = solverConfig;
         this.exceptionHandler = decideImplementation(exceptionHandlers, DefaultExceptionHandler.class);
@@ -113,6 +121,8 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
         this.eventPublisher = eventPublisher;
         this.resultStore = resultStore;
         this.resultsSerializer = resultsSerializer;
+        this.timeStats = timeStats;
+        this.runState = runState;
     }
 
     public abstract void executeExperiment(Experiment<S, I> experiment, List<String> instancePaths, long startTimestamp);
@@ -142,8 +152,8 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
         try (var ignored = eventPublisher.mute()) {
             for (var algorithm : experiment.algorithms()) {
                 for (int i = 0; i < repetitions; i++) {
-                    var workUnit = new WorkUnit<>(experiment.name(), instancePath, algorithm, i);
-                    var result = doWork(workUnit, warmupConfig.getMaxMillis());
+                    var workUnit = new WorkUnit<>(UUID.randomUUID(), experiment.name(), instancePath, algorithm, i);
+                    var result = doWork(workUnit, warmupConfig.getMaxMillis(), false);
                     if (!result.success()) {
                         throw new IllegalStateException("JVM warm-up failed for experiment %s, instance %s, algorithm %s"
                                 .formatted(experiment.name(), instancePath, algorithm.getName()));
@@ -171,7 +181,7 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
      * @param workUnit Minimum unit of work, cannot be divided further.
      */
     protected WorkUnitResult<S, I> doWork(WorkUnit<S, I> workUnit) {
-        return doWork(workUnit, 0);
+        return doWork(workUnit, 0, true);
     }
 
     /**
@@ -179,81 +189,98 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
      *
      * @param workUnit             Minimum unit of work, cannot be divided further.
      * @param overrideMaxMillis    if positive, override the regular time limit with this duration in milliseconds
+     * @param recordTiming         false for warm-up executions
      */
-    protected WorkUnitResult<S, I> doWork(WorkUnit<S, I> workUnit, long overrideMaxMillis) {
+    protected WorkUnitResult<S, I> doWork(WorkUnit<S, I> workUnit, long overrideMaxMillis, boolean recordTiming) {
+        if (recordTiming) {
+            ExecutionJournalUtil.awaitComparisonAdmission();
+            runState.started(workUnit);
+        }
+        return recordResult(computeResult(workUnit, overrideMaxMillis, recordTiming), recordTiming);
+    }
+
+    private Long executionLimit(WorkUnit<S, I> workUnit, I instance, long overrideMaxMillis) {
+        if (overrideMaxMillis > 0) return overrideMaxMillis;
+        Long frozen = ExecutionJournalUtil.timeLimit(workUnit.instancePath());
+        if (frozen != null) return frozen;
+        if (timeLimitCalculator.isEmpty()) return null;
+        return timeLimitCalculator.get().timeLimitInMillis(instance, workUnit.algorithm());
+    }
+
+    private WorkUnitResult<S, I> computeResult(WorkUnit<S, I> workUnit, long overrideMaxMillis, boolean recordTiming) {
+        if (ExecutionJournalUtil.enabled()) ExecutionJournalUtil.phase(workUnit.resultId().toString(), "LOADING",
+                Long.getLong("mork.execution.phase-timeout", 300_000L), java.util.Map.of("instance", workUnit.instancePath(), "algorithm", workUnit.algorithm().getName(), "measured", recordTiming, "iteration", Integer.toString(workUnit.i()), "seed", solverConfig.getSeed() + workUnit.i()));
         S solution = null;
-        I instance = this.instanceManager.getInstance(workUnit.instancePath());
+        I instance = null;
         Algorithm<S, I> algorithm = workUnit.algorithm();
-        boolean timeControlEnabled = false;
 
         long startTime = UNDEF_TIME, endTime = UNDEF_TIME;
 
+        var resultId = workUnit.resultId();
         try {
-            // Preparate current work unit
-            Context.Configurator.resetRandom(solverConfig, workUnit.i());
-            if (overrideMaxMillis > 0) {
-                TimeControl.setMaxExecutionTime(overrideMaxMillis, TimeUnit.MILLISECONDS);
-                TimeControl.start();
-                timeControlEnabled = true;
-            } else if (this.timeLimitCalculator.isPresent()) {
-                long maxDuration = this.timeLimitCalculator.get().timeLimitInMillis(instance, algorithm);
-                TimeControl.setMaxExecutionTime(maxDuration, TimeUnit.MILLISECONDS);
-                TimeControl.start();
-                timeControlEnabled = true;
-            }
-
-            if (solverConfig.isMetrics()) {
-                Metrics.enableMetrics();
-                Metrics.resetMetrics();
-            }
-
-            if(solverConfig.isTimeStats()){
-                Metrics.enableTimeStats();
-            } else {
-                Metrics.disableTimeStats();
-            }
-
-            // Do real work
-            startTime = System.nanoTime();
-            solution = algorithm.algorithm(instance);
-            endTime = System.nanoTime();
-
-            // Prepare work unit results and cleanup
-            endTimeControl(timeControlEnabled, workUnit);
-            timeControlEnabled = false;
-            Context.validate(solution);
-
-            long timeToTarget = solution.getLastModifiedTime() - startTime;
-            long executionTime = endTime - startTime;
-            var timeData = Context.Configurator.getAndResetTimeEvents();
-            var metrics = Metrics.areMetricsEnabled()? Metrics.getCurrentThreadMetrics() : null;
-            return WorkUnitResult.ok(workUnit, instance.getId(), solution, executionTime, timeToTarget, metrics, timeData);
-        } catch (Exception e) {
-            long totalTime = UNDEF_TIME;
-            if(startTime != UNDEF_TIME){
-                if(endTime == UNDEF_TIME){
-                    endTime = System.nanoTime();
+            instance = this.instanceManager.getInstance(workUnit.instancePath());
+            if (recordTiming) eventPublisher.publish(new WorkUnitStartedEvent(resultId, workUnit.experimentName(), instance.getId(), algorithm.getName(), workUnit.i() + 1, solverConfig.getSeed() + workUnit.i()));
+            var recorder = recordTiming ? timeStats.open(new TimeStatsExecution(
+                    resultId, workUnit.experimentName(), workUnit.instancePath(), instance.getId(),
+                    algorithm.getName(), workUnit.i(), solverConfig.getSeed() + workUnit.i())) : null;
+            try (var timing = TimeStatsUtil.bind(recorder)) {
+                Context.Configurator.resetRandom(solverConfig, workUnit.i());
+                Long limitMillis = executionLimit(workUnit, instance, overrideMaxMillis);
+                if (solverConfig.isMetrics()) {
+                    Metrics.enableMetrics();
+                    Metrics.resetMetrics();
                 }
-                totalTime = endTime - startTime;
+
+                // Synchronous journal writes must not consume the algorithm's time budget.
+                long phaseTimeout = Long.getLong("mork.execution.phase-timeout", 300_000L);
+                if (ExecutionJournalUtil.enabled()) {
+                    ExecutionJournalUtil.phase(resultId.toString(), "RUNNING",
+                            limitMillis == null ? phaseTimeout : Math.max(1, limitMillis),
+                            Map.of("instance", workUnit.instancePath(), "instanceId", instance.getId(), "algorithm", algorithm.getName()));
+                }
+                if (limitMillis != null) {
+                    TimeControl.setMaxExecutionTime(limitMillis, TimeUnit.MILLISECONDS);
+                    TimeControl.start();
+                }
+                startTime = System.nanoTime();
+                try {
+                    solution = algorithm.algorithm(instance);
+                } finally {
+                    endTime = System.nanoTime();
+                    endTimeControl(limitMillis != null, workUnit);
+                }
+
+                ExecutionJournalUtil.phase(resultId.toString(), "VALIDATING", phaseTimeout, Map.of());
+                Context.validate(solution);
+                long timeToTarget = solution.getLastModifiedTime() - startTime;
+                var metrics = Metrics.areMetricsEnabled() ? Metrics.getCurrentThreadMetrics() : null;
+                return WorkUnitResult.ok(resultId, workUnit, instance.getId(), solution, endTime - startTime, timeToTarget, metrics);
             }
-            if (timeControlEnabled && TimeControl.isEnabled()) {
-                endTimeControl(true, workUnit);
-            }
-            exceptionHandler.handleException(workUnit.experimentName(), workUnit.i(), e, Optional.ofNullable(solution), instance, workUnit.algorithm());
+        } catch (Exception e) {
+            long totalTime = startTime == UNDEF_TIME ? UNDEF_TIME : endTime - startTime;
+            String name = instance == null ? org.apache.commons.io.FilenameUtils.getName(workUnit.instancePath()) : instance.getId();
+            var failed = WorkUnitResult.failure(resultId, workUnit, name, totalTime, UNDEF_TIME);
+            if (recordTiming) runState.issue("ERROR", "COMPUTATION", e, resultId, workUnit.experimentName());
             eventPublisher.publish(new ErrorEvent(e));
-            var timeData = Context.Configurator.getAndResetTimeEvents();
-            return WorkUnitResult.failure(workUnit, instance.getId(), totalTime, UNDEF_TIME, timeData);
+            if (instance != null) exceptionHandler.handleException(workUnit.experimentName(), workUnit.i(), e, Optional.ofNullable(solution), instance, workUnit.algorithm());
+            return failed;
         }
+    }
+
+    private WorkUnitResult<S, I> recordResult(WorkUnitResult<S, I> result, boolean measured) {
+        result = ExecutionJournalUtil.withMetadata(result);
+        ExecutionJournalUtil.result(result, measured, solverConfig.getSeed() + Integer.parseInt(result.iteration()));
+        if (measured) {
+            resultStore.store(result);
+            runState.completed(result);
+            eventPublisher.publish(new SolutionGeneratedEvent(result));
+        }
+        return result;
     }
 
     protected void processWorkUnitResult(WorkUnitResult<S, I> r, ProgressBar pb) {
         pb.step();
-        if(r.success()){
-            io.exportSolution(r, SolutionExportFrequency.ALL);
-        }
-
-        resultStore.store(r);
-        eventPublisher.publish(new SolutionGeneratedEvent(r));
+        if(r.success()) exportSolution(r, SolutionExportFrequency.ALL);
         if (log.isDebugEnabled()) {
             log.debug(String.format("%4s.  T(s): %8.3f  TTB(s): %8.3f  %s", r.iteration(), nanosToSecs(r.executionTime()), nanosToSecs(r.timeToTarget()), r.solution()));
         }
@@ -269,6 +296,7 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
         } catch (RuntimeException e) {
             log.error("Per-instance result serialization failed for experiment {}", experimentName, e);
             eventPublisher.publish(new ErrorEvent(e));
+            runState.issue("WARNING", "EXPORT", e, null, experimentName);
         }
     }
 
@@ -297,7 +325,7 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
         }
         // replace best iteration number with generic text to avoid overwriting the corresponding work unit result
         var modifiedWorkUnit = WorkUnitResult.copyBestAlg(r);
-        io.exportSolution(modifiedWorkUnit, SolutionExportFrequency.BEST_PER_ALG_INSTANCE);
+        exportSolution(modifiedWorkUnit, SolutionExportFrequency.BEST_PER_ALG_INSTANCE);
     }
 
     protected void exportInstanceSolution(WorkUnitResult<S, I> r) {
@@ -307,7 +335,16 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
         }
         // replace best iteration number and algorithm name with generic text to avoid overwriting the corresponding work unit result
         var modifiedWorkUnit = WorkUnitResult.copyBestInstance(r);
-        io.exportSolution(modifiedWorkUnit, SolutionExportFrequency.BEST_PER_INSTANCE);
+        exportSolution(modifiedWorkUnit, SolutionExportFrequency.BEST_PER_INSTANCE);
+    }
+
+    private void exportSolution(WorkUnitResult<S, I> result, SolutionExportFrequency frequency) {
+        try {
+            io.exportSolution(result, frequency);
+        } catch (RuntimeException e) {
+            runState.issue("WARNING", "EXPORT", e, result.resultId(), result.experimentName());
+            eventPublisher.publish(new ErrorEvent(e));
+        }
     }
 
 
@@ -326,12 +363,14 @@ public abstract class Executor<S extends Solution<S, I>, I extends Instance> {
             for (var alg : experiment.algorithms()) {
                 var list = new ArrayList<WorkUnit<S, I>>();
                 for (int i = 0; i < repetitions; i++) {
-                    var workUnit = new WorkUnit<>(experiment.name(), instancePath, alg, i);
+                    var id = runState.workId(experiment.name(), instancePath, alg.getName(), i);
+                    if (id == null) continue;
+                    var workUnit = new WorkUnit<>(id, experiment.name(), instancePath, alg, i);
                     list.add(workUnit);
                 }
-                algWorkUnits.put(alg, list);
+                if (!list.isEmpty()) algWorkUnits.put(alg, list);
             }
-            workUnits.put(instancePath, algWorkUnits);
+            if (!algWorkUnits.isEmpty()) workUnits.put(instancePath, algWorkUnits);
         }
         return workUnits;
     }

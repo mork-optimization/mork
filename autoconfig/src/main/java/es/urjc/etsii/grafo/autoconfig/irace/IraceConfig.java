@@ -10,12 +10,19 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 @ConfigurationProperties(prefix = "irace")
 public class IraceConfig {
-    public static final int DEFAULT_API_EVALUATION_HISTORY_LIMIT = 10_000;
-
     private boolean enabled;
     private boolean auc = false;
     private boolean timecontrol = false;
-    private int apiEvaluationHistoryLimit = DEFAULT_API_EVALUATION_HISTORY_LIMIT;
+    private String initialConfigurationsFile;
+    private boolean ablation = true;
+    private boolean rejectExecutionErrors;
+
+    public String getInitialConfigurationsFile() { return initialConfigurationsFile; }
+    public void setInitialConfigurationsFile(String value) { initialConfigurationsFile = value; }
+    public boolean isAblation() { return ablation; }
+    public void setAblation(boolean value) { ablation = value; }
+    public boolean isRejectExecutionErrors() { return rejectExecutionErrors; }
+    public void setRejectExecutionErrors(boolean value) { rejectExecutionErrors = value; }
 
     /**
      * Is irace enabled?
@@ -65,26 +72,5 @@ public class IraceConfig {
      */
     public void setTimecontrol(boolean timecontrol) {
         this.timecontrol = timecontrol;
-    }
-
-    /**
-     * Maximum number of individual evaluations retained for the autoconfig REST API.
-     *
-     * @return evaluation history limit
-     */
-    public int getApiEvaluationHistoryLimit() {
-        return apiEvaluationHistoryLimit;
-    }
-
-    /**
-     * Configure the maximum number of evaluations retained by the autoconfig REST API.
-     *
-     * @param apiEvaluationHistoryLimit positive history limit
-     */
-    public void setApiEvaluationHistoryLimit(int apiEvaluationHistoryLimit) {
-        if (apiEvaluationHistoryLimit < 1) {
-            throw new IllegalArgumentException("irace.api-evaluation-history-limit must be positive");
-        }
-        this.apiEvaluationHistoryLimit = apiEvaluationHistoryLimit;
     }
 }

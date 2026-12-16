@@ -1,5 +1,6 @@
 package es.urjc.etsii.grafo.executors;
 
+import es.urjc.etsii.grafo.metrics.timing.TimeStatsService;
 import es.urjc.etsii.grafo.algorithms.Algorithm;
 import es.urjc.etsii.grafo.algorithms.FMode;
 import es.urjc.etsii.grafo.config.SolverConfig;
@@ -26,6 +27,8 @@ import es.urjc.etsii.grafo.testutil.TestInstance;
 import es.urjc.etsii.grafo.testutil.TestMove;
 import es.urjc.etsii.grafo.testutil.TestSolution;
 import es.urjc.etsii.grafo.util.Context;
+import es.urjc.etsii.grafo.util.ExecutionJournalUtil;
+import es.urjc.etsii.grafo.util.TimeControl;
 import es.urjc.etsii.grafo.util.random.RandomType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -140,6 +143,28 @@ class ExecutorTest {
     }
 
     @Test
+    void rejectsAlgorithmResultBetterThanOptimalDuringFinalValidation() {
+        executor.solverConfig.setRandomType(RandomType.DEFAULT);
+        var algorithm = new Algorithm<TestSolution, TestInstance>("below-optimum") {
+            @Override
+            public TestSolution algorithm(TestInstance instance) {
+                var solution = new TestSolution(instance);
+                solution.setScore(4.0);
+                solution.notifyUpdate();
+                return solution;
+            }
+        };
+        var work = new WorkUnit<>(java.util.UUID.randomUUID(), "exp", "inst1", algorithm, 0);
+
+        var error = assertThrows(AssertionError.class, () -> executor.doWork(work));
+
+        assertTrue(error.getMessage().contains("Solution has improved an optimal value: 5.0 (Test)"));
+        verify(validator).validate(any(TestSolution.class));
+        verify(ioManager, never()).exportSolution(any(), any());
+        assertTrue(resultStore.getResultsForExperiment("exp").isEmpty());
+    }
+
+    @Test
     public void testValidateTTB(){
         var solution = new TestSolution(new TestInstance("inst1"));
 
@@ -179,6 +204,59 @@ class ExecutorTest {
 
         assertEquals(2, algorithm.calls.get());
         verify(ioManager, never()).exportSolution(any(), any());
+        verifyNoInteractions(warmupExecutor.timeStats);
+    }
+
+    @Test
+    void solverClockExcludesJournalWrites() {
+        executor.solverConfig.setRandomType(RandomType.DEFAULT);
+        var algorithm = new CountingAlgorithm("timed") {
+            @Override
+            public TestSolution algorithm(TestInstance instance) {
+                assertTrue(TimeControl.isEnabled());
+                return super.algorithm(instance);
+            }
+        };
+        var work = new WorkUnit<>(java.util.UUID.randomUUID(), "exp", "inst1", algorithm, 0);
+        try (var journal = mockStatic(ExecutionJournalUtil.class)) {
+            journal.when(ExecutionJournalUtil::enabled).thenReturn(true);
+            journal.when(() -> ExecutionJournalUtil.withMetadata(any())).thenAnswer(call -> call.getArgument(0));
+            journal.when(() -> ExecutionJournalUtil.phase(anyString(), anyString(), anyLong(), anyMap()))
+                    .thenAnswer(call -> {
+                        assertFalse(TimeControl.isEnabled(), "Clock running during " + call.getArgument(1));
+                        return null;
+                    });
+            assertTrue(executor.doWork(work, 10, true).success());
+            journal.verify(() -> ExecutionJournalUtil.phase(eq(work.resultId().toString()), eq("RUNNING"), eq(10L), anyMap()));
+        }
+        assertFalse(TimeControl.isEnabled());
+    }
+
+    @Test
+    void timingScopeClosesOnSuccessValidationFailureAndAlgorithmFailure() {
+        executor.solverConfig.setRandomType(RandomType.DEFAULT);
+        var recorder = mock(es.urjc.etsii.grafo.metrics.timing.TimeStatsRecorder.class);
+        when(executor.timeStats.open(any())).thenReturn(recorder);
+        var work = new WorkUnit<>(java.util.UUID.randomUUID(), "exp", "inst1", new CountingAlgorithm("count"), 4);
+        var result = executor.doWork(work);
+        assertTrue(result.success());
+        var metadata = org.mockito.ArgumentCaptor.forClass(es.urjc.etsii.grafo.metrics.timing.TimeStatsExecution.class);
+        verify(executor.timeStats).open(metadata.capture());
+        assertEquals(result.resultId(), metadata.getValue().executionId());
+        assertEquals(executor.solverConfig.getSeed() + 4, metadata.getValue().seed());
+        verify(recorder).close();
+        assertNull(es.urjc.etsii.grafo.util.TimeStatsUtil.current());
+
+        doThrow(new IllegalStateException("invalid solution")).when(validator).validate(any());
+        assertFalse(executor.doWork(new WorkUnit<>(java.util.UUID.randomUUID(), work.experimentName(), work.instancePath(), work.algorithm(), work.i())).success());
+        verify(recorder, times(2)).close();
+        assertNull(es.urjc.etsii.grafo.util.TimeStatsUtil.current());
+
+        var algorithm = mock(Algorithm.class);
+        when(algorithm.algorithm(any())).thenThrow(new IllegalStateException("algorithm failed"));
+        assertFalse(executor.doWork(new WorkUnit<>(java.util.UUID.randomUUID(), "exp", "inst1", algorithm, 5)).success());
+        verify(recorder, times(3)).close();
+        assertNull(es.urjc.etsii.grafo.util.TimeStatsUtil.current());
     }
 
     @Test
@@ -251,11 +329,11 @@ class ExecutorTest {
                 TestMove::getScoreChange
         ));
         var algorithm = new CountingAlgorithm("algorithm");
-        var workUnit = new WorkUnit<>("exp", "inst1", algorithm, 0);
+        var workUnit = new WorkUnit<>(java.util.UUID.randomUUID(), "exp", "inst1", algorithm, 0);
         var candidateSolution = new TestSolution(new TestInstance("inst1"), 1.0);
         var bestSolution = new TestSolution(new TestInstance("inst1"), 2.0);
-        var candidate = WorkUnitResult.ok(workUnit, "inst1", candidateSolution, 1L, 1L, null, List.of());
-        var best = WorkUnitResult.ok(workUnit, "inst1", bestSolution, 1L, 1L, null, List.of());
+        var candidate = WorkUnitResult.ok(java.util.UUID.randomUUID(), workUnit, "inst1", candidateSolution, 1L, 1L, null);
+        var best = WorkUnitResult.ok(java.util.UUID.randomUUID(), workUnit, "inst1", bestSolution, 1L, 1L, null);
         assertEquals(2, evaluations.get());
 
         candidateSolution.setScore(100.0);
@@ -291,7 +369,7 @@ class ExecutorTest {
 
         ) {
             super(solutionValidator, timeLimitCalculator,
-                    io, instanceManager, solverConfig, exceptionHandlers, referenceResultManager, eventPublisher, resultStore, resultsSerializer);
+                    io, instanceManager, solverConfig, exceptionHandlers, referenceResultManager, eventPublisher, resultStore, resultsSerializer, mock(TimeStatsService.class), new es.urjc.etsii.grafo.monitoring.NormalExperimentRunState<>(resultStore, mock(org.springframework.beans.factory.ObjectProvider.class)));
         }
 
         @Override

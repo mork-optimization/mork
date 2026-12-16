@@ -1,0 +1,4 @@
+interface:
+  display_name: "Mork AutoLLM"
+  short_description: "Run, inspect, and diagnose Mork AutoLLM campaigns"
+  default_prompt: "Use $mork-autollm to prepare, run, or inspect an AutoLLM campaign for this Mork project."

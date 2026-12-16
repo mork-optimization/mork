@@ -1,0 +1,192 @@
+:host {
+  display: block;
+  min-height: 100vh;
+  color: var(--mat-sys-on-surface);
+  background: var(--mat-sys-surface-container-lowest);
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  border-bottom: 1px solid var(--mat-sys-outline-variant);
+  background: var(--mat-sys-surface);
+  gap: 0.75rem;
+}
+.logo {
+  width: 2.2rem;
+  height: 2.2rem;
+}
+.brand {
+  font: var(--mat-sys-title-large);
+  font-weight: 700;
+}
+.toolbar-spacer {
+  flex: 1;
+}
+main {
+  width: min(100% - 2rem, 96rem);
+  margin: auto;
+  padding: 1.5rem 0 4rem;
+}
+.status-card,
+.browser,
+.issue,
+.result-detail {
+  margin: 1rem 0;
+}
+.summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(13rem, 1fr);
+  gap: 1rem;
+  align-items: center;
+}
+.summary > div,
+.metrics > div {
+  display: grid;
+  gap: 0.3rem;
+}
+.phase {
+  text-transform: capitalize;
+}
+.eyebrow {
+  font: var(--mat-sys-label-medium);
+  text-transform: uppercase;
+  color: var(--mat-sys-on-surface-variant);
+  letter-spacing: 0.05em;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 1rem;
+  padding: 1.2rem 0;
+}
+.metrics strong {
+  font: var(--mat-sys-headline-small);
+}
+.progress-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.5rem;
+  border-top: 1px solid var(--mat-sys-outline-variant);
+  padding-top: 1rem;
+}
+.progress-item {
+  display: grid;
+  gap: 0.5rem;
+}
+.progress-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font: var(--mat-sys-label-large);
+}
+.status-footnote {
+  color: var(--mat-sys-on-surface-variant);
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 1rem 0;
+}
+.filters mat-form-field {
+  flex: 1;
+  min-width: 12rem;
+}
+.table-scroll {
+  overflow-x: auto;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--mat-sys-body-medium);
+}
+th,
+td {
+  text-align: left;
+  padding: 0.65rem 0.75rem;
+  border-bottom: 1px solid var(--mat-sys-outline-variant);
+  white-space: nowrap;
+}
+th {
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-label-large);
+}
+tr.selected {
+  background: var(--mat-sys-secondary-container);
+}
+.chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+.detail-title {
+  margin: 1.5rem 0 1rem;
+}
+small {
+  color: var(--mat-sys-on-surface-variant);
+  font-size: 0.85rem;
+}
+.error-card {
+  background: var(--mat-sys-error-container);
+  color: var(--mat-sys-on-error-container);
+  margin: 1rem 0;
+}
+.result-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.empty-state {
+  min-height: 8rem;
+  display: grid;
+  place-items: center;
+  color: var(--mat-sys-on-surface-variant);
+  text-align: center;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+@media (max-width: 60rem) {
+  .summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metrics {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .progress-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 42rem) {
+  main {
+    width: calc(100% - 1rem);
+    padding-top: 0.25rem;
+  }
+  .chart-grid,
+  .summary {
+    grid-template-columns: 1fr;
+  }
+  .brand {
+    display: none;
+  }
+  .topbar {
+    gap: 0.25rem;
+    padding: 0 0.5rem;
+  }
+  .logo {
+    width: 1.5rem;
+  }
+  .filters mat-form-field {
+    min-width: 100%;
+  }
+}

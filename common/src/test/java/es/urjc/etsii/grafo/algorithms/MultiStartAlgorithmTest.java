@@ -1,19 +1,27 @@
 package es.urjc.etsii.grafo.algorithms;
 
 import es.urjc.etsii.grafo.algorithms.multistart.MultiStartAlgorithmBuilder;
+import es.urjc.etsii.grafo.config.SolverConfig;
 import es.urjc.etsii.grafo.create.builder.SolutionBuilder;
+import es.urjc.etsii.grafo.exception.InvalidSolutionException;
 import es.urjc.etsii.grafo.solution.Objective;
+import es.urjc.etsii.grafo.solution.SolutionValidator;
+import es.urjc.etsii.grafo.solution.ValidationResult;
 import es.urjc.etsii.grafo.testutil.TestInstance;
 import es.urjc.etsii.grafo.testutil.TestMove;
 import es.urjc.etsii.grafo.testutil.TestSolution;
 import es.urjc.etsii.grafo.util.Context;
 import es.urjc.etsii.grafo.util.TimeControl;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.mock.env.MockEnvironment;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.mockito.Mockito.*;
@@ -25,17 +33,132 @@ class MultiStartAlgorithmTest {
     private static final Objective<?,TestSolution,TestInstance> maxObj = Objective.ofMaximizing("TestMax", TestSolution::getScore, TestMove::getScoreChange);
     private static final Objective<?,TestSolution,TestInstance> minObj = Objective.ofMinimizing("TestMin", TestSolution::getScore, TestMove::getScoreChange);
     private Algorithm<TestSolution, TestInstance> algorithm;
-
-    @BeforeAll
-    static void setupObjectives(){
-        Context.Configurator.setObjectives(maxObj);
-    }
+    private final List<Double> checkedScores = new ArrayList<>();
 
     @SuppressWarnings("unchecked")
     @BeforeEach
     void setUpAlgorithm() {
+        Context.reset();
+        Context.Configurator.setObjectives(maxObj);
         algorithm = Mockito.mock(Algorithm.class);
         when(algorithm.algorithm(testInstance)).thenReturn(testSolution);
+    }
+
+    @AfterEach
+    void cleanUp() {
+        TimeControl.remove();
+        Context.reset();
+    }
+
+    private void requirePositiveScore() {
+        Context.Configurator.setValidator(new SolutionValidator<TestSolution, TestInstance>() {
+            @Override
+            public ValidationResult validate(TestSolution solution) {
+                checkedScores.add(solution.getScore());
+                return solution.getScore() > 0 ? ValidationResult.ok() : ValidationResult.fail("Nonpositive score");
+            }
+        });
+    }
+
+    private TestSolution minimize(int patience) {
+        return new MultiStartAlgorithmBuilder<TestSolution, TestInstance>()
+                .withMaxIterations(10)
+                .withMaxIterationsWithoutImproving(patience)
+                .withObjective(minObj)
+                .build(algorithm).algorithm(testInstance);
+    }
+
+    @Test
+    void onlyPotentialImprovementsNeedValidation() {
+        requirePositiveScore();
+        var starts = List.of(0, 5, 5, 8, 3, -1, 3, 5).iterator();
+        when(algorithm.algorithm(testInstance)).thenAnswer(call -> new TestSolution(testInstance, starts.next()));
+
+        Assertions.assertEquals(3, minimize(3).getScore());
+        Assertions.assertEquals(List.of(0.0, 5.0, 3.0, -1.0), checkedScores);
+    }
+
+    @Test
+    void invalidStartsCannotBlockFeasibleImprovementsOrResetPatience() {
+        requirePositiveScore();
+        when(algorithm.algorithm(testInstance))
+                .thenReturn(new TestSolution(testInstance, 0), new TestSolution(testInstance, 5),
+                        new TestSolution(testInstance, 3), new TestSolution(testInstance, -1));
+
+        Assertions.assertEquals(3, minimize(1).getScore());
+        verify(algorithm, times(4)).algorithm(testInstance);
+    }
+
+    @Test
+    void acceptsFeasibleImprovementThatFinishesAfterExpiryAndStopsRestarting() {
+        requirePositiveScore();
+        when(algorithm.algorithm(testInstance)).thenReturn(new TestSolution(testInstance, 5)).thenAnswer(call -> {
+            TimeControl.setMaxExecutionTime(-1, TimeUnit.NANOSECONDS);
+            TimeControl.start();
+            return new TestSolution(testInstance, 3);
+        });
+
+        Assertions.assertEquals(3, minimize(5).getScore());
+        verify(algorithm, times(2)).algorithm(testInstance);
+    }
+
+    @Test
+    void allInvalidStartsRemainInvalidForFinalValidation() {
+        requirePositiveScore();
+        var result = minimize(2);
+        verify(algorithm, times(3)).algorithm(testInstance);
+        var failure = Assertions.assertThrows(InvalidSolutionException.class, () -> Context.validate(result));
+        Assertions.assertTrue(failure.getMessage().contains("Nonpositive score"));
+    }
+
+    @Test
+    void disablingRestartValidationAppliesOnlyToTheSelectedWrapper() {
+        requirePositiveScore();
+        var unchecked = new MultiStartAlgorithmBuilder<TestSolution, TestInstance>()
+                .withObjective(minObj)
+                .withRestartValidation(false)
+                .withMaxIterations(3)
+                .build(algorithm);
+        var scores = List.of(4, -1, 2).iterator();
+        when(algorithm.algorithm(testInstance)).thenAnswer(call -> {
+            testSolution.setScore(scores.next());
+            return testSolution;
+        });
+
+        var result = unchecked.algorithm(testInstance);
+        Assertions.assertEquals(-1, result.getScore());
+        Assertions.assertThrows(InvalidSolutionException.class, () -> Context.validate(result));
+
+        doReturn(new TestSolution(testInstance, 4), new TestSolution(testInstance, -1)).when(algorithm).algorithm(testInstance);
+        Assertions.assertEquals(4, minimize(1).getScore());
+    }
+
+    @Test
+    void manualWrapperKeepsItsDefaultWhenAutomaticRestartValidationIsOff() {
+        var environment = new MockEnvironment().withProperty("solver.validate-restarts", "false");
+        var solver = Binder.get(environment).bind("solver", SolverConfig.class).get();
+        Context.Configurator.setSolverConfig(solver);
+        requirePositiveScore();
+        when(algorithm.algorithm(testInstance)).thenReturn(new TestSolution(testInstance, 4), new TestSolution(testInstance, -1));
+
+        Assertions.assertFalse(solver.isValidateRestarts());
+        Assertions.assertEquals(4, minimize(1).getScore());
+        Assertions.assertEquals(List.of(4.0, -1.0), checkedScores);
+    }
+
+    @Test
+    void withoutValidatorUsesOnlyTheObjective() {
+        when(algorithm.algorithm(testInstance)).thenReturn(new TestSolution(testInstance, 1), new TestSolution(testInstance, -1));
+        Assertions.assertEquals(-1, minimize(1).getScore());
+    }
+
+    @Test
+    void disablingContextChecksDoesNotOverrideRestartValidation() {
+        requirePositiveScore();
+        Context.Configurator.disableValidation();
+        when(algorithm.algorithm(testInstance)).thenReturn(new TestSolution(testInstance, 1), new TestSolution(testInstance, -1));
+        Assertions.assertEquals(1, minimize(1).getScore());
+        Assertions.assertEquals(List.of(1.0, -1.0), checkedScores);
     }
 
     @Test

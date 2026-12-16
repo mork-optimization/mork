@@ -1,5 +1,6 @@
 package es.urjc.etsii.grafo.config;
 
+import es.urjc.etsii.grafo.util.ConcurrencyUtil;
 import es.urjc.etsii.grafo.util.random.RandomType;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Configuration;
@@ -52,7 +53,7 @@ public class SolverConfig {
     private int nWorkers = -1;
 
     /**
-     * Execute benchmark before starting solver
+     * Reuse or run SciMark in the current JVM before solving. Data is stored in .mork/.benchmark.
      */
     private boolean benchmark = false;
 
@@ -106,6 +107,9 @@ public class SolverConfig {
      * and faster algorithms may be considered worse.
      */
     private boolean autorestart = true;
+
+    /** Validate potential incumbents in automatic wrappers for tuning, AutoLLM and screening. */
+    private boolean validateRestarts = true;
 
     /**
      * Metrics tracking
@@ -197,14 +201,7 @@ public class SolverConfig {
      * @return a int.
      */
     public int getnWorkers() {
-        if (nWorkers < 1) {
-            return defaultWorkerCount(Runtime.getRuntime().availableProcessors());
-        }
-        return nWorkers;
-    }
-
-    static int defaultWorkerCount(int availableProcessors) {
-        return Math.max(1, availableProcessors / 2);
+        return ConcurrencyUtil.resolveWorkerCount(nWorkers, Runtime.getRuntime().availableProcessors());
     }
 
     /**
@@ -323,6 +320,14 @@ public class SolverConfig {
         this.autorestart = autorestart;
     }
 
+    public boolean isValidateRestarts() {
+        return validateRestarts;
+    }
+
+    public void setValidateRestarts(boolean validateRestarts) {
+        this.validateRestarts = validateRestarts;
+    }
+
     public int getMaxDerivationRepetition() {
         return maxDerivationRepetition;
     }
@@ -407,11 +412,6 @@ public class SolverConfig {
         private boolean enabled = false;
 
         /**
-         * Instance path to use for warm-up. If empty, Mork will select one automatically.
-         */
-        private String instancePath = "";
-
-        /**
          * Number of times each algorithm should run on the warm-up instance.
          */
         private int repetitions = 5;
@@ -427,18 +427,6 @@ public class SolverConfig {
 
         public void setEnabled(boolean enabled) {
             this.enabled = enabled;
-        }
-
-        public String getInstancePath() {
-            return instancePath;
-        }
-
-        public void setInstancePath(String instancePath) {
-            this.instancePath = instancePath == null ? "" : instancePath;
-        }
-
-        public boolean hasInstancePath() {
-            return instancePath != null && !instancePath.isBlank();
         }
 
         public int getRepetitions() {

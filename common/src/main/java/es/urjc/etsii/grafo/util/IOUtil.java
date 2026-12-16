@@ -4,6 +4,8 @@ package es.urjc.etsii.grafo.util;
 import org.apache.commons.io.FilenameUtils;
 
 import java.io.File;
+import java.io.Closeable;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -101,6 +103,18 @@ public class IOUtil {
      * @throws java.io.IOException if anything goes wrong
      */
     public static InputStream getInputStreamForIrace(String filename, boolean isJar) throws IOException {
+        InputStream input = findInputStreamForIrace(filename, isJar);
+        if (input != null) {
+            return input;
+        }
+        throw new IOException("IRACE resource not found: " + filename);
+    }
+
+    /**
+     * Find an optional IRACE resource, with the same application override rules
+     * used for the required scenario and runner resources.
+     */
+    public static InputStream findInputStreamForIrace(String filename, boolean isJar) throws IOException {
         String resourcePath = "irace/" + filename;
         if (!isJar) {
             Path override = Path.of("src/main/resources").resolve(resourcePath);
@@ -120,7 +134,7 @@ public class IOUtil {
         if (bundled != null) {
             return bundled;
         }
-        throw new IOException("IRACE resource not found: " + filename);
+        return null;
     }
 
     /**
@@ -282,6 +296,20 @@ public class IOUtil {
         }
 
         return archiver.getEntryInputStream(archivePath, entryPath);
+    }
+
+    /**
+     * Close the containing archive when its returned member stream is closed.
+     * @param input archive member stream
+     * @param owner containing archive
+     * @return stream that closes both resources
+     */
+    public static InputStream closeWithOwner(InputStream input, Closeable owner) {
+        return new FilterInputStream(input) {
+            @Override public void close() throws IOException {
+                try (owner; input) { /* Close the member first, preserving both failures if needed. */ }
+            }
+        };
     }
 
     /**

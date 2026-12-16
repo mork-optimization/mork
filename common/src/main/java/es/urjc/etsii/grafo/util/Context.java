@@ -19,7 +19,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.logging.Logger;
 import java.util.random.RandomGenerator;
-import java.util.random.RandomGeneratorFactory;
 import java.util.stream.Stream;
 
 public class Context {
@@ -47,7 +46,6 @@ public class Context {
             context.validationEnabled = parentValue.validationEnabled;
             context.multiObjective = parentValue.multiObjective;
             context.referenceResultManager = parentValue.referenceResultManager;
-            // context.timeEvents; // do not copy! thread responsible for managing its own events
 
             context.paretoSet = parentValue.paretoSet;
             return context;
@@ -96,6 +94,15 @@ public class Context {
      */
     public static boolean isObjectiveTrackingSuspended() {
         return get().objectiveTrackingSuspensionDepth > 0;
+    }
+
+    /** Check a search candidate without throwing on an ordinary rejection or checking final result metadata. */
+    public static <S extends Solution<S,I>, I extends Instance> boolean passesSolutionValidator(S solution) {
+        ContextData<S,I> ctx = get();
+        if (!ctx.validationEnabled || ctx.validator == null) {
+            return true;
+        }
+        return ctx.validator.validate(solution).isValid();
     }
 
     public static <S extends Solution<S,I>, I extends Instance> boolean validate(S solution){
@@ -197,10 +204,6 @@ public class Context {
         return data;
     }
 
-    public static void addTimeEvent(String clazz, String methodName, long enter, long exit){
-        get().timeEvents.add(new TimeStatsEvent(clazz, methodName, enter, exit));
-    }
-
     /**
      * Dumb class to hold the context data
      */
@@ -215,7 +218,6 @@ public class Context {
         public Objective<?, S, I> mainObjective;
         public SolverConfig solverConfig;
         public BlockConfig blockConfig;
-        public List<TimeStatsEvent> timeEvents = new ArrayList<>();
         public SolutionValidator<S,I> validator;
         public boolean validationEnabled = true;
         public boolean multiObjective;
@@ -269,6 +271,10 @@ public class Context {
         }
 
         public static void setSolverConfig(SolverConfig config){
+            int expected = Integer.getInteger("mork.execution.expected-workers", config.getnWorkers());
+            if (config.getnWorkers() != expected) throw new IllegalStateException("Worker allocation differs from execution preflight");
+            int processors = Runtime.getRuntime().availableProcessors();
+            if (Integer.getInteger("mork.execution.expected-processors", processors) != processors) throw new IllegalStateException("Processor allocation changed since execution preflight");
             get().solverConfig = config;
         }
 
@@ -289,6 +295,10 @@ public class Context {
             ctx.validator = validator;
         }
 
+        public static <S extends Solution<S,I>, I extends Instance> SolutionValidator<S,I> getValidator(){
+            return Context.<S,I>get().validator;
+        }
+
         /**
          * Initialize or reset random only for the current thread
          * @param config solver config
@@ -304,12 +314,7 @@ public class Context {
          * @param seed seed
          */
         public static void resetRandom(RandomType randomType, long seed){
-            var rnd = RandomGeneratorFactory.of(randomType.getJavaName()).create(seed);
-            if(rnd instanceof RandomGenerator.JumpableGenerator jumpableGenerator){
-                Context.Configurator.setRandom(jumpableGenerator);
-            } else {
-                throw new IllegalArgumentException("RandomGenerator %s is not of type JumpableGenerator".formatted(randomType));
-            }
+            setRandom(randomType.create(seed));
         }
 
         public static void setObjectives(Objective<?, ?, ?> objective) {
@@ -335,14 +340,6 @@ public class Context {
             }
         }
 
-        public static List<TimeStatsEvent> getAndResetTimeEvents(){
-            var data = get();
-            var timeEvents = data.timeEvents;
-            data.timeEvents = new ArrayList<>();
-            return timeEvents;
-
-        }
-
         public static void setRefResultManager(ReferenceResultManager referenceResultManager) {
             var ctx = get();
             ctx.referenceResultManager = referenceResultManager;
@@ -365,7 +362,8 @@ public class Context {
         }
 
         /**
-         * Disables validations for the current thread. By default all validations are run.
+         * Disables Context validation checks for the current thread. Multi-start wrappers
+         * use their own restart policy and can still call the installed validator.
          */
         public static void disableValidation(){
             get().validationEnabled = false;

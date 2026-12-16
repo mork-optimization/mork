@@ -17,8 +17,13 @@
         <module>example-tsptw</module>
         <module>example-bmssc</module>
         <module>example-flayouts</module>
+        <module>example-mreflp</module>
         <module>example-graphs</module>
         <module>example-vrpod</module>
+        <module>example-cph</module>
+        <module>example-cwp</module>
+        <module>example-mdp</module>
+        <module>example-mmdp</module>
         <module>common</module>
         <module>moocore-java</module>
         <module>autoconfig</module>
@@ -170,7 +175,6 @@
                 <groupId>org.aspectj</groupId>
                 <artifactId>aspectjrt</artifactId>
                 <version>${aspectj.version}</version>
-                <scope>runtime</scope>
             </dependency>
 
             <dependency>
@@ -201,6 +205,16 @@
     <build>
         <pluginManagement>
             <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <version>${msurefire.version}</version>
+                    <configuration>
+                        <argLine>@{argLine} -Xshare:off -javaagent:${org.mockito:mockito-core:jar}</argLine>
+                        <!-- Child JVM fixtures need ordinary classes, not a repackaged Spring Boot JAR. -->
+                        <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+                    </configuration>
+                </plugin>
                 <plugin>
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
@@ -292,6 +306,8 @@
                 <artifactId>maven-jar-plugin</artifactId>
                 <version>${mjar.version}</version>
                 <configuration>
+                    <!-- Spring Boot repackaging must refresh changed SNAPSHOT dependencies too. -->
+                    <forceCreation>true</forceCreation>
                     <archive>
                         <manifest>
                             <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
@@ -400,6 +416,7 @@
                                         <include>errors/</include>
                                         <include>docs/apidocs/</include>
                                         <include>.benchmark</include>
+                                        <include>.mork/.benchmark</include>
                                         <include>irace.Rdata</include>
                                         <include>parameters.txt</include>
                                         <include>plots.pdf</include>
