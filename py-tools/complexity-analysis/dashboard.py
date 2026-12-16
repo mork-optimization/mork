@@ -2,7 +2,6 @@
 
 import numpy as np
 import pandas as pd
-import panel as pn
 import plotly.graph_objects as go
 from sympy import latex
 
@@ -30,7 +29,7 @@ def short(formula):
     return str(formula.evalf(3))
 
 
-def treemap(components: dict[str, Component]):
+def treemap(components: dict[str, Component], *, compact=False):
     labels, parents, sizes, details = [], [], [], []
     for name, component in components.items():
         data = component.data
@@ -52,6 +51,16 @@ def treemap(components: dict[str, Component]):
         print(f"{component_label(name)} — {short(inclusive_fit.formula)} ms per call "
               f"(MSE {inclusive_fit.mse:.4g})")
 
+    # Mork displays the full comparisons below the charts, so keep its tooltips narrow.
+    estimates = (
+        "Combined MSE %{customdata[6]:.3g}<br>"
+        "Direct MSE %{customdata[8]:.3g}<br>"
+        "Exclusive MSE %{customdata[10]:.3g}"
+    ) if compact else (
+        "Combined (MSE %{customdata[6]:.3g}) %{customdata[7]}<br>"
+        "Direct (MSE %{customdata[8]:.3g}) %{customdata[9]}<br>"
+        "Exclusive (MSE %{customdata[10]:.3g}) %{customdata[11]}"
+    )
     return go.Figure(go.Treemap(
         ids=list(components), labels=labels, parents=parents, values=sizes,
         branchvalues="remainder", maxdepth=5, customdata=details,
@@ -61,9 +70,7 @@ def treemap(components: dict[str, Component]):
             "<b>%{label}</b><br>"
             "Total %{customdata[0]:.3g} ms (%{customdata[1]:.3g} × %{customdata[2]:.3g})<br>"
             "Exclusive %{customdata[3]:.3g} ms (%{customdata[4]:.3g} × %{customdata[5]:.3g})<br>"
-            "Combined (MSE %{customdata[6]:.3g}) %{customdata[7]}<br>"
-            "Direct (MSE %{customdata[8]:.3g}) %{customdata[9]}<br>"
-            "Exclusive (MSE %{customdata[10]:.3g}) %{customdata[11]}<extra></extra>"
+            + estimates + "<extra></extra>"
         ),
     ))
 
@@ -71,6 +78,8 @@ def treemap(components: dict[str, Component]):
 def fit_chart(data: pd.DataFrame, fit: Fit, measurement: str):
     chart = go.Figure()
     label = MEASUREMENT_LABELS[measurement]
+    points = dict(mode="markers", name="Observed", text=data.get("instance"),
+                  marker=dict(size=7, color="#3046ca", opacity=.85))
     if not fit.features:
         chart.add_annotation(text=f"{label} is constant at {fit.coefficients[0]:.5g}", showarrow=False)
         chart.update_xaxes(visible=False)
@@ -79,20 +88,32 @@ def fit_chart(data: pd.DataFrame, fit: Fit, measurement: str):
         feature = fit.features[0]
         x = data[feature]
         grid = pd.DataFrame({feature: np.linspace(x.min(), x.max(), 500)})
-        chart.add_scatter(x=x, y=data[measurement], mode="markers", name="Observed")
-        chart.add_scatter(x=grid[feature], y=evaluate(fit.formula, grid), mode="lines", name="Fitted")
+        chart.add_scatter(x=x, y=data[measurement], **points)
+        chart.add_scatter(x=grid[feature], y=evaluate(fit.formula, grid), mode="lines", name="Fitted",
+                          line=dict(color="#c24b20", width=2.5))
         chart.update_layout(xaxis_title=feature, yaxis_title=label)
     else:
         first, second = fit.features
-        chart.add_scatter3d(x=data[first], y=data[second], z=data[measurement],
-                            mode="markers", name="Observed")
-        chart.add_mesh3d(x=data[first], y=data[second], z=evaluate(fit.formula, data),
-                         opacity=0.65, name="Fitted", showlegend=True)
+        # A triangulation of correlated samples can collapse to a line. Evaluate the
+        # actual fitted expression across both observed feature ranges instead.
+        x = np.linspace(data[first].min(), data[first].max(), 25)
+        y = np.linspace(data[second].min(), data[second].max(), 25)
+        xx, yy = np.meshgrid(x, y)
+        grid = pd.DataFrame({first: xx.ravel(), second: yy.ravel()})
+        z = evaluate(fit.formula, grid).reshape(xx.shape)
+        points["marker"]["size"] = 4
+        chart.add_scatter3d(x=data[first], y=data[second], z=data[measurement], **points)
+        chart.add_surface(x=x, y=y, z=z, colorscale=["#ffc78d", "#d95917"], showscale=False,
+                          opacity=0.65, name="Fitted", showlegend=True)
         chart.update_scenes(xaxis_title=first, yaxis_title=second, zaxis_title=label)
+        # View increasing cost surfaces from the low-value corner to avoid an edge-on view.
+        chart.update_scenes(camera_eye=dict(x=-1.55, y=-1.65, z=1.55))
     return chart
 
 
 def build_dashboard(components: dict[str, Component]):
+    import panel as pn
+
     pn.extension("mathjax", "plotly")
     tree = pn.pane.Plotly(treemap(components), width=620, height=500)
     root = next(name for name, component in components.items() if not component.data.parent.iloc[0])
@@ -104,9 +125,7 @@ def build_dashboard(components: dict[str, Component]):
         name = event["points"][0].get("id", root) if event else root
         component = components[name]
         fits = component.fits[metric]
-        options = {}
-        for index, fit in enumerate(fits):
-            options.setdefault(short(fit.formula), index)
+        options = {f"#{index + 1} → {short(fit.formula)}": index for index, fit in enumerate(fits)}
         ranked = pn.widgets.Select(label="Ranked fits", options=options, width=500)
 
         def details(index):

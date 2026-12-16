@@ -17,8 +17,8 @@ public class PythonUtil {
     public static final String PYTHON_PATH = "python3";
     public static final String PYTHON_PATH_WINDOW = "python.exe";
 
-    public static Process run(boolean venv, String... args) {
-        var command = ArrayUtils.addFirst(args, getPythonPath(venv));
+    public static void run(String interpreter, String... args) {
+        var command = ArrayUtils.addFirst(args, interpreter);
         Process process;
         try {
             process = new ProcessBuilder(command).inheritIO().start();
@@ -30,7 +30,6 @@ public class PythonUtil {
             if (exitCode != 0) {
                 throw new IllegalStateException("Python exited with code " + exitCode + " running " + String.join(" ", command));
             }
-            return process;
         } catch (InterruptedException e) {
             process.destroyForcibly();
             Thread.currentThread().interrupt();
@@ -45,7 +44,7 @@ public class PythonUtil {
         }
         if (!Files.exists(Path.of(VENV_PATH))) {
             log.debug("Creating Python venv at {}", VENV_PATH);
-            run(false, "-m", "venv", VENV_PATH);
+            run(getPythonPath(false), "-m", "venv", VENV_PATH);
         }
         return isWindows ? PYTHON_PATH_WINDOWS_VENV : PYTHON_PATH_VENV;
     }

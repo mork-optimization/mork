@@ -1,6 +1,7 @@
 package es.urjc.etsii.morktests;
 
 import es.urjc.etsii.grafo.autoconfigtests.Main;
+import es.urjc.etsii.grafo.util.PythonUtil;
 import org.apache.commons.io.FileUtils;
 
 import java.io.File;
@@ -17,6 +18,11 @@ public class TestUtils {
     private static final String JAVA_BIN = System.getProperty("java.home") + File.separator + "bin" + File.separator + "java";
     private static final String CLASSPATH = System.getProperty("java.class.path");
     private static final String MAIN_CLASS = Main.class.getName();
+
+    static String toolsPython() {
+        var venv = Path.of("../example-tsptw/venv/bin/python3").toAbsolutePath();
+        return Files.isExecutable(venv) ? venv.toString() : PythonUtil.getPythonPath(false);
+    }
 
     static int runJavaProcess(Duration timeout, String... args) throws IOException, InterruptedException {
         return runJavaProcess(Path.of("."), timeout, args);

@@ -4,14 +4,29 @@ from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache, cached_property
 from itertools import combinations
+from xml.sax.saxutils import escape
 
 import numpy as np
 import pandas as pd
 from scipy.optimize import nnls
 import sympy as sp
+from sympy.printing.mathml import MathMLPresentationPrinter
 
 MEASUREMENTS = ("time", "time_exclusive", "time_count")
 MIN_POINTS = 5
+
+
+class FormulaPrinter(MathMLPresentationPrinter):
+    def _print_Symbol(self, symbol, style="plain"):
+        # CSV headers are literal names, including underscores and trailing digits.
+        # SymPy's MathML printer writes raw XML text nodes.
+        identifier = self.dom.createElement("mi")
+        identifier.appendChild(self.dom.createTextNode(escape(symbol.name)))
+        return identifier
+
+
+def mathml(expression):
+    return FormulaPrinter({"mul_symbol": "dot"}).doprint(expression)
 
 
 @dataclass

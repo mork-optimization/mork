@@ -2,6 +2,30 @@
 
 Mork's Python tools require Python 3.11 or newer with `pip` and `venv`. Running a Java solver alone needs no Python packages.
 
+## Launch tools from the dashboard
+
+Start a solver JAR that includes the current Mork frontend. Run it from the project directory containing your inputs.
+
+```bash
+java -jar MyProblem.jar --tools --server.port=0
+```
+
+Open the localhost URL printed by Mork. The server waits for you to choose a tool. The **Tools** tab in the standard experiment monitor also shows this command, so you can keep monitoring a run while opening a separate workspace.
+
+| Tool | What to provide | What to expect | Direct CLI |
+|---|---|---|---|
+| [Instance selector](../features/instance-selection.md#explore-a-selection-in-mork-tools) | Input pool and percentage | Interactive cluster, correlation, PCA, elbow and silhouette plots, searchable pool, index, CSV, PDFs and diagnostics JSON | `--instance-selector` |
+| [Instance screening](../features/instance-screening.md) | Pool, fixed SOTA JSON, threshold and training percentage | Report, decisions, selection charts for the retained pool and proposed indexes for review. Requires autoconfig and a solution validator. | `--instance-screening` |
+| [Complexity analysis](complexity.md) | Experiment, input and repetitions, or a completed TimeStats recording | Interactive call hierarchy, fitted curves and surfaces, ranked models and parameter estimates | `--complexity-analysis` |
+
+Use files and directories under the launch directory. Each job runs in a separate JVM and writes its tool files to `.mork/tools/<job-id>/`. The workspace shows the latest job, its log and downloads. You can cancel a running job. Starting a new job or restarting the server leaves earlier files on disk.
+
+**Execution scope.** Tools accepts one local job at a time through `/api/tools`. A new complexity recording runs an experiment defined by your solver. The API accepts only these three tools and their input fields. Keep this local service on loopback and avoid exposing it through a proxy. The separate `--irace --follower` mode accepts IRACE evaluations with the integration key for configured instances. A follower cannot launch Tools jobs. For remote screening, see [screening over SSH](../features/instance-screening.md#remote-screening).
+
+## Python environments
+
+For local selection, standalone screening and complexity analysis, Mork creates or reuses `venv` in the launch directory and installs its bundled requirements as needed. Allow time for the first installation. To use a prepared environment without installing anything, add `--tools.python=/absolute/path/to/venv/bin/python` to the server or direct CLI command. For screening, an explicit `--instance-screening.python` takes precedence. Prepare the interpreter on the execution host for SSH and AutoLLM jobs.
+
 | What you want to do | Install |
 |---|---|
 | Select or screen instances, analyze complexity, or plot Pareto fronts | `requirements.txt` |
@@ -21,8 +45,7 @@ python -m pip install -r requirements.txt
 python -m pip check
 ```
 
-- [Automatic instance selection](../features/instance-selection.md) creates or reuses `venv` in the launch directory and installs the bundled user requirements automatically.
-- For [instance screening](../features/instance-screening.md), install the packages on the execution host before taking measurements. Launch Mork from the activated shell with `--instance-screening.python=python`.
+- To run the scripts directly or manage your own interpreter, use the commands above.
 - The [AutoLLM operator helper](../features/autollm.md#backend-discovery-and-operator-helper) uses only the Python standard library. The screening worker still needs the user environment.
 
 ### Analysis and visualization

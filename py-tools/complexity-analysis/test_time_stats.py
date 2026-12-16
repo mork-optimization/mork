@@ -3,6 +3,8 @@
 import csv
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -98,6 +100,47 @@ class TimeStatsTest(unittest.TestCase):
                          {"observedEvents": 2}, {"executions": 2}, {"observedEvents": 2, "flushedEvents": 2}):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 self.load(**override)
+
+    def test_headless_report_keeps_groups_separate_and_protects_inputs(self):
+        self.executions = []
+        self.events = []
+        properties = [("id", "path", "size")]
+        for i in range(1, 7):
+            name = f"case-{i}"
+            properties.append((name, self.root / name, i))
+            for algorithm in ("A", "B"):
+                key = f"{algorithm}-{i}"
+                self.executions.append(("run", key, "exp", name, name, algorithm, 0, 123))
+                duration = i if algorithm == "A" else i * i
+                self.events.append(("run", key, 1, "Root", "run()", 0, duration * 1_000_000))
+        self.write_csv(self.properties, properties)
+        self.load("exp", "A")
+        command = [sys.executable, "-B", str(Path(__file__).with_name("complexity-analysis.py")),
+                   "-i", str(self.root), "-p", str(self.properties), "--report"]
+        report = self.root / "output" / "report.json"
+        charts = self.root / "charts"
+        subprocess.run([*command, report, "--charts", charts], check=True, capture_output=True)
+        groups = json.loads(report.read_text())["groups"]
+        self.assertEqual(["A", "B"], [group["algorithm"] for group in groups])
+        for index, group in enumerate(groups):
+            component, = group["components"]
+            self.assertEqual(component["instances"], 6)
+            self.assertEqual(set(component["fits"]), {"time", "time_count", "time_exclusive"})
+            tree, = group["treemap"]["data"]
+            self.assertEqual(tree["ids"], [component["path"]])
+            self.assertEqual(tree["type"], "treemap")
+            figures = json.loads((charts / str(index) / "0.json").read_text())
+            self.assertEqual(len(figures["time"]), len(component["fits"]["time"]))
+            observed, fitted = figures["time"][0]["data"]
+            self.assertEqual(observed["text"][0], "case-1")
+            self.assertEqual(fitted["mode"], "lines")
+            self.assertIn("constant", figures["time_count"][0]["layout"]["annotations"][0]["text"])
+            self.assertEqual(component["fits"]["time"][0]["parameters"][-1]["term"], "Intercept")
+            self.assertIn("error", component["fits"]["time"][0]["parameters"][0])
+        original = self.properties.read_bytes()
+        result = subprocess.run([*command, self.properties], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(original, self.properties.read_bytes())
 
     def test_unmatched_rows_and_invalid_timings_are_rejected(self):
         for run, execution, start, end, reason in [

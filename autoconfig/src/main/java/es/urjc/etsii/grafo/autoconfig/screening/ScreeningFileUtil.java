@@ -2,7 +2,7 @@ package es.urjc.etsii.grafo.autoconfig.screening;
 
 import es.urjc.etsii.grafo.autoconfig.autollm.AutoLlmFileUtil;
 import es.urjc.etsii.grafo.autoconfig.autollm.execution.DirectoryArchiveUtil;
-import org.springframework.boot.system.ApplicationHome;
+import es.urjc.etsii.grafo.util.ApplicationLauncher;
 import java.io.*;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
@@ -41,22 +41,8 @@ public final class ScreeningFileUtil {
         }
         return host;
     }
-    public static List<String> javaCommand(Class<?> applicationType) {
-        var args = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin/java").toString(), "-da"));
-        File source = applicationSource(applicationType);
-        if (source != null && source.isFile()) {
-            args.addAll(List.of("-jar", source.getAbsolutePath()));
-        } else {
-            var entries = new ArrayList<String>();
-            for (String entry : System.getProperty("java.class.path").split(File.pathSeparator)) {
-                entries.add(Path.of(entry).toAbsolutePath().normalize().toString());
-            }
-            args.addAll(List.of("-cp", String.join(File.pathSeparator, entries), System.getProperty("sun.java.command").split("\\s+", 2)[0]));
-        }
-        return args;
-    }
     public static String artifactHash(Class<?> applicationType) {
-        File source = applicationSource(applicationType);
+        File source = ApplicationLauncher.applicationSource(applicationType);
         if (source != null && source.isFile()) return AutoLlmFileUtil.hash(source.toPath());
         var hashes = new TreeMap<String,String>();
         for (String entry : System.getProperty("java.class.path").split(File.pathSeparator)) {
@@ -70,17 +56,6 @@ public final class ScreeningFileUtil {
     }
     public static Path runPath(Path output, String instance, long seed) {
         return output.resolve("runs").resolve(digest(List.of(instance, seed)) + ".json");
-    }
-    private static File applicationSource(Class<?> applicationType) {
-        // A thin executable JAR can load the importer from a dependency. Its code source
-        // then identifies that dependency, while the launcher still needs the application JAR.
-        String classpath = System.getProperty("java.class.path");
-        String launched = System.getProperty("sun.java.command", "");
-        try {
-            Path entry = Path.of(classpath);
-            if (Files.isRegularFile(entry) && (launched.equals(classpath) || launched.startsWith(classpath + " "))) return entry.toAbsolutePath().toFile();
-        } catch (InvalidPathException ignored) { /* A multi-entry classpath is not one executable JAR. */ }
-        return new ApplicationHome(applicationType).getSource();
     }
     public static Run readRun(Path output, Manifest manifest, Input input, long seed) {
         Path file = runPath(output, input.path(), seed);

@@ -5,6 +5,7 @@ import es.urjc.etsii.grafo.autoconfig.autollm.AutoLlmFileUtil;
 import es.urjc.etsii.grafo.autoconfig.autollm.execution.DirectoryArchiveUtil;
 import es.urjc.etsii.grafo.autoconfig.autollm.execution.WorkloadArchiveUtil;
 import es.urjc.etsii.grafo.util.IOUtil;
+import es.urjc.etsii.grafo.util.ApplicationLauncher;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.*;
@@ -20,7 +21,7 @@ class ScreeningFileUtilTest {
         String classpath = System.getProperty("java.class.path"), launched = System.getProperty("sun.java.command");
         try {
             System.setProperty("java.class.path", jar.toString()); System.setProperty("sun.java.command", jar + " --instance-screening");
-            var command = ScreeningFileUtil.javaCommand(getClass());
+            var command = ApplicationLauncher.javaCommand(getClass());
             assertEquals(List.of("-da", "-jar", jar.toString()), command.subList(1, command.size()));
             assertEquals(AutoLlmFileUtil.hash(jar), ScreeningFileUtil.artifactHash(getClass()));
         } finally { System.setProperty("java.class.path", classpath); System.setProperty("sun.java.command", launched); }

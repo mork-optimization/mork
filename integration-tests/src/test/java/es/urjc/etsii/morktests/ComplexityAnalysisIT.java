@@ -1,6 +1,5 @@
 package es.urjc.etsii.morktests;
 
-import es.urjc.etsii.grafo.util.PythonUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -12,8 +11,36 @@ import java.util.List;
 import static es.urjc.etsii.morktests.TestUtils.runJavaProcess;
 import static es.urjc.etsii.morktests.TestUtils.runProcess;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ComplexityAnalysisIT {
+
+    @Test
+    void recordsRelativeInputsAndReplaysWithoutRunningExperiments(@TempDir Path directory) throws Exception {
+        var input = Files.createDirectory(directory.resolve("instances"));
+        try (var files = Files.newDirectoryStream(Path.of("instancesautoconfig/sleepy"), "*.txt")) {
+            for (var file : files) Files.copy(file, input.resolve(file.getFileName()));
+        }
+        var interpreter = "--tools.python=" + TestUtils.toolsPython();
+        var timeout = Duration.ofMinutes(2);
+        assertEquals(0, runJavaProcess(directory, timeout, interpreter, "--server.port=0",
+                "--event.webserver.stop-on-execution-end=true", "--solver.benchmark=false",
+                "--complexity-analysis", "--complexity.input=instances", "--solver.repetitions=1",
+                "--solver.experiments=ComplexityExperiment"));
+        Path recording;
+        try (var traces = Files.newDirectoryStream(directory.resolve("time-stats"))) {
+            recording = traces.iterator().next();
+        }
+        assertTrue(Files.isRegularFile(recording.resolve("instance_properties.csv")));
+        String report = Files.readString(recording.resolve("complexity.json"));
+        assertTrue(report.contains("\"time_exclusive\""));
+        assertTrue(report.contains("\"ComplexityExperiment\""));
+
+        assertEquals(0, runJavaProcess(directory, timeout, interpreter, "--server.port=0",
+                "--event.webserver.stop-on-execution-end=true", "--instances.path.default=missing",
+                "--complexity-analysis", "--complexity.run=" + recording, "--complexity.output=again.json"));
+        assertEquals(report, Files.readString(directory.resolve("again.json")));
+    }
 
     @Test
     void pythonReadsComponentTimings(@TempDir Path directory) throws Exception {
@@ -26,9 +53,7 @@ public class ComplexityAnalysisIT {
                 "--solver.experiments=.*ComplexityExperiment.*", "--solver.time-stats=true",
                 "--solver.repetitions=2", "--solver.nWorkers=4", "--solver.benchmark=false"));
 
-        var venv = Path.of("../example-tsptw/venv/bin/python3");
-        var python = Files.isExecutable(venv) ? venv.toString() : PythonUtil.getPythonPath(false);
-        assertEquals(0, runProcess(Duration.ofMinutes(1), List.of(python, "-B", "-c", """
+        assertEquals(0, runProcess(Duration.ofMinutes(1), List.of(TestUtils.toolsPython(), "-B", "-c", """
                 import sys
                 from pathlib import Path
                 sys.path.insert(0, "../py-tools/complexity-analysis")

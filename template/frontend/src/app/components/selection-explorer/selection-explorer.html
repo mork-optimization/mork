@@ -1,0 +1,254 @@
+@let data = report();
+@if (screening()) {
+  <h3>Proposed training selection</h3>
+  <p>
+    These charts cover the retained pool. Testing includes all retained instances, including the
+    proposed training set.
+  </p>
+}
+<div class="stats">
+  <div>
+    Selected <strong>{{ selected() }} of {{ data.instances.length }}</strong>
+  </div>
+  <div>
+    Clusters <strong>{{ data.centers.length }}</strong>
+  </div>
+  <div>
+    PCA components
+    <strong>{{
+      data.pca ? data.pca.retained + ' of ' + data.pca.ratios.length : 'Skipped'
+    }}</strong>
+  </div>
+  <div>
+    Mean silhouette
+    <strong>{{
+      data.meanSilhouette === null ? 'Unavailable' : (data.meanSilhouette | number: '1.0-4')
+    }}</strong>
+  </div>
+</div>
+
+<section aria-label="Selection diagnostics">
+  <div class="views" role="group" aria-label="Chart">
+    @for (name of views; track name) {
+      <button type="button" [attr.aria-pressed]="view() === name" (click)="view.set(name)">
+        {{ name }}
+      </button>
+    }
+  </div>
+  @switch (view()) {
+    @case ('Clusters') {
+      @if (axes().length) {
+        <div class="controls">
+          <label
+            >X axis
+            <select [ngModel]="x()" (ngModelChange)="changeX($event)">
+              @for (axis of axes(); track $index) {
+                <option [ngValue]="$index">{{ axis }}</option>
+              }
+            </select>
+          </label>
+          <label
+            >Y axis
+            <select [ngModel]="y()" (ngModelChange)="y.set($event)">
+              @for (axis of axes(); track $index) {
+                @if (x() !== $index) {
+                  <option [ngValue]="$index">{{ axis }}</option>
+                }
+              }
+              <option value="cluster">Cluster ID</option>
+              <option value="histogram">Histogram</option>
+            </select>
+          </label>
+          <p>
+            @if (y() === 'histogram') {
+              Bars count instances in each interval, grouped by cluster.
+            } @else {
+              Diamonds mark selected instances. Rings mark centroids. Click a point to find its row.
+            }
+          </p>
+        </div>
+        @if (!data.pca) {
+          <p>The axes use standardized properties because PCA was skipped.</p>
+        }
+      } @else {
+        <p>
+          No properties vary. All instances share one centroid and tie at distance zero. Selection
+          follows input order.
+        </p>
+      }
+    }
+    @case ('Correlation') {
+      @if (data.properties.length) {
+        <p>
+          Pearson correlation between standardized properties. Blue indicates a positive
+          relationship, orange a negative one.
+        </p>
+      } @else {
+        <p>Correlation is undefined because no property varies.</p>
+      }
+      @if (data.dropped.length) {
+        <p>
+          The selector excluded {{ data.dropped.join(', ') }} because the values were constant after
+          replacing missing or invalid entries with zero.
+        </p>
+      }
+    }
+    @case ('PCA') {
+      @if (data.pca; as pca) {
+        <p>
+          Principal component analysis retained {{ pca.retained }} of
+          {{ pca.ratios.length }} components, explaining
+          <strong>{{ pca.cumulative[pca.retained - 1] | percent: '1.0-2' }}</strong> of the
+          variance. The dashed line marks the {{ data.varianceRatio | percent: '1.0-2' }} target.
+        </p>
+      } @else {
+        <p>
+          PCA requires at least three instances and a varying property. Clustering used the prepared
+          coordinates directly.
+        </p>
+      }
+    }
+    @case ('Elbow') {
+      @if (data.elbow; as elbow) {
+        @if (elbow.selected !== null) {
+          <p>
+            The dashed line marks the elbow at <strong>{{ elbow.selected }} clusters</strong>.
+            Adding clusters beyond this point gives diminishing reductions in distortion.
+          </p>
+        } @else {
+          <p>No elbow was detected. The selector used one cluster.</p>
+        }
+      } @else {
+        <p>
+          The elbow search needs at least four instances and three distinct points. The selector
+          used one cluster.
+        </p>
+      }
+    }
+    @case ('Silhouette') {
+      @if (data.meanSilhouette !== null) {
+        <p>
+          Higher scores indicate better separation. The dashed line marks the mean of
+          {{ data.meanSilhouette | number: '1.0-4' }}. Click a bar or a zero-score dot to inspect an
+          instance.
+        </p>
+      } @else {
+        <p>Silhouette scores require at least two clusters and fewer clusters than instances.</p>
+      }
+    }
+  }
+  @if (figure(); as chart) {
+    <app-tool-plot
+      [figure]="chart"
+      [attr.aria-label]="view() + ' chart'"
+      (selected)="inspectPoint($event)"
+    />
+  }
+</section>
+
+<div class="heading">
+  <h3>Instance pool</h3>
+  <p>Target {{ data.fraction | percent: '1.0-2' }} · Seed {{ data.seed }}</p>
+</div>
+<p>
+  The selector takes one instance per cluster each round, starting with the largest cluster and
+  choosing the closest remaining instance to each centroid. Distance uses all clustering dimensions.
+</p>
+@if (inspected(); as row) {
+  <div class="inspection" role="status">
+    <button type="button" (click)="inspected.set(null)">Close</button>
+    <strong
+      >{{ row.id }} · Cluster {{ row.cluster }} ·
+      {{ row.order === null ? 'Not selected' : 'Pick #' + row.order }}</strong
+    >
+    <code>{{ row.path }}</code>
+    <div class="values">
+      <span>Distance {{ row.distance | number: '1.0-6' }}</span>
+      @if (row.silhouette !== null) {
+        <span>Silhouette {{ row.silhouette | number: '1.0-6' }}</span>
+      }
+      @for (axis of axes(); track $index) {
+        <span>{{ axis }} {{ row.coordinates[$index] | number: '1.0-6' }}</span>
+      }
+    </div>
+  </div>
+}
+<div class="controls filters">
+  <label
+    >Find an instance
+    <input
+      type="search"
+      placeholder="ID or path"
+      [ngModel]="query()"
+      (ngModelChange)="query.set($event)"
+    />
+  </label>
+  <label
+    >Cluster
+    <select [ngModel]="cluster()" (ngModelChange)="cluster.set($event)">
+      <option [ngValue]="null">All clusters</option>
+      @for (center of data.centers; track $index) {
+        <option [ngValue]="$index">Cluster {{ $index }}</option>
+      }
+    </select>
+  </label>
+  <label
+    >Selection
+    <select [ngModel]="scope()" (ngModelChange)="scope.set($event)">
+      <option value="all">All instances</option>
+      <option value="selected">Selected</option>
+      <option value="remaining">Not selected</option>
+    </select>
+  </label>
+</div>
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr>
+        <th>Instance</th>
+        <th>Cluster</th>
+        <th>Distance</th>
+        <th>Silhouette</th>
+        <th>Pick order</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (row of page(); track row) {
+        <tr [class.active]="row === inspected()">
+          <td>
+            <button type="button" [title]="row.path" (click)="inspected.set(row)">
+              {{ row.id || row.path }}
+            </button>
+          </td>
+          <td data-label="Cluster">
+            <i [style.background]="colors[row.cluster]"></i>{{ row.cluster }}
+          </td>
+          <td data-label="Distance">{{ row.distance | number: '1.0-5' }}</td>
+          <td data-label="Silhouette">
+            {{ row.silhouette === null ? '—' : (row.silhouette | number: '1.0-5') }}
+          </td>
+          <td>{{ row.order === null ? '—' : '#' + row.order }}</td>
+        </tr>
+      } @empty {
+        <tr>
+          <td colspan="5">No instances match these filters.</td>
+        </tr>
+      }
+    </tbody>
+  </table>
+</div>
+@if (filtered().length) {
+  <div class="pages">
+    <span>{{ offset() + 1 }}–{{ offset() + page().length }} of {{ filtered().length }}</span>
+    <button type="button" [disabled]="!offset()" (click)="offset.set(offset() - pageSize)">
+      Previous
+    </button>
+    <button
+      type="button"
+      [disabled]="offset() + pageSize >= filtered().length"
+      (click)="offset.set(offset() + pageSize)"
+    >
+      Next
+    </button>
+  </div>
+}

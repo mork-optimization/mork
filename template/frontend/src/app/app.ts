@@ -6,6 +6,7 @@ import { StandardDashboard } from './components/standard-dashboard/standard-dash
 import { TuningDashboard } from './components/tuning-dashboard/tuning-dashboard';
 import { AutoLlmDashboard } from './components/autollm-dashboard/autollm-dashboard';
 import { MonitorStore } from './store/monitor-store';
+import { ToolsDashboard } from './components/tools-dashboard/tools-dashboard';
 
 @Component({
   selector: 'app-root',
@@ -16,6 +17,7 @@ import { MonitorStore } from './store/monitor-store';
     StandardDashboard,
     TuningDashboard,
     AutoLlmDashboard,
+    ToolsDashboard,
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',

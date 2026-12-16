@@ -9,6 +9,7 @@ import es.urjc.etsii.grafo.io.*;
 import es.urjc.etsii.grafo.monitoring.MonitorModeState.Mode;
 import es.urjc.etsii.grafo.orchestrator.AbstractOrchestrator;
 import es.urjc.etsii.grafo.services.ExecutionLifecycleCoordinator;
+import es.urjc.etsii.grafo.services.PythonTools;
 import es.urjc.etsii.grafo.solution.*;
 import es.urjc.etsii.grafo.util.*;
 import org.springframework.boot.ApplicationArguments;
@@ -35,10 +36,12 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
     private final ExecutionLifecycleCoordinator lifecycle;
     private final ApplicationArguments arguments;
     private final Environment environment;
+    private final PythonTools pythonTools;
     public InstanceScreeningOrchestrator(InstanceScreeningConfig settings, InstanceConfiguration inputs, InstanceManager<I> instances,
             AlgorithmBuilderService algorithms, SolutionBuilder<S,I> solutions, Optional<SolutionValidator<S,I>> validator,
             SolverConfig solver, BlockConfig blocks, AutoLlmProcessRunner processes, AutoLlmConfig limits,
-            ExecutionLifecycleCoordinator lifecycle, ApplicationArguments arguments, Environment environment) {
+            ExecutionLifecycleCoordinator lifecycle, ApplicationArguments arguments, Environment environment, PythonTools pythonTools) {
+        this.pythonTools = pythonTools;
         this.settings = settings; this.inputs = inputs; this.instances = instances; this.algorithms = algorithms;
         this.solutions = solutions; this.validator = validator; this.solver = solver; this.blocks = blocks;
         this.processes = processes; this.limits = limits; this.lifecycle = lifecycle; this.arguments = arguments; this.environment = environment;
@@ -84,10 +87,14 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
         if (Files.exists(output.resolve("approved.json"))) throw new IllegalStateException("This selection is approved; use a new directory to rescreen");
         if (validator.isEmpty()) throw new IllegalStateException("Screening requires a SolutionValidator");
         if (settings.sotaFile() == null) throw new IllegalArgumentException("Provide --instance-screening.sota-file=<fixed SOTA JSON>");
-        String python = settings.python();
-        if (python.contains("/") || python.contains("\\")) python = Path.of(python).toAbsolutePath().normalize().toString();
         Path manifestFile = output.resolve("manifest.json");
         Manifest previous = Files.exists(manifestFile) ? AutoLlmFileUtil.read(manifestFile, Manifest.class) : null;
+        String python = settings.python();
+        if (!environment.containsProperty("instance-screening.python")) {
+            python = previous == null || environment.containsProperty("tools.python")
+                    ? pythonTools.prepare() : previous.settings().python();
+        }
+        if (python.contains("/") || python.contains("\\")) python = Path.of(python).toAbsolutePath().normalize().toString();
         var config = settings.freeze(Path.of(settings.sotaFile()).toAbsolutePath().normalize().toString(), output.toString(),
                 python, previous == null ? null : previous.settings(), settings.defaultConfirmationMillis());
         String sota = Files.readString(Path.of(config.sotaFile()));
@@ -147,9 +154,9 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
         writeProposal(output, manifest, decisions);
     }
     private List<String> workerCommand(Path output, Path jobFile) {
-        var command = ScreeningFileUtil.javaCommand(instances.getUserImporterImplementation().getClass());
-        command.add(2, "-Xmx" + limits.execution().heap());
-        command.add(2, "-Dmork.execution.directory=" + output.resolve("execution"));
+        var command = ApplicationLauncher.javaCommand(instances.getUserImporterImplementation().getClass(),
+                "-D" + ExecutionJournalUtil.DIRECTORY_PROPERTY + "=" + output.resolve("execution"),
+                "-Xmx" + limits.execution().heap());
         for (String argument : arguments.getSourceArgs()) {
             String key = argument.split("=", 2)[0].replace("-", "").replace("_", "").toLowerCase();
             if (!argument.startsWith("--") || key.startsWith("instancescreening") || key.startsWith("server.")
@@ -257,7 +264,9 @@ public class InstanceScreeningOrchestrator<S extends Solution<S,I>, I extends In
         AutoLlmFileUtil.write(output.resolve("proposal.json"), new Proposal(manifest.fingerprint(), "PENDING_REVIEW", decisions, files, training.size(), testing.size(), splitFailure));
         ScreeningProgressUtil.update(output, "AWAITING_APPROVAL", Map.of("excluded", trivial, "retained", retained.size(), "inconclusive", inconclusive, "training", training.size(), "testing", testing.size()));
         System.out.println(report);
-        System.out.println("Proposal SHA-256 for explicit user approval: " + AutoLlmFileUtil.hash(output.resolve("proposal.json")));
+        String proposalHash = AutoLlmFileUtil.hash(output.resolve("proposal.json"));
+        ExecutionJournalUtil.write("screening.json", Map.of("proposalSha256", proposalHash, "ready", splitFailure == null));
+        System.out.println("Proposal SHA-256 for explicit user approval: " + proposalHash);
         System.out.println("Report: " + output.resolve("report.md"));
     }
 }

@@ -1,0 +1,190 @@
+:host {
+  display: block;
+  margin-block: 1.5rem;
+  min-width: 0;
+}
+.controls,
+.plots {
+  display: grid;
+  gap: 1rem;
+}
+.controls {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.75fr) minmax(0, 1fr);
+}
+label,
+summary {
+  font: var(--mat-sys-label-large);
+}
+select,
+mat-select {
+  display: block;
+  width: 100%;
+  font: var(--mat-sys-body-medium);
+  border: 1px solid var(--mat-sys-outline);
+  border-radius: 0.4rem;
+  background: white;
+  padding: 0.6rem;
+  margin-top: 0.4rem;
+  text-overflow: ellipsis;
+}
+mat-select {
+  padding-block: 0.35rem;
+}
+mat-select-trigger app-complexity-formula {
+  margin-right: 0.3rem;
+}
+mat-select:focus-visible {
+  outline: 2px solid var(--mat-sys-primary);
+}
+.plots {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-block: 1.25rem;
+}
+section {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--mat-sys-outline-variant);
+  border-radius: 0.8rem;
+  padding: 1rem;
+}
+app-tool-plot,
+.constant {
+  margin-top: auto;
+  height: 22rem;
+}
+section:first-child app-tool-plot {
+  flex: 1 0 22rem;
+}
+.constant {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 1rem;
+  text-align: center;
+}
+.constant strong {
+  font: var(--mat-sys-display-small);
+  color: var(--mat-sys-primary);
+}
+h3 {
+  font: var(--mat-sys-title-medium);
+  margin: 0;
+}
+p,
+.model-heading span {
+  font: var(--mat-sys-body-small);
+  color: var(--mat-sys-on-surface-variant);
+  margin: 0.4rem 0;
+}
+.summary,
+.model-heading {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.summary {
+  background: var(--mat-sys-surface-container-low);
+  padding: 0.75rem 1rem 1rem;
+  border-radius: 0.75rem;
+}
+.summary div:first-child {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.summary strong {
+  font: var(--mat-sys-title-medium);
+}
+.summary app-complexity-formula {
+  font-size: 1.25rem;
+}
+details {
+  border-bottom: 1px solid var(--mat-sys-outline-variant);
+  padding-block: 1rem;
+}
+summary {
+  cursor: pointer;
+}
+table {
+  margin-top: 0.6rem;
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  table-layout: fixed;
+}
+th:first-child:nth-last-child(2) {
+  width: 70%;
+}
+details:nth-last-child(2) th:nth-child(2) {
+  width: 60%;
+}
+td,
+th {
+  padding: 0.4rem;
+  text-align: left;
+}
+td {
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+th {
+  font: var(--mat-sys-label-medium);
+  color: var(--mat-sys-on-surface-variant);
+}
+td:last-child,
+th:last-child {
+  text-align: right;
+}
+.active {
+  background: var(--mat-sys-primary-container);
+}
+button {
+  border: none;
+  color: var(--mat-sys-primary);
+  cursor: pointer;
+  text-align: left;
+  background: none;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  padding: 0;
+}
+button:hover {
+  text-decoration: underline;
+}
+@media (max-width: 56rem) {
+  .controls,
+  .plots {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  section {
+    padding: 0.6rem;
+  }
+  app-tool-plot,
+  .constant {
+    height: 19rem;
+  }
+  .model-heading {
+    gap: 0.4rem;
+  }
+  .summary app-complexity-formula {
+    font-size: 1rem;
+  }
+  mat-option app-complexity-formula {
+    font-size: 0.875rem;
+  }
+  mat-option {
+    padding-inline: 0.5rem;
+  }
+  td,
+  th {
+    font-size: 0.75rem;
+    padding: 0.35rem 0.15rem;
+  }
+  th:first-child:nth-last-child(2) {
+    width: 65%;
+  }
+  details:nth-last-child(2) th:nth-child(2) {
+    width: 49%;
+  }
+}

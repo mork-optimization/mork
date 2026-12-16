@@ -19,6 +19,10 @@ public class InstanceConfiguration {
     private double preliminarPercentage = 0.15;
 
     private String preliminarOutputPath = "output";
+    private String propertiesOutput = "instance_properties.csv";
+
+    public String getPropertiesOutput() { return propertiesOutput; }
+    public void setPropertiesOutput(String path) { propertiesOutput = path; }
 
     private boolean preload = true;
     private boolean preserveIndexOrder;

@@ -37,7 +37,7 @@ import in your favourite IDE and start working!
 
 See [Getting started page](https://docs.mork-optimization.com/dev/quickstart/starting/) in the [Official Documentation](https://docs.mork-optimization.com/dev/) for more details.
 
-For instance screening, complexity analysis and Pareto plots, see [Python tools and installation](https://docs.mork-optimization.com/dev/tools/python/).
+Run `java -jar MyProblem.jar --tools --server.port=0` from your project directory and open the printed local URL to select instances, screen a dataset or analyze complexity. See [Mork Tools and Python setup](docs/tools/python.md) for CLI alternatives, interpreter configuration and Pareto plots.
 
 ## Citing
 

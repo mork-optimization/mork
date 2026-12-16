@@ -3,7 +3,35 @@
 Estimate how the runtime of each algorithm component changes with instance size or other numeric properties.
 The dashboard shows the call hierarchy, time spent in each component and the best-fitting functions.
 
-## Record an experiment
+## Run from Mork
+
+In [Mork Tools](python.md#launch-tools-from-the-dashboard), choose **Complexity analysis** and start a new recording or select the directory of a saved recording. The interactive results appear in the same page. Mork uses the Python dashboard’s Plotly charts and runs the controls in Angular. No additional server is needed.
+
+1. Choose an experiment and algorithm. Click a tile in **Call hierarchy** or use the component list. Hover over a tile for its inclusive and exclusive timings. **Reset view** returns to the full tree.
+2. Choose a measurement, then pick a ranked fit. The number before the arrow is its rank. For example, `#3 →` marks the third fit for this component and measurement. The dot inside a formula means multiplication.
+3. Compare observed instances with the fitted curve. For two properties, drag to rotate the fitted surface. It spans the observed range of each property, including combinations with no observations. Constant measurements show a single value.
+4. Inspect the coefficients, standard errors and mean squared error. **Compare time estimates** shows how the direct fit compares with the exclusive and combined estimates.
+
+Changing the view or refreshing the page reuses the completed analysis. To fit the data again, choose **Saved recording**, enter the TimeStats run directory and click **Analyze recording**. This leaves the original measurements intact and skips solver execution.
+
+The equivalent CLI command runs the configured experiments, records component timings and fits each experiment and algorithm separately.
+
+```bash
+java -jar MyProblem.jar --complexity-analysis --solver.repetitions=5
+```
+
+Mork saves the exact measured inputs' numeric properties as `instance_properties.csv` alongside the trace and `complexity.json` in `time-stats/<run-id>/`. At least one complete numeric property needs five distinct values. Use `--solver.experiments=NAME` to restrict the run and `--complexity.input=instances/` to override the input for every selected experiment.
+
+To fit a completed trace again without executing the solver, pass its directory.
+
+```bash
+java -jar MyProblem.jar --complexity-analysis --complexity.run=time-stats/RUN_ID \
+    --complexity.output=reports/complexity.json
+```
+
+For older recordings, supply `--complexity.properties=PATH` if the matching CSV is missing from both the trace and the launch directory. Use `--complexity.experiment=NAME` or `--complexity.algorithm=NAME` to filter the report. Omitting `--complexity.output` writes or replaces `complexity.json` in the trace directory.
+
+## Record timing and properties separately
 
 Run both commands from the same directory with the same instance configuration. Replace `MyProblem.jar` with your solver JAR.
 
@@ -23,6 +51,8 @@ directory as its input. Legacy solution JSON and per-execution CSV exports are u
 
 ## Open the dashboard
 
+The original standalone Panel interface is available for users running Python directly. Mork Tools provides the same interactive charts within the existing frontend.
+
 Follow the [Python setup instructions](python.md#framework-users). From the Mork checkout, supply the
 properties file and one run directory. Replace the example paths and run ID with your own.
 
@@ -35,6 +65,7 @@ python py-tools/complexity-analysis/complexity-analysis.py \
 If the run contains multiple experiments, add `--experiment NAME`. If that experiment compares several
 algorithms, add `--algorithm NAME`. The tool lists the available names when a choice is required.
 You can analyze another algorithm from the same recording without rerunning the solver.
+For headless use, add `--report complexity.json` to the Python command. This writes a JSON report for all matching experiment and algorithm pairs without starting Panel. The report includes plain text and presentation MathML for the fitted equations. The Mork frontend renders the MathML locally.
 
 ## Read the results
 

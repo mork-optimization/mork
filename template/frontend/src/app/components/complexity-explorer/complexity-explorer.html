@@ -1,0 +1,203 @@
+<div class="controls">
+  <label
+    >Experiment and algorithm
+    <select [ngModel]="groupIndex()" (ngModelChange)="groupIndex.set($event)">
+      @for (item of report().groups; track $index) {
+        <option [ngValue]="$index">{{ item.experiment }} · {{ item.algorithm }}</option>
+      }
+    </select>
+  </label>
+  <label
+    >Component
+    <select
+      [ngModel]="componentIndex()"
+      (ngModelChange)="selectComponent($event)"
+      [title]="component().path"
+    >
+      @for (item of group().components; track $index) {
+        <option [ngValue]="$index">{{ label(item.path) }}</option>
+      }
+    </select>
+  </label>
+  <label
+    >Measurement
+    <select [ngModel]="metric()" (ngModelChange)="metric.set($event)">
+      <option value="time">Time per call (ms)</option>
+      <option value="time_exclusive">Exclusive time per call (ms)</option>
+      <option value="time_count">Calls per execution</option>
+    </select>
+  </label>
+</div>
+
+<div class="plots">
+  <section>
+    <div class="model-heading">
+      <h3>Call hierarchy</h3>
+      <button (click)="selectComponent(root())">Reset view</button>
+    </div>
+    <p>Select a tile to inspect its model. Warmer tiles have higher exclusive time.</p>
+    <app-tool-plot
+      [figure]="tree()"
+      (selected)="selectComponent($event, true)"
+      aria-label="Component timings"
+    />
+  </section>
+  <section>
+    <div class="model-heading">
+      <h3>Observed and fitted</h3>
+      <span>{{ component().instances }} instances</span>
+    </div>
+    <mat-select
+      aria-label="Ranked fits"
+      panelWidth="min(35rem, calc(100vw - 4.5rem))"
+      [value]="rank()"
+      (selectionChange)="rank.set($event.value)"
+    >
+      <mat-select-trigger>
+        <app-complexity-formula
+          [rank]="rank() + 1"
+          [text]="model().formula"
+          [mathml]="model().mathml"
+        />
+      </mat-select-trigger>
+      @for (fit of fits(); track $index) {
+        <mat-option [value]="$index">
+          <app-complexity-formula [rank]="$index + 1" [text]="fit.formula" [mathml]="fit.mathml" />
+        </mat-option>
+      }
+    </mat-select>
+    @if (charts.error()) {
+      <p role="alert">
+        Unable to load model data. <button (click)="charts.reload()">Retry</button>
+      </p>
+    } @else if (charts.value(); as figures) {
+      @if (model().features.length === 0) {
+        <div class="constant">
+          <strong>{{ number(model().parameters[0].coefficient) }}</strong>
+          {{ figures[metric()][rank()].layout?.annotations?.[0]?.text }}
+        </div>
+      } @else {
+        <app-tool-plot
+          [figure]="figures[metric()][rank()]"
+          aria-label="Model predictions and observations"
+        />
+        @if (model().features.length === 2) {
+          <p>Drag to rotate. The surface spans both observed property ranges.</p>
+        }
+      }
+    } @else {
+      <p role="status">Loading observations…</p>
+    }
+  </section>
+</div>
+
+<div class="summary">
+  <div>
+    <p>{{ label(component().path) }}</p>
+    <app-complexity-formula [text]="model().formula" [mathml]="model().mathml" />
+  </div>
+  <div>
+    <p>Mean squared error</p>
+    <strong>{{ number(model().mse) }}</strong>
+  </div>
+</div>
+
+<details open>
+  <summary>Parameters</summary>
+  <table>
+    <thead>
+      <tr>
+        <th>Term</th>
+        <th>Coefficient</th>
+        <th>Standard error</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (item of model().parameters; track $index) {
+        <tr>
+          <td>
+            <app-complexity-formula [text]="item.term" [mathml]="item.mathml" />
+          </td>
+          <td>{{ number(item.coefficient) }}</td>
+          <td>{{ number(item.error) }}</td>
+        </tr>
+      }
+    </tbody>
+  </table>
+</details>
+<details>
+  <summary>Compare time estimates</summary>
+  <p>
+    The combined estimate adds the cost of nested calls to the component’s own time. Each estimate
+    is in milliseconds per call.
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Estimate</th>
+        <th>Model</th>
+        <th>Mean squared error</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Direct</td>
+        <td>
+          <app-complexity-formula
+            [text]="component().fits.time[0].formula"
+            [mathml]="component().fits.time[0].mathml"
+          />
+        </td>
+        <td>{{ number(component().fits.time[0].mse) }}</td>
+      </tr>
+      <tr>
+        <td>Exclusive</td>
+        <td>
+          <app-complexity-formula
+            [text]="component().fits.time_exclusive[0].formula"
+            [mathml]="component().fits.time_exclusive[0].mathml"
+          />
+        </td>
+        <td>{{ number(component().fits.time_exclusive[0].mse) }}</td>
+      </tr>
+      <tr>
+        <td>Combined</td>
+        <td>
+          <app-complexity-formula
+            [text]="component().combined"
+            [mathml]="component().combinedMathml"
+          />
+        </td>
+        <td>{{ number(component().combinedMse) }}</td>
+      </tr>
+    </tbody>
+  </table>
+</details>
+<details>
+  <summary>Ranked fits across {{ component().instances }} instances</summary>
+  <p>Select a model to update the plot and parameters. The ranking favors simpler models.</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Model</th>
+        <th>Mean squared error</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (fit of fits(); track $index) {
+        <tr [class.active]="rank() === $index">
+          <td>
+            <button [attr.aria-pressed]="rank() === $index" (click)="rank.set($index)">
+              <app-complexity-formula
+                [rank]="$index + 1"
+                [text]="fit.formula"
+                [mathml]="fit.mathml"
+              />
+            </button>
+          </td>
+          <td>{{ number(fit.mse) }}</td>
+        </tr>
+      }
+    </tbody>
+  </table>
+</details>

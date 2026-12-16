@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 
 
-def read_trace(directory: Path, experiment=None, algorithm=None):
+def read_trace(directory: Path, experiment=None, algorithm=None, *, multiple=False):
     manifest = directory / "manifest.json"
     if not manifest.is_file():
         raise ValueError(f"Expected a TimeStats run directory containing manifest.json in {directory}. "
@@ -46,7 +46,7 @@ def read_trace(directory: Path, experiment=None, algorithm=None):
 
     for column, selected in (("experiment", experiment), ("algorithm", algorithm)):
         choices = sorted(executions[column].unique())
-        if selected is None and len(choices) == 1:
+        if selected is None and (multiple or len(choices) == 1):
             continue
         if selected not in choices:
             raise ValueError(f"Select --{column} from {choices}")
@@ -110,6 +110,12 @@ def aggregate_calls(executions, events):
 
 def load_measurements(directory: Path, properties: Path, experiment=None, algorithm=None):
     executions, events = read_trace(directory, experiment, algorithm)
+    return measurements(executions, events, properties)
+
+
+def measurements(executions, events, properties):
+    if events.empty:
+        raise ValueError("The selected executions contain no timing events")
     instances = pd.read_csv(properties, dtype={"id": str, "path": str}, keep_default_na=False)
     features = list(instances.columns.drop(["id", "path"]))
     instances = instances.rename(columns={"id": "instance"})

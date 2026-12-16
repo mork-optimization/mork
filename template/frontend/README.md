@@ -4,6 +4,8 @@ Mork frontend, Angular 22.2 standalone application. It automatically selects the
 backend's execution mode:
 
 - Standard experiments use the backend-authoritative REST/STOMP dashboard.
+- `--tools` opens the local selector, screening and complexity analysis workspace. The standard monitor's Tools tab gives the launch command. Use `java -jar MyProblem.jar --tools --server.port=0` with built assets or use port 8080 with `npm start` on localhost:4200.
+- The selector and complexity explorers share `ToolPlot`, which loads Plotly.js when displaying a chart. The selector reads the Python run's `selection-diagnostics.json` for direct selection and the retained pool after screening. The complexity treemap and component figures come from the same Python functions as the standalone Panel dashboard. Keep the Plotly.js version aligned with the one bundled by Python's `plotly` package when updating dependencies.
 - Coordinator `--irace` and `--autoconfig` runs an specific panel.
 - AutoLLM campaigns use a campaign summary, task-focused tabs, and a trial inspector.
 - Worker processes show a lightweight role notice because the coordinator owns the run-wide monitoring state.

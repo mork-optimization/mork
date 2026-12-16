@@ -4,6 +4,8 @@ Screening is an explicit preparation option when a new selection is needed. Conf
 
 ## Dashboard and durable jobs
 
+For a local solver, open [Mork Tools](../tools/python.md#launch-tools-from-the-dashboard) and choose **Instance screening**. Supply the original instance pool, a fixed SOTA JSON file, the fast threshold in milliseconds and the training percentage. Review the report, decisions and proposed membership files. The dashboard provides the [separate approval command](#review-and-approve) with the proposal digest. Use the same JAR from the same working directory. Running a job alone never publishes the indexes.
+
 The AutoLLM dashboard can prepare datasets locally or over SSH before a campaign exists. Choose the execution host, committed project/build/artifact and fixed SOTA, then provide the full original pool and training fraction. The dashboard shows build, warmup, initial measurements, confirmations, selection and approval phases, including completed/total measurement counts and last synchronization. It provides the report, every instance decision and downloadable membership lists for campaign review or optional publication to the approved project dataset library.
 
 For programmatic use, `POST /api/autollm/screenings` accepts:
@@ -81,7 +83,7 @@ Time to best (TTB) is the first time the objective curve reaches the final best 
 
 ## Prepare
 
-Build the chosen example with its autoconfig dependency. Follow the [Python setup for framework users](../tools/python.md#framework-users) on the campaign execution host. Screening checks the prepared interpreter before measurement and never installs packages. Avoid competing measurement jobs.
+Build the chosen example with its autoconfig dependency and a solution validator. For local standalone screening, Mork can prepare its managed Python environment. For a fixed environment or a remote campaign, follow the [Python setup for framework users](../tools/python.md#framework-users) on the execution host and supply the interpreter explicitly. Screening checks that interpreter before measurement and leaves its packages unchanged. Avoid competing measurement jobs.
 
 Verify and record the environment before timing measurements.
 

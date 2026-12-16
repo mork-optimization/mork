@@ -154,6 +154,6 @@ export interface ResultQuery {
   readonly order?: ResultOrder;
 }
 export interface MonitorStatus {
-  readonly mode: 'DETECTING' | 'STANDARD' | 'TUNING' | 'WORKER' | 'UTILITY' | 'AUTOLLM';
+  readonly mode: 'DETECTING' | 'STANDARD' | 'TUNING' | 'WORKER' | 'UTILITY' | 'AUTOLLM' | 'TOOLS';
   readonly eventLogId: string;
 }

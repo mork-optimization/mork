@@ -13,7 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
-import java.util.*;
+import java.util.List;
 
 import static es.urjc.etsii.grafo.events.types.ExecutionEndedEvent.Outcome.*;
 
@@ -25,8 +25,6 @@ public class InstanceProperties<I extends Instance> extends AbstractOrchestrator
     }
 
     private static final Logger log = LoggerFactory.getLogger(InstanceProperties.class);
-    public static final String DEFAULT_OUTPUT_PATH = "instance_properties.csv";
-    public static final Set<String> ignoredProperties = Set.of(Instance.LOAD_TIME_NANOS);
     protected final InstanceManager<I> instanceManager;
     protected final InstanceConfiguration instanceConfiguration;
     protected final MorkEventPublisher eventPublisher;
@@ -67,7 +65,7 @@ public class InstanceProperties<I extends Instance> extends AbstractOrchestrator
         }
         var instancePaths = this.instanceManager.getInstanceSolveOrder("default", false);
         log.info("Analyzing instances...");
-        InstanceSelectionUtil.writeProperties(Path.of(DEFAULT_OUTPUT_PATH), instancePaths, instanceManager);
+        InstanceSelectionUtil.writeProperties(Path.of(instanceConfiguration.getPropertiesOutput()), instancePaths, instanceManager);
         log.info("Instance property CSV written");
     }
 }

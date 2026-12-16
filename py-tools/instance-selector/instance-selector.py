@@ -1,4 +1,5 @@
 import argparse
+import json
 import math
 import os
 import shutil
@@ -22,8 +23,9 @@ from yellowbrick.cluster import KElbowVisualizer, SilhouetteVisualizer
 
 SELECTED_INDEX_FILENAME = "selected_instances.index"
 SELECTED_MANIFEST_FILENAME = "selected_instances.csv"
+DIAGNOSTICS_FILENAME = "selection-diagnostics.json"
 OUTPUT_FILES = ("correlation.pdf", "pca.pdf", "kElbow.pdf", "silhouette.pdf", "pairPlot.pdf",
-                SELECTED_MANIFEST_FILENAME, SELECTED_INDEX_FILENAME)
+                DIAGNOSTICS_FILENAME, SELECTED_MANIFEST_FILENAME, SELECTED_INDEX_FILENAME)
 
 
 def progress(message: str):
@@ -47,12 +49,13 @@ def save_correlation(df: DataFrame, output_path: str):
     plt.title('Correlation between different features')
     plt.savefig(join(output_path, "correlation.pdf"))
     plt.close(fig)
+    return correlation
 
 
-def save_pca(df: DataFrame, output_path: Path, explained_pca_ratio=0.90) -> np.ndarray:
+def save_pca(df: DataFrame, output_path: Path, explained_pca_ratio=0.90):
     if len(df) < 3 or np.allclose(df.to_numpy(), 0):
         progress("Skipping PCA for a small or constant instance pool")
-        return df.to_numpy()
+        return df.to_numpy(), None
     progress("Running principal component analysis (PCA)")
     pca = PCA()
     transformed = pca.fit_transform(df)
@@ -70,15 +73,15 @@ def save_pca(df: DataFrame, output_path: Path, explained_pca_ratio=0.90) -> np.n
     plt.close(fig)
 
     progress(f"PCA retained {count} components from {df.shape[1]} properties")
-    return transformed[:, :count]
+    return transformed[:, :count], dict(ratios=ratios.tolist(), cumulative=cumulative.tolist(), retained=int(count))
 
 
 def elbow_method(df: np.ndarray, output_path: Path, init_kmeans='k-means++', random_state=42, max_iter=1000,
-                 max_n_cluster=15) -> tuple[KMeans, int]:
+                 max_n_cluster=15):
     upper = min(max_n_cluster, len(df) - 1, len(np.unique(df, axis=0)))
     if upper < 3:
         progress("Using one cluster for a small or constant instance pool")
-        return KMeans(n_clusters=1, random_state=random_state, max_iter=max_iter).fit(df), 1
+        return KMeans(n_clusters=1, random_state=random_state, max_iter=max_iter).fit(df), None
     progress(f"Running K-means with the elbow method for 2 to {upper} clusters")
     model = KMeans(init=init_kmeans, random_state=random_state, max_iter=max_iter)
 
@@ -94,12 +97,13 @@ def elbow_method(df: np.ndarray, output_path: Path, init_kmeans='k-means++', ran
 
     n_clusters = visualizer.elbow_value_ or 1
     kmeans = KMeans(n_clusters=n_clusters, init=init_kmeans, random_state=random_state, max_iter=max_iter).fit(df)
-    return kmeans, n_clusters
+    return kmeans, dict(k=visualizer.k_values_, distortion=visualizer.k_scores_,
+                        selected=int(visualizer.elbow_value_) if visualizer.elbow_value_ else None)
 
 
 def save_silhouette(df: np.ndarray, output_path: Path, kmeans: KMeans):
     if kmeans.n_clusters < 2 or kmeans.n_clusters >= len(df):
-        return
+        return None, None
     progress("Generating the silhouette diagram")
     visualizer = SilhouetteVisualizer(kmeans, colors='yellowbrick', force_model=True)
     visualizer.fit(df)
@@ -109,6 +113,7 @@ def save_silhouette(df: np.ndarray, output_path: Path, kmeans: KMeans):
     visualizer.ax.set_xlabel("Silhouette Coefficients")
     visualizer.show(outpath=join(output_path, "silhouette.pdf"))
     plt.close(visualizer.fig)
+    return visualizer.silhouette_samples_, visualizer.silhouette_score_
 
 
 def save_pairplot(df: np.ndarray, output_path: Path, labels):
@@ -125,13 +130,14 @@ def save_pairplot(df: np.ndarray, output_path: Path, labels):
     plt.close(pplot.fig)
 
 
-def select_instances(points: np.ndarray, model: KMeans, size: float) -> list[int]:
+def select_instances(points: np.ndarray, model: KMeans, size: float) -> tuple[list[int], np.ndarray]:
     # Rank only the members of each cluster. Equal distances keep input order.
     clusters = []
+    distances = np.empty(len(points))
     for cluster, center in enumerate(model.cluster_centers_):
         rows = np.flatnonzero(model.labels_ == cluster)
-        distances = np.linalg.norm(points[rows] - center, axis=1)
-        clusters.append(rows[np.argsort(distances, kind="stable")])
+        distances[rows] = np.linalg.norm(points[rows] - center, axis=1)
+        clusters.append(rows[np.argsort(distances[rows], kind="stable")])
     clusters.sort(key=len, reverse=True)
 
     # Pick one row per cluster per round, starting with the largest cluster.
@@ -143,8 +149,8 @@ def select_instances(points: np.ndarray, model: KMeans, size: float) -> list[int
                 break
             chosen.append(int(rows[rank]))
             if len(chosen) == target:
-                return chosen
-    return chosen
+                return chosen, distances
+    return chosen, distances
 
 
 def absolute_load_token(load_token: str) -> str:
@@ -181,7 +187,7 @@ def publish_selection(staging: Path, output: Path, properties: Path):
             raise FileExistsError(f"Refusing to overwrite {target}. Choose a different output directory.")
         shutil.copy2(target, backup / name)
 
-    for name in (SELECTED_MANIFEST_FILENAME, SELECTED_INDEX_FILENAME):
+    for name in (DIAGNOSTICS_FILENAME, SELECTED_MANIFEST_FILENAME, SELECTED_INDEX_FILENAME):
         if not (staging / name).is_file():
             raise FileNotFoundError(f"Selection did not produce {name}")
 
@@ -212,17 +218,34 @@ def generate_selection(original_df, output, size, variance_ratio, seed):
     progress(f"Preparing data for {len(original_df)} instances")
     filtered_df = prepare_df(original_df)
     progress("Calculating property correlations")
-    save_correlation(filtered_df, output)
-    pca_df = save_pca(filtered_df, output, variance_ratio)
-    kmeans, n_clusters = elbow_method(pca_df, output, random_state=seed)
-    progress(f"Assigned instances to {n_clusters} clusters")
-    save_silhouette(pca_df, output, kmeans)
+    correlation = save_correlation(filtered_df, output)
+    pca_df, pca = save_pca(filtered_df, output, variance_ratio)
+    kmeans, elbow = elbow_method(pca_df, output, random_state=seed)
+    progress(f"Assigned instances to {kmeans.n_clusters} clusters")
+    silhouettes, mean_silhouette = save_silhouette(pca_df, output, kmeans)
     progress("Generating the cluster pair plot")
     save_pairplot(pca_df, output, kmeans.labels_)
     progress("Selecting instances by distance to the cluster centroids")
-    chosen_rows = select_instances(pca_df, kmeans, size)
+    chosen_rows, distances = select_instances(pca_df, kmeans, size)
     write_selected_manifest(original_df, chosen_rows, output)
-    progress(f"Selected {len(chosen_rows)} of {len(original_df)} instances from {n_clusters} clusters (target {size:.1%})")
+
+    # Export the actual fitted values, indexed by input row. IDs can repeat across archives.
+    order = {row: index for index, row in enumerate(chosen_rows, 1)}
+    instances = []
+    for i, (identifier, path) in enumerate(original_df[["id", "path"]].itertuples(index=False, name=None)):
+        instances.append(dict(id=identifier, path=absolute_load_token(path), cluster=int(kmeans.labels_[i]),
+                              coordinates=pca_df[i].tolist(), distance=distances[i], order=order.get(i),
+                              silhouette=silhouettes[i] if silhouettes is not None else None))
+    # A synthetic zero column keeps KMeans usable when no property varies.
+    properties = [] if correlation.isna().all().all() else list(filtered_df.columns)
+    diagnostics = dict(schemaVersion=1, fraction=size, seed=seed, varianceRatio=variance_ratio,
+                       properties=properties, dropped=[key for key in original_df if key not in ("id", "path", *properties)],
+                       correlation=correlation.to_numpy(dtype=object, na_value=None).tolist() if properties else [],
+                       pca=pca, elbow=elbow, meanSilhouette=mean_silhouette,
+                       centers=kmeans.cluster_centers_.tolist(), instances=instances)
+    (output / DIAGNOSTICS_FILENAME).write_text(json.dumps(diagnostics, allow_nan=False, separators=(",", ":")),
+                                               encoding="utf-8")
+    progress(f"Selected {len(chosen_rows)} of {len(original_df)} instances from {kmeans.n_clusters} clusters (target {size:.1%})")
     progress(f"Properties used: {list(filtered_df.columns)}")
     progress(f"Selected instances: {original_df.iloc[chosen_rows]['id'].to_list()}")
 
@@ -234,7 +257,7 @@ def main(argv=None):
     parser.add_argument("-p", "--properties", type=Path, default=Path("instance_properties.csv"),
                         help="CSV written by --instance-properties.")
     parser.add_argument("-o", "--output", type=Path, default=Path("output"),
-                        help="Directory for the selection index, manifest and plots.")
+                        help="Directory for the selection index, manifest, diagnostics JSON and plots.")
     parser.add_argument("-s", "--size", type=float, default=0.15,
                         help="Fraction of instances to select for the preliminary set (default 15%%).")
     parser.add_argument("-vr", "--varianceratio", type=float, default=0.90, help="Explained variance ratio.")

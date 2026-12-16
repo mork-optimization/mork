@@ -28,7 +28,7 @@
               "browser": ""
             },
             "browser": "src/main.ts",
-            "allowedCommonJsDependencies": ["@stomp/stompjs"],
+            "allowedCommonJsDependencies": ["@stomp/stompjs", "plotly.js-dist-min"],
             "tsConfig": "tsconfig.app.json",
             "inlineStyleLanguage": "scss",
             "assets": [

@@ -69,6 +69,9 @@ public class Mork {
         configureDeserialization();
         Context.Configurator.setObjectives(multiobjective, objectives);
         SpringApplication application = new SpringApplication(Mork.class);
+        if (java.util.Arrays.asList(args).contains("--tools")) {
+            application.setDefaultProperties(java.util.Map.of("server.address", "127.0.0.1"));
+        }
         application.setBanner(new BannerProvider());
         application.setLogStartupInfo(false);
         try {

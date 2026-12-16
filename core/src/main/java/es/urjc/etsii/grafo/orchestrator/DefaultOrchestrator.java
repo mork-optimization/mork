@@ -24,13 +24,17 @@ import es.urjc.etsii.grafo.services.ExecutionLifecycleCoordinator;
 import es.urjc.etsii.grafo.benchmark.BenchmarkService;
 import es.urjc.etsii.grafo.util.Context;
 import es.urjc.etsii.grafo.util.ExecutionJournalUtil;
+import es.urjc.etsii.grafo.util.IOUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 
 import static es.urjc.etsii.grafo.util.TimeUtil.nanosToSecs;
 
@@ -98,6 +102,11 @@ public class DefaultOrchestrator<S extends Solution<S, I>, I extends Instance> e
      */
     @Override
     public void run(String... args) {
+        runExperiments(null);
+    }
+
+    /** Run analysis on the exact measured inputs after closing the trace, before terminal publication. */
+    void runExperiments(BiConsumer<Path, List<String>> analysis) {
         long startTime = System.nanoTime();
         Throwable failure = null;
         Outcome outcome = Outcome.SUCCEEDED;
@@ -124,14 +133,27 @@ public class DefaultOrchestrator<S extends Solution<S, I>, I extends Instance> e
             var paths = new LinkedHashMap<String, List<String>>();
             for (var experiment : experiments.values()) {
                 var instances = instanceManager.getInstanceSolveOrder(experiment.name());
+                if (analysis != null) {
+                    // Preloading can return relative paths. The properties CSV travels with the trace.
+                    var absolute = new ArrayList<String>(instances.size());
+                    for (String token : instances) absolute.add(IOUtil.absoluteLoadPath(token));
+                    instances = absolute;
+                }
                 verifyWorkloadLimit(solverConfig, instances, experiment.algorithms());
                 paths.put(experiment.name(), instances);
                 runState.plan(experiment, instances, solverConfig.getRepetitions(), solverConfig.getSeed());
             }
+            if (analysis != null) solverConfig.setTimeStats(true);
             timeStats.start();
             executor.startup();
             for(var experiment : experiments.values()){
                 experimentWrapper(experiment, paths.get(experiment.name()));
+            }
+            if (analysis != null) {
+                timeStats.close();
+                var inputs = new LinkedHashSet<String>();
+                for (var experimentPaths : paths.values()) inputs.addAll(experimentPaths);
+                analysis.accept(timeStats.outputDirectory().orElseThrow(), List.copyOf(inputs));
             }
         } catch (RuntimeException | Error e) {
             failure = e;

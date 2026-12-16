@@ -627,6 +627,20 @@
         >
       </ng-template></mat-tab
     >
+    <mat-tab label="Tools">
+      <ng-template matTabContent>
+        <mat-card appearance="outlined" class="browser">
+          <mat-card-content>
+            <h2>Open Mork Tools</h2>
+            <p>Launch instance selection, screening or complexity analysis in a separate local workspace.
+              Your experiment monitor will stay connected to this run.</p>
+            <p>Run this command from the project directory with your solver JAR.</p>
+            <code>java -jar MyProblem.jar --tools --server.port=0</code>
+            <p>Open the local address printed by Mork. You can also analyze a completed TimeStats recording there.</p>
+          </mat-card-content>
+        </mat-card>
+      </ng-template>
+    </mat-tab>
   </mat-tab-group>
 
   @if (store.resultError(); as error) {

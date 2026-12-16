@@ -1,5 +1,6 @@
 """Selection stays valid when runtime screening leaves a small or degenerate pool."""
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -97,6 +98,19 @@ class ScreenedSelectionTest(unittest.TestCase):
             self.assertEqual(len((output / "selected_instances.index").read_text().splitlines()), 3)
             for plot in ("kElbow.pdf", "silhouette.pdf"):
                 self.assertGreater((output / plot).stat().st_size, 0)
+            report = json.loads((output / selector.DIAGNOSTICS_FILENAME).read_text())
+            self.assertEqual(report["correlation"], [[1.]])
+            self.assertEqual(report["pca"]["retained"], 1)
+            self.assertEqual(report["elbow"]["k"], list(range(2, 16)))
+            self.assertEqual(len(report["centers"]), report["elbow"]["selected"])
+            instances = report["instances"]
+            self.assertEqual(len(instances), 20)
+            self.assertAlmostEqual(report["meanSilhouette"], np.mean([row["silhouette"] for row in instances]))
+            chosen = sorted((row for row in instances if row["order"]), key=lambda row: row["order"])
+            self.assertEqual([row["path"] for row in chosen], (output / selector.SELECTED_INDEX_FILENAME).read_text().splitlines())
+            for row in instances:
+                center = report["centers"][row["cluster"]]
+                self.assertAlmostEqual(row["distance"], np.linalg.norm(np.subtract(center, row["coordinates"])))
 
             notes = output / "notes.txt"
             notes.write_text("keep")
@@ -106,6 +120,25 @@ class ScreenedSelectionTest(unittest.TestCase):
             self.assertEqual(len((output / "selected_instances.index").read_text().splitlines()), 1)
             for plot in ("pca.pdf", "kElbow.pdf", "silhouette.pdf"):
                 self.assertFalse((output / plot).exists())
+            small = json.loads((output / selector.DIAGNOSTICS_FILENAME).read_text())
+            self.assertEqual(small["properties"], ["size"])
+            self.assertIsNone(small["pca"])
+            self.assertIsNone(small["elbow"])
+            self.assertIsNone(small["meanSilhouette"])
+
+    def test_constant_report_has_no_fake_property_or_undefined_json_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            properties = output / "properties.csv"
+            properties.write_text("id,path,size,missing\nsame,/a.zip!a,1,\nsame,/a.zip!b,1,\n")
+            selector.main(["-p", str(properties), "-o", directory])
+            report = json.loads((output / selector.DIAGNOSTICS_FILENAME).read_text())
+            self.assertEqual(report["properties"], [])
+            self.assertEqual(report["dropped"], ["size", "missing"])
+            self.assertEqual(report["correlation"], [])
+            self.assertEqual([row["path"] for row in report["instances"]], ["/a.zip!a", "/a.zip!b"])
+            self.assertEqual([row["order"] for row in report["instances"]], [1, None])
+            self.assertIsNone(report["instances"][0]["silhouette"])
 
     def test_pairplot_supports_thirteen_clusters_and_the_full_elbow_range(self):
         for count in (13, 15):
@@ -131,9 +164,9 @@ class ScreenedSelectionTest(unittest.TestCase):
                              **properties})
         with tempfile.TemporaryDirectory() as directory:
             prepared = selector.prepare_df(data)
-            reduced = selector.save_pca(prepared, directory)
+            reduced, _ = selector.save_pca(prepared, directory)
             model, _ = selector.elbow_method(reduced, directory, random_state=1234)
-            rows = selector.select_instances(reduced, model, .15)
+            rows, _ = selector.select_instances(reduced, model, .15)
             selector.write_selected_manifest(data, rows, directory)
             tokens = Path(directory, "selected_instances.index").read_text().splitlines()
             self.assertEqual(len(tokens), int(np.ceil(.15 * count)))
@@ -146,16 +179,20 @@ class ScreenedSelectionTest(unittest.TestCase):
         expected = selector.PCA(n_components=.7).fit_transform(data)
         model = selector.PCA()
         with tempfile.TemporaryDirectory() as directory, patch.object(selector, "PCA", return_value=model) as pca:
-            actual = selector.save_pca(data, directory, .7)
+            actual, details = selector.save_pca(data, directory, .7)
         pca.assert_called_once()
         np.testing.assert_allclose(actual, expected)
+        self.assertEqual(details["retained"], expected.shape[1])
+        np.testing.assert_allclose(details["cumulative"], model.explained_variance_ratio_.cumsum())
 
     def test_round_robin_skips_depleted_clusters_and_keeps_ties_stable(self):
         points = np.array([[3], [1], [-1], [2], [12], [11], [20]])
         model = selector.KMeans(n_clusters=3)
         model.cluster_centers_ = np.array([[0], [10], [20]])
         model.labels_ = np.array([0, 0, 0, 0, 1, 1, 2])
-        self.assertEqual(selector.select_instances(points, model, .9), [1, 5, 6, 2, 4, 3, 0])
+        chosen, distances = selector.select_instances(points, model, .9)
+        self.assertEqual(chosen, [1, 5, 6, 2, 4, 3, 0])
+        np.testing.assert_allclose(distances, [3, 1, 1, 2, 2, 1, 0])
 
     def test_one_instance_can_be_selected_for_training_and_full_testing(self):
         self.select(1, {"n": [10]})

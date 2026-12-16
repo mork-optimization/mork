@@ -1,0 +1,234 @@
+<mat-toolbar>
+  <img src="favicon.svg" alt="Mork" /> <strong>Tools</strong>
+  <span>Local workspace</span>
+</mat-toolbar>
+<main>
+  @if (error()) {
+    <div role="alert">
+      {{ error() }} <button mat-button (click)="refresh()">Refresh status</button>
+    </div>
+  }
+  @if (options(); as config) {
+    <section class="setup">
+      <nav aria-label="Available tools">
+        @for (key of tools; track key) {
+          <button type="button" [attr.aria-pressed]="tool === key" (click)="tool = key">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              @switch (key) {
+                @case ('SELECT') {
+                  <path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 17l3 3 5-6" />
+                }
+                @case ('SCREEN') {
+                  <path d="M3 4h18l-7 9v6l-4 2v-8z" />
+                }
+                @case ('COMPLEXITY') {
+                  <path d="M3 3v18h18 M6 17c7-1 11-5 14-14 M6 13l5-4 3 1 4-5" />
+                }
+              }
+            </svg>
+            {{ names[key] }}
+          </button>
+        }
+      </nav>
+      <form #form="ngForm" (ngSubmit)="launch()">
+        <h1>{{ names[tool] }}</h1>
+        <p>{{ descriptions[tool] }}</p>
+        @if (tool === 'SCREEN' && !config.screening) {
+          <p>
+            Screening requires the Mork autoconfig module and a SolutionValidator in your solver.
+          </p>
+        } @else {
+          @if (tool === 'COMPLEXITY') {
+            <div class="toggle">
+              <label
+                ><input type="radio" name="source" [value]="false" [(ngModel)]="saved" /> New
+                recording</label
+              >
+              <label
+                ><input type="radio" name="source" [value]="true" [(ngModel)]="saved" /> Saved
+                recording</label
+              >
+            </div>
+          }
+          <div class="fields">
+            @if (tool === 'COMPLEXITY' && saved) {
+              <label class="wide"
+                >TimeStats run directory
+                <input
+                  name="run"
+                  [(ngModel)]="run"
+                  required
+                  pattern=".*\S.*"
+                  placeholder="time-stats/RUN_ID"
+                />
+              </label>
+              <label class="wide"
+                >Instance properties CSV (optional)
+                <input
+                  name="properties"
+                  [(ngModel)]="properties"
+                  placeholder="instance_properties.csv beside the recording"
+                />
+              </label>
+            } @else {
+              <label class="wide"
+                >Instance folder or index
+                <input
+                  name="input"
+                  [(ngModel)]="input"
+                  required
+                  pattern=".*\S.*"
+                  placeholder="instances/"
+                />
+              </label>
+              @if (tool === 'COMPLEXITY') {
+                <label
+                  >Experiment
+                  <select name="experiment" [(ngModel)]="experiment" required>
+                    @for (name of config.experiments; track name) {
+                      <option [value]="name">{{ name }}</option>
+                    }
+                  </select>
+                </label>
+                <label
+                  >Repetitions
+                  <input
+                    type="number"
+                    name="repetitions"
+                    required
+                    min="1"
+                    max="10000"
+                    step="1"
+                    [(ngModel)]="repetitions"
+                  />
+                </label>
+              } @else {
+                @if (tool === 'SCREEN') {
+                  <label class="wide"
+                    >Fixed SOTA algorithm (JSON)
+                    <input
+                      name="sota"
+                      required
+                      pattern=".*\S.*"
+                      [(ngModel)]="sota"
+                      placeholder="sota.json"
+                    />
+                  </label>
+                  <label
+                    >Fast threshold (ms)
+                    <input
+                      name="threshold"
+                      type="number"
+                      required
+                      min="0.000001"
+                      step="any"
+                      [(ngModel)]="threshold"
+                    />
+                  </label>
+                }
+                <label
+                  >{{ tool === 'SELECT' ? 'Selection' : 'Training' }} (%)
+                  <input
+                    name="percent"
+                    type="number"
+                    required
+                    min="0.000001"
+                    max="99.999999"
+                    step="any"
+                    [(ngModel)]="percent"
+                  />
+                </label>
+              }
+            }
+          </div>
+          <p class="hint">
+            Use paths inside the directory where you started Mork. Results are saved in
+            <code>.mork/tools/</code>.
+          </p>
+          <button
+            type="submit"
+            mat-flat-button
+            [disabled]="!form.valid || busy() || job()?.state === 'RUNNING'"
+          >
+            {{
+              tool === 'SELECT'
+                ? 'Select instances'
+                : tool === 'SCREEN'
+                  ? 'Screen instances'
+                  : saved
+                    ? 'Analyze recording'
+                    : 'Record and analyze'
+            }}
+          </button>
+        }
+      </form>
+    </section>
+  } @else if (!error()) {
+    <mat-progress-bar mode="indeterminate" aria-label="Loading tools" />
+  }
+  @if (job(); as current) {
+    <section class="result">
+      <header>
+        <h2>{{ names[current.tool] }}</h2>
+        <strong role="status" [class]="current.state">{{ states[current.state] }}</strong>
+        @if (current.state === 'RUNNING') {
+          <button mat-stroked-button [disabled]="busy()" (click)="cancel(current)">
+            Cancel run
+          </button>
+        }
+      </header>
+      @if (current.state === 'RUNNING') {
+        <mat-progress-bar mode="indeterminate" aria-label="Tool running" />
+      }
+      @if (report(); as result) {
+        <app-complexity-explorer [report]="result" [job]="current" />
+      }
+      @if (selection.error()) {
+        <p role="alert">
+          Could not load selection diagnostics. <button (click)="selection.reload()">Retry</button>
+        </p>
+      } @else if (selection.isLoading()) {
+        <mat-progress-bar mode="indeterminate" aria-label="Loading selection diagnostics" />
+      } @else if (selection.value(); as diagnostics) {
+        <app-selection-explorer [report]="diagnostics" [screening]="current.tool === 'SCREEN'" />
+      }
+      <p class="hint">
+        Output directory <code>{{ current.directory }}</code>
+      </p>
+      @if (current.recording) {
+        <p class="hint">
+          TimeStats run directory <code>{{ current.recording }}</code>
+        </p>
+      }
+      @if (preview()) {
+        <details [open]="current.tool === 'SCREEN'">
+          <summary>
+            {{ current.tool === 'SCREEN' ? 'Screening report' : 'Selected instances' }}
+          </summary>
+          <pre>{{ preview() }}</pre>
+        </details>
+      }
+      @if (current.state === 'READY_FOR_REVIEW') {
+        <p>
+          Review the report, decisions and proposed indexes before approval. To publish the indexes,
+          use your solver JAR with the reviewed digest.
+        </p>
+        @if (approval(current)) {
+          <pre>{{ approval(current) }}</pre>
+        }
+      }
+      @if (current.artifacts.length) {
+        <h3>Download files</h3>
+        <div class="links">
+          @for (file of current.artifacts; track file.id) {
+            <a [href]="client.url(current, file.id)">{{ file.filename }}</a>
+          }
+        </div>
+      }
+      <details [open]="current.state === 'RUNNING' || current.state === 'FAILED'">
+        <summary>Execution log</summary>
+        <pre>{{ current.log || 'Starting the solver…' }}</pre>
+      </details>
+    </section>
+  }
+</main>

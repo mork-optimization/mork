@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static es.urjc.etsii.grafo.monitoring.MonitorModeState.Mode.*;
 
@@ -17,6 +18,8 @@ import static es.urjc.etsii.grafo.monitoring.MonitorModeState.Mode.*;
 public class RunOnStart implements CommandLineRunner {
 
     private static final Logger log = LoggerFactory.getLogger(RunOnStart.class);
+    private static final Set<String> AUTOCONFIG_MODES = Set.of("irace", "autoconfig", "follower",
+            "instancescreening", "instancescreeningapprove", "instancescreeningworker");
 
     private final Map<String, AbstractOrchestrator> orchestrators;
     private final MonitorModeState monitorMode;
@@ -46,6 +49,9 @@ public class RunOnStart implements CommandLineRunner {
         AbstractOrchestrator orchestrator = null;
         for(var string: args){
             var name = resolveOrchestratorName(string);
+            if (AUTOCONFIG_MODES.contains(name) && !orchestrators.containsKey(name)) {
+                throw new IllegalArgumentException(string + " requires the autoconfig module");
+            }
             if(orchestrators.containsKey(name)){
                 var selected = orchestrators.get(name);
                 if (orchestrator != null && orchestrator != selected) {
