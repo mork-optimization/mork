@@ -10,6 +10,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from report_files import staged_reports
+
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = ROOT / "benchmarks" / "moocore-java-performance.md"
@@ -33,11 +35,22 @@ def load_stage(argument: str) -> tuple[str, Path, dict[str, Any]]:
 
 
 def java_results(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {
-        result["case_id"]: result
-        for result in payload["results"]
-        if result["runtime"] == "java"
-    }
+    results = {}
+    for result in payload["results"]:
+        if result["runtime"] != "java":
+            continue
+        case_id = result["case_id"]
+        if case_id in results:
+            raise ValueError(f"Duplicate Java measurement for {case_id}")
+        ratio = result.get("ratio_to_moocore")
+        if ratio is not None and (not math.isfinite(ratio) or ratio <= 0):
+            raise ValueError(f"Invalid ratio for {case_id}")
+        results[case_id] = result
+    if not results:
+        raise ValueError("No Java measurements in checkpoint")
+    if not any(row.get("ratio_to_moocore") for row in results.values()):
+        raise ValueError("No matched Java and Python measurements in checkpoint")
+    return results
 
 
 def format_ratio(value: float | None) -> str:
@@ -52,12 +65,9 @@ def operation_groups(results: dict[str, dict[str, Any]]) -> dict[str, list[dict[
 
 
 def ratio_to_moocore(results: dict[str, dict[str, Any]],
-                      operation: str | None = None,
                       operations: set[str] | None = None) -> float | None:
     values = []
     for result in results.values():
-        if operation is not None and result["operation"] != operation:
-            continue
         if operations is not None and result["operation"] not in operations:
             continue
         ratio = result.get("ratio_to_moocore")
@@ -179,7 +189,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     arguments = parser.parse_args()
     stages = [load_stage(argument) for argument in arguments.stage]
-    arguments.output.write_text(generate(stages), encoding="utf-8")
+    with staged_reports(arguments.output) as (report,):
+        report.write_text(generate(stages), encoding="utf-8")
     print(arguments.output)
 
 

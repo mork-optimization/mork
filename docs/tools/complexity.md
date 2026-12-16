@@ -46,6 +46,11 @@ Select a component in the treemap and choose a measurement to inspect the ranked
 | `time_exclusive` | Average milliseconds per call after subtracting directly nested calls on the same thread |
 | `time_count` | Average calls per execution of an instance, including repetitions where the component did not run |
 
-The tool reconstructs calls separately for each execution and thread. It keeps different call paths separate
-and fits functions of one or two instance properties. Inspect the scatter plots and the mean squared error
-to judge how well a fitted function describes your measurements.
+The tool reconstructs calls separately for each execution and thread. It fits functions of one or two
+instance properties to each call path using nonnegative least squares. The candidate functions include
+logarithmic, linear, linearithmic, quadratic, cubic and exponential growth.
+
+The treemap compares a direct fit to total time per call with a combined estimate from exclusive time
+and nested calls. The ranking favors simpler models. A two-property fit needs a 20% reduction in mean
+squared error to outrank a one-property fit. The dashboard always displays the original error.
+Selecting a fit draws its scatter plot and shows the coefficients and estimated standard errors.

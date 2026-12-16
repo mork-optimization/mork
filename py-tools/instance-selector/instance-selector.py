@@ -6,27 +6,18 @@ import tempfile
 from os.path import join
 from pathlib import Path
 
-import pandas as pd  # data manipulation and analysis
-import numpy as np  # working with arrays and matrices
-
-from pandas import DataFrame
-from sklearn import preprocessing  # standardization  of data
-from sklearn.decomposition import PCA  # principal component analysis
-from sklearn.cluster import KMeans  # K-Means clustering
-from sklearn.metrics import pairwise_distances  # Compute the distance matrix between two vectors
-from yellowbrick.cluster import KElbowVisualizer, SilhouetteVisualizer  # elbow method helpers
-
 import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt  # plotting library
+import numpy as np
+import pandas as pd
+from pandas import DataFrame
+from sklearn import preprocessing
+from sklearn.cluster import KMeans
+from sklearn.decomposition import PCA
 
-
-import seaborn as sns  # plotting library
-
-import warnings
-from matplotlib import MatplotlibDeprecationWarning
-warnings.filterwarnings("ignore",category=MatplotlibDeprecationWarning)
-warnings.filterwarnings("ignore",category=FutureWarning)
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import seaborn as sns
+from yellowbrick.cluster import KElbowVisualizer, SilhouetteVisualizer
 
 
 SELECTED_INDEX_FILENAME = "selected_instances.index"
@@ -56,34 +47,34 @@ def save_correlation(df: DataFrame, output_path: str):
     plt.title('Correlation between different features')
     plt.savefig(join(output_path, "correlation.pdf"))
     plt.close(fig)
-    plt.clf()
 
 
-def save_pca(df: DataFrame, output_path: str, explained_pca_ratio=0.90) -> DataFrame:
+def save_pca(df: DataFrame, output_path: Path, explained_pca_ratio=0.90) -> np.ndarray:
     if len(df) < 3 or np.allclose(df.to_numpy(), 0):
         progress("Skipping PCA for a small or constant instance pool")
         return df.to_numpy()
     progress("Running principal component analysis (PCA)")
-    pca = PCA().fit(df)
-    line_data = np.cumsum(pca.explained_variance_ratio_)
-    line_data = np.insert(line_data, 0, 0)
-    plt.bar(np.arange(1, len(pca.explained_variance_ratio_) + 1), pca.explained_variance_ratio_, color='g')
-    plt.plot(np.arange(0, len(line_data)), line_data, marker='D')
-    plt.xlim(0, len(pca.explained_variance_ratio_))
-    plt.axhline(y=explained_pca_ratio, color='black', linestyle='--')
-    plt.xlabel('Number of components')
-    plt.ylabel('Cumulative explained variance')
-    plt.savefig(join(output_path, "pca.pdf"))
-    plt.clf()
+    pca = PCA()
+    transformed = pca.fit_transform(df)
+    ratios = pca.explained_variance_ratio_
+    cumulative = np.cumsum(ratios, dtype=np.float64)
+    # Match sklearn's fractional n_components rule, including exact threshold ties.
+    count = min(len(ratios), np.searchsorted(cumulative, explained_pca_ratio, side="right") + 1)
 
-    sklearn_pca = PCA(n_components=explained_pca_ratio)
-    transformed_data = sklearn_pca.fit_transform(df)
-    progress(f"PCA retained {transformed_data.shape[1]} components from {df.shape[1]} properties")
-    return transformed_data
+    fig, axis = plt.subplots()
+    axis.bar(np.arange(1, len(ratios) + 1), ratios, color="g")
+    axis.plot(np.arange(len(ratios) + 1), np.r_[0, cumulative], marker="D")
+    axis.axhline(y=explained_pca_ratio, color="black", linestyle="--")
+    axis.set(xlabel="Number of components", ylabel="Cumulative explained variance")
+    fig.savefig(join(output_path, "pca.pdf"))
+    plt.close(fig)
+
+    progress(f"PCA retained {count} components from {df.shape[1]} properties")
+    return transformed[:, :count]
 
 
-def elbow_method(df: DataFrame, output_path: str, init_kmeans='k-means++', random_state=42, max_iter=1000,
-                 max_n_cluster=15) -> (KMeans, int):
+def elbow_method(df: np.ndarray, output_path: Path, init_kmeans='k-means++', random_state=42, max_iter=1000,
+                 max_n_cluster=15) -> tuple[KMeans, int]:
     upper = min(max_n_cluster, len(df) - 1, len(np.unique(df, axis=0)))
     if upper < 3:
         progress("Using one cluster for a small or constant instance pool")
@@ -93,20 +84,20 @@ def elbow_method(df: DataFrame, output_path: str, init_kmeans='k-means++', rando
 
     # Yellowbrick 1.5 checks the removed _estimator_type attribute. Both plots use KMeans.
     visualizer = KElbowVisualizer(model, k=(2, upper + 1), timings=False, force_model=True)
-    visualizer.fit(df)  # Fit the data to the visualizer
+    visualizer.fit(df)
     visualizer.finalize()
     visualizer.ax.set_title("")
     visualizer.ax.set_ylabel("Distortion Score")
     visualizer.ax.set_xlabel("Number of clusters")
     visualizer.show(outpath=join(output_path, "kElbow.pdf"))
-    plt.clf()
+    plt.close(visualizer.fig)
 
     n_clusters = visualizer.elbow_value_ or 1
     kmeans = KMeans(n_clusters=n_clusters, init=init_kmeans, random_state=random_state, max_iter=max_iter).fit(df)
     return kmeans, n_clusters
 
 
-def save_silhouette(df: DataFrame, output_path: str, kmeans: KMeans):
+def save_silhouette(df: np.ndarray, output_path: Path, kmeans: KMeans):
     if kmeans.n_clusters < 2 or kmeans.n_clusters >= len(df):
         return
     progress("Generating the silhouette diagram")
@@ -117,10 +108,10 @@ def save_silhouette(df: DataFrame, output_path: str, kmeans: KMeans):
     visualizer.ax.set_ylabel("Cluster ID")
     visualizer.ax.set_xlabel("Silhouette Coefficients")
     visualizer.show(outpath=join(output_path, "silhouette.pdf"))
-    plt.clf()
+    plt.close(visualizer.fig)
 
 
-def save_pairplot(df: DataFrame, output_path: str, labels):
+def save_pairplot(df: np.ndarray, output_path: Path, labels):
     cluster_ids = np.unique(labels)
     palette = dict(zip(cluster_ids, sns.color_palette("husl", n_colors=len(cluster_ids))))
 
@@ -134,48 +125,26 @@ def save_pairplot(df: DataFrame, output_path: str, labels):
     plt.close(pplot.fig)
 
 
-def select_instances(original_df: DataFrame, filtered_df: DataFrame, kmeans: KMeans, labels, n_cluster, size=0.15):
-    distances = pairwise_distances(kmeans.cluster_centers_, filtered_df)
-    distancesToCentroid = []
-    i = 0
-    for c in labels:
-        distancesToCentroid.append(distances[c][i])
-        i += 1
+def select_instances(points: np.ndarray, model: KMeans, size: float) -> list[int]:
+    # Rank only the members of each cluster. Equal distances keep input order.
+    clusters = []
+    for cluster, center in enumerate(model.cluster_centers_):
+        rows = np.flatnonzero(model.labels_ == cluster)
+        distances = np.linalg.norm(points[rows] - center, axis=1)
+        clusters.append(rows[np.argsort(distances, kind="stable")])
+    clusters.sort(key=len, reverse=True)
 
-    clusters = {}
-    clusters["ClusterId"] = labels
-    clusters["Row"] = original_df.index
-    clusters["Instance"] = [name for name in original_df["id"]]
-    clusters["Distances"] = distancesToCentroid
-    cluster_df = pd.DataFrame(clusters)
-
-    sorted_df = []
-
-    for k in range(n_cluster):
-        dfk = cluster_df.loc[cluster_df["ClusterId"] == k]
-        sorted_df.append(dfk.sort_values(by="Distances", ascending=True).to_numpy())
-
-    # Sort by cluster size
-    sorted_df.sort(key=lambda x: -len(x))
-
-    instance_remaining = math.ceil(size * len(labels))
-    preliminary_rows = []
-    aux = [i for i in sorted_df.copy()]
-
-    stopAt = instance_remaining
-    takeFromCluster = 0
-    while takeFromCluster < stopAt:
-        cluster = aux[takeFromCluster % len(aux)]
-        if len(cluster) == 0:
-            stopAt += 1
-        else:
-            row = int(cluster[0][1])
-            preliminary_rows.append(row)
-            aux[takeFromCluster % len(aux)] = np.delete(cluster, 0, 0)
-
-        takeFromCluster += 1
-
-    return preliminary_rows
+    # Pick one row per cluster per round, starting with the largest cluster.
+    target = math.ceil(size * len(points))
+    chosen = []
+    for rank in range(len(clusters[0])):
+        for rows in clusters:
+            if rank >= len(rows):
+                break
+            chosen.append(int(rows[rank]))
+            if len(chosen) == target:
+                return chosen
+    return chosen
 
 
 def absolute_load_token(load_token: str) -> str:
@@ -246,13 +215,12 @@ def generate_selection(original_df, output, size, variance_ratio, seed):
     save_correlation(filtered_df, output)
     pca_df = save_pca(filtered_df, output, variance_ratio)
     kmeans, n_clusters = elbow_method(pca_df, output, random_state=seed)
-    progress(f"Assigning instances to {n_clusters} clusters")
-    labels = kmeans.predict(pca_df)
+    progress(f"Assigned instances to {n_clusters} clusters")
     save_silhouette(pca_df, output, kmeans)
     progress("Generating the cluster pair plot")
-    save_pairplot(pca_df, output, labels)
+    save_pairplot(pca_df, output, kmeans.labels_)
     progress("Selecting instances by distance to the cluster centroids")
-    chosen_rows = select_instances(original_df, pca_df, kmeans, labels, n_clusters, size)
+    chosen_rows = select_instances(pca_df, kmeans, size)
     write_selected_manifest(original_df, chosen_rows, output)
     progress(f"Selected {len(chosen_rows)} of {len(original_df)} instances from {n_clusters} clusters (target {size:.1%})")
     progress(f"Properties used: {list(filtered_df.columns)}")

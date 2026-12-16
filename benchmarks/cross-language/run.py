@@ -22,9 +22,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from report_files import staged_reports
+
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_OUTPUT = ROOT / "benchmarks" / "target" / "cross-language"
 DEFAULT_JAR = ROOT / "benchmarks" / "target" / "benchmarks.jar"
 TESTSUITE_DATA = ROOT / "testsuite" / "data"
@@ -204,12 +205,10 @@ class CaseBuilder:
         self.oracle_dir = output / "oracles"
         self.case_dir = output / "cases"
         self.cases: list[Case] = []
-        self._matrices: dict[str, Any] = {}
 
     def matrix(self, name: str, values: Any) -> str:
         relative = Path("..") / "inputs" / f"{name}.bin"
         write_matrix(self.input_dir / f"{name}.bin", values)
-        self._matrices[name] = values
         return relative.as_posix()
 
     def oracle(self, case_id: str, values: Any) -> str:
@@ -257,9 +256,6 @@ class CaseBuilder:
         ) as output:
             for key, value in properties.items():
                 output.write(f"{key}={value}\n")
-
-    def relative(self, path: str) -> Path:
-        return (self.case_dir / path).resolve()
 
 
 def java_method(method: str) -> str:
@@ -1228,6 +1224,8 @@ def aggregate(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     results = []
     for group in groups.values():
         samples = group.pop("samples_ns_op")
+        if not samples or any(value <= 0 or not math.isfinite(value) for value in samples):
+            raise ValueError(f"Invalid timing samples for {group['case_id']}")
         group["mean_ns_op"] = statistics.fmean(samples)
         group["stdev_ns_op"] = statistics.stdev(samples) if len(samples) > 1 else 0.0
         group["sample_count"] = len(samples)
@@ -1419,7 +1417,11 @@ def merge_results(
     environment: dict[str, Any],
 ) -> None:
     case_map = {case.case_id: case for case in cases}
-    results = aggregate(records + parse_jmh(jmh_paths, case_map))
+    java = parse_jmh(jmh_paths, case_map)
+    missing = case_map.keys() - {row["case_id"] for row in java}
+    if missing:
+        raise ValueError(f"No Java measurements for {sorted(missing)}")
+    results = aggregate(records + java)
     payload = {
         "schema_version": 1,
         "environment": environment,
@@ -1489,6 +1491,12 @@ def main() -> None:
     source = arguments.reuse_python.resolve() if arguments.reuse_python else None
     if source == output:
         raise SystemExit("Use a separate --output directory to preserve the Python baseline.")
+    with staged_reports(output) as (working,):
+        run_checkpoint(arguments, working, source)
+    progress(f"Cross-language report: {output / 'report.md'}")
+
+
+def run_checkpoint(arguments: argparse.Namespace, output: Path, source: Path | None) -> None:
     environment = environment_metadata(arguments.java_jar)
     if source:
         try:
@@ -1526,7 +1534,6 @@ def main() -> None:
     )
     progress("Merging Python and Java results")
     merge_results(output, cases, records, skipped, jmh_paths, environment)
-    progress(f"Cross-language report: {output / 'report.md'}")
 
 
 if __name__ == "__main__":

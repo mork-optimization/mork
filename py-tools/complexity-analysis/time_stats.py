@@ -2,10 +2,13 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import groupby
 import json
+from operator import attrgetter
 import os
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 
@@ -64,14 +67,16 @@ class CallTotals:
 def aggregate_calls(executions, events):
     """Average durations in milliseconds per call and call counts per execution."""
     totals = defaultdict(CallTotals)
-    repetitions = executions.groupby(["instance_id", "instance_path"]).size()
-    for (execution, thread), calls in events.groupby(["execution_id", "thread_id"], sort=False):
-        instance = executions.loc[execution]
-        # Parents start first and end last. For identical intervals the Java
-        # recorder writes the child first, as each call exits.
-        calls = calls.iloc[::-1].sort_values(["start_ns", "end_ns"], ascending=[True, False])
+    repetitions = executions.groupby(["instance_id", "instance_path"]).size().to_dict()
+    instances = {row.Index: (row.instance_id, row.instance_path) for row in executions.itertuples()}
+    # Sort once for all threads. Parents start first and end last. For identical
+    # intervals reverse the recording order because the child exits first.
+    ordered = events.iloc[::-1].sort_values(
+        ["execution_id", "thread_id", "start_ns", "end_ns"], ascending=[True, True, True, False])
+    for (execution, thread), calls in groupby(ordered.itertuples(index=False), attrgetter("execution_id", "thread_id")):
+        identifier, path = instances[execution]
         stack = []
-        for call in calls.itertuples():
+        for call in calls:
             start, end = call.start_ns, call.end_ns
             if end < start:
                 raise ValueError(f"Negative duration in execution {execution}, thread {thread}")
@@ -88,7 +93,7 @@ def aggregate_calls(executions, events):
 
             child = f"{call.component_class}#{call.method_signature}"
             component = f"{parent}/{child}" if parent else child
-            stats = totals[instance.instance_id, instance.instance_path, component, parent, child]
+            stats = totals[identifier, path, component, parent, child]
             stats.inclusive_ns += duration
             stats.exclusive_ns += duration
             stats.count += 1
@@ -124,3 +129,17 @@ def load_measurements(directory: Path, properties: Path, experiment=None, algori
     if not missing.empty:
         raise ValueError(f"No matching instance properties for {missing.iloc[0]['path']}")
     return data.drop(columns=["path", "_merge"]), features
+
+
+def numeric_features(data, properties, min_points):
+    features = []
+    for name in properties:
+        values = pd.to_numeric(data[name], errors="coerce")
+        if not np.isfinite(values).all() or values.nunique() < min_points:
+            print(f"Skipping {name}: need complete numeric values and at least {min_points} distinct values")
+            continue
+        data[name] = values
+        features.append(name)
+    if not features:
+        raise ValueError(f"No usable numeric instance properties with at least {min_points} distinct values")
+    return features

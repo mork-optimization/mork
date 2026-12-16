@@ -195,7 +195,9 @@ benchmarks/cross-language/venv/bin/python \
 
 The runner prints timestamped phase and per-case progress. Python worker JSON
 is written after each complete fork, while JMH writes one raw result file per
-operation.
+operation. The runner stages the checkpoint in a temporary directory and
+publishes it after the reports and plots succeed. The gap, performance and GC
+report commands also keep existing outputs intact if generation fails.
 
 Use `--output` to select the result directory and `--java-jar` to use another
 JMH artifact. Generated inputs and results default to the ignored directory

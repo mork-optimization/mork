@@ -117,8 +117,9 @@ jobs:
           example-tsptw/venv/bin/python -m pip check
           example-tsptw/venv/bin/python -B -m unittest discover -s py-tools/instance-selector
           example-tsptw/venv/bin/python -B -m unittest discover -s py-tools/complexity-analysis
-          # Checkpoint tests only need NumPy. The full benchmark suite uses the native moocore binding.
-          example-tsptw/venv/bin/python -B -m unittest discover -s benchmarks/cross-language -k PythonCheckpointTest
+          example-tsptw/venv/bin/python -B -m unittest discover -s py-tools/other-utils
+          # Checkpoint and report tests can run without the native moocore binding.
+          example-tsptw/venv/bin/python -B -m unittest discover -s benchmarks/cross-language -k PythonCheckpointTest -k ReportTest
           example-tsptw/venv/bin/python -B py-tools/complexity-analysis/complexity-analysis.py --help
           example-tsptw/venv/bin/python -B py-tools/other-utils/pareto3d.py --help
       - name: Cache SonarCloud packages

@@ -132,15 +132,30 @@ class ScreenedSelectionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             prepared = selector.prepare_df(data)
             reduced = selector.save_pca(prepared, directory)
-            model, clusters = selector.elbow_method(reduced, directory, random_state=1234)
-            labels = model.predict(reduced)
-            rows = selector.select_instances(data, reduced, model, labels, clusters, .15)
+            model, _ = selector.elbow_method(reduced, directory, random_state=1234)
+            rows = selector.select_instances(reduced, model, .15)
             selector.write_selected_manifest(data, rows, directory)
             tokens = Path(directory, "selected_instances.index").read_text().splitlines()
             self.assertEqual(len(tokens), int(np.ceil(.15 * count)))
             self.assertEqual(len(tokens), len(set(tokens)))
             self.assertTrue(set(tokens) <= set(data["path"]))
             return rows
+
+    def test_pca_matches_fractional_sklearn_with_one_fit(self):
+        data = pd.DataFrame(np.random.default_rng(42).normal(size=(30, 5)))
+        expected = selector.PCA(n_components=.7).fit_transform(data)
+        model = selector.PCA()
+        with tempfile.TemporaryDirectory() as directory, patch.object(selector, "PCA", return_value=model) as pca:
+            actual = selector.save_pca(data, directory, .7)
+        pca.assert_called_once()
+        np.testing.assert_allclose(actual, expected)
+
+    def test_round_robin_skips_depleted_clusters_and_keeps_ties_stable(self):
+        points = np.array([[3], [1], [-1], [2], [12], [11], [20]])
+        model = selector.KMeans(n_clusters=3)
+        model.cluster_centers_ = np.array([[0], [10], [20]])
+        model.labels_ = np.array([0, 0, 0, 0, 1, 1, 2])
+        self.assertEqual(selector.select_instances(points, model, .9), [1, 5, 6, 2, 4, 3, 0])
 
     def test_one_instance_can_be_selected_for_training_and_full_testing(self):
         self.select(1, {"n": [10]})
