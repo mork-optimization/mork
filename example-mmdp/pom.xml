@@ -3,13 +3,13 @@
     <modelVersion>4.0.0</modelVersion>
 
     <artifactId>MMDP</artifactId>
-    <version>0.23</version>
+    <version>0.24-SNAPSHOT</version>
     <name>MaxMin Diversity Problem</name>
 
     <parent>
         <groupId>es.urjc.etsii.grafo</groupId>
         <artifactId>mork-parent</artifactId>
-        <version>0.23</version>
+        <version>0.24-SNAPSHOT</version>
     </parent>
 
     <dependencies>
