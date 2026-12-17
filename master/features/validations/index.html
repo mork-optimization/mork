@@ -2291,6 +2291,24 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Validation and testing
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="./" class="md-nav__link md-nav__link--active">
         
   
@@ -2307,6 +2325,71 @@
   
 
       </a>
+      
+        
+
+  
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#validation-mode-vs-performance-mode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Validation mode vs performance mode
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-is-validated" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is validated
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#implementing-a-solution-validator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Implementing a solution validator
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unit-testing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unit testing
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -2452,6 +2535,58 @@
     
   
   
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#validation-mode-vs-performance-mode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Validation mode vs performance mode
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-is-validated" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What is validated
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#implementing-a-solution-validator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Implementing a solution validator
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#unit-testing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Unit testing
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
 </nav>
                   </div>
                 </div>
@@ -2524,6 +2659,86 @@
 
 
 <h1 id="validation-and-testing">Validation and testing<a class="headerlink" href="#validation-and-testing" title="Permanent link">&para;</a></h1>
+<p>While developing a new optimization problem it is easy to introduce subtle bugs: an objective
+function that is not correctly updated after a move, a constructive method that returns an infeasible
+solution, a neighborhood that generates invalid moves, etc. Mork provides a validation mechanism that
+automatically checks solutions <strong>during execution</strong>, so these bugs surface as early as possible
+instead of silently corrupting your results.</p>
+<h2 id="validation-mode-vs-performance-mode">Validation mode vs performance mode<a class="headerlink" href="#validation-mode-vs-performance-mode" title="Permanent link">&para;</a></h2>
+<p>Mork can run in two modes:</p>
+<ul>
+<li><strong>Validation mode</strong>: the framework runs a series of correctness checks after each algorithm step.
+  Use it while developing and debugging.</li>
+<li><strong>Performance mode</strong>: all checks are skipped so the algorithm runs at full speed. Use it to run
+  the final experiments.</li>
+</ul>
+<p>Validation is implemented on top of <strong>Java assertions</strong>: the framework triggers its checks through
+<code>assert Context.validate(solution)</code> statements, which the JVM only executes when assertions are
+enabled.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>By default, the JVM runs with assertions <strong>disabled</strong> (i.e. performance mode). To enable
+validation mode, pass the <code>-ea</code> (<code>-enableassertions</code>) flag to the JVM, for example:
+<div class="highlight"><pre><span></span><code>java<span class="w"> </span>-ea<span class="w"> </span>-jar<span class="w"> </span>myproject.jar
+</code></pre></div>
+Most IDEs let you add <code>-ea</code> to the run configuration VM options. Remember to disable it before
+running your performance experiments.
+By default, the Mork project generator creates two run configurations for IntelliJ: "Performance" and "Validation".</p>
+</div>
+<h2 id="what-is-validated">What is validated<a class="headerlink" href="#what-is-validated" title="Permanent link">&para;</a></h2>
+<p>When validation runs using <code>Context.validate(solution)</code>, among others, the following actions are performed:</p>
+<ol>
+<li>Runs your custom <code>SolutionValidator</code>, if you implemented one (see below).</li>
+<li>Checks basic framework invariants (for example, that the tracked <em>time to best</em> is consistent).</li>
+<li>If reference results are available for the instance, checks the reported objective values against
+   them.</li>
+</ol>
+<p>If any check fails, Mork throws an <code>InvalidSolutionException</code> describing the reason and stops the
+execution, so the bug cannot go unnoticed.</p>
+<h2 id="implementing-a-solution-validator">Implementing a solution validator<a class="headerlink" href="#implementing-a-solution-validator" title="Permanent link">&para;</a></h2>
+<p>To add problem-specific checks, extend <code>SolutionValidator&lt;S, I&gt;</code> and implement the <code>validate</code>
+method. Mork automatically detects and registers your validator, no configuration is required.</p>
+<div class="highlight"><pre><span></span><code><span class="kd">public</span><span class="w"> </span><span class="kd">class</span> <span class="nc">MySolutionValidator</span><span class="w"> </span><span class="kd">extends</span><span class="w"> </span><span class="n">SolutionValidator</span><span class="o">&lt;</span><span class="n">MySolution</span><span class="p">,</span><span class="w"> </span><span class="n">MyInstance</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+
+<span class="w">    </span><span class="nd">@Override</span>
+<span class="w">    </span><span class="kd">public</span><span class="w"> </span><span class="n">ValidationResult</span><span class="w"> </span><span class="nf">validate</span><span class="p">(</span><span class="n">MySolution</span><span class="w"> </span><span class="n">solution</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="kd">var</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ValidationResult</span><span class="p">.</span><span class="na">ok</span><span class="p">();</span>
+
+<span class="w">        </span><span class="c1">// Check any invariant that must always hold for a feasible solution.</span>
+<span class="w">        </span><span class="c1">// These checks are problem specific: use your own solution/instance methods.</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">solution</span><span class="p">.</span><span class="na">isComplete</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="n">result</span><span class="p">.</span><span class="na">addFailure</span><span class="p">(</span><span class="s">&quot;Solution is not complete: some elements remain unassigned&quot;</span><span class="p">);</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">solution</span><span class="p">.</span><span class="na">hasDuplicatedElements</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="n">result</span><span class="p">.</span><span class="na">addFailure</span><span class="p">(</span><span class="s">&quot;Solution contains duplicated elements&quot;</span><span class="p">);</span>
+<span class="w">        </span><span class="p">}</span>
+
+<span class="w">        </span><span class="k">return</span><span class="w"> </span><span class="n">result</span><span class="p">;</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>The <code>ValidationResult</code> API:</p>
+<ul>
+<li><code>ValidationResult.ok()</code>: start from a valid result.</li>
+<li><code>ValidationResult.fail(reason)</code>: build an invalid result with a single reason.</li>
+<li><code>addFailure(reason)</code>: accumulate several failure reasons into the same result.</li>
+<li><code>isValid()</code> / <code>getReasonsFailed()</code>: inspect the outcome.</li>
+</ul>
+<div class="admonition tip">
+<p class="admonition-title">Tip</p>
+<p>A validator is the ideal place to recompute the objective function from scratch, 
+and compare it against the value your solution maintains incrementally. 
+This catches the most common class of bug: moves that forget to update
+the objective or leave data structures in inconsistent states which affects future calculations. 
+Because these checks only run in validation mode, you can afford expensive
+from-scratch recomputations here without slowing down your final experiments.</p>
+</div>
+<h2 id="unit-testing">Unit testing<a class="headerlink" href="#unit-testing" title="Permanent link">&para;</a></h2>
+<p>Solution validators complement, but do not replace, traditional unit tests. Mork projects are plain
+Maven projects, so you can add JUnit tests for your instances, moves, constructives, and objective
+functions as you would in any Java project. The generated project already includes a <code>src/test</code>
+folder set up for this purpose. It is highly recommended to implement unit tests for the objective 
+function calculations and the SolutionValidator.</p>
 
 
 
@@ -2544,7 +2759,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 16, 2021 12:45:32 UTC">December 16, 2021</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 17, 2026 01:04:01 UTC">December 17, 2026</span>
   </span>
 
     

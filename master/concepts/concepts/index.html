@@ -602,6 +602,24 @@
         
       
       
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Framework concepts
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
       <a href="./" class="md-nav__link md-nav__link--active">
         
   
@@ -618,6 +636,49 @@
   
 
       </a>
+      
+        
+
+  
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#where-to-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where to start
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#component-families" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Component families
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
       
     </li>
   
@@ -2452,6 +2513,36 @@
     
   
   
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#where-to-start" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where to start
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#component-families" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Component families
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
 </nav>
                   </div>
                 </div>
@@ -2524,6 +2615,56 @@
 
 
 <h1 id="framework-concepts">Framework concepts<a class="headerlink" href="#framework-concepts" title="Permanent link">&para;</a></h1>
+<p>Mork models any optimization method as a set of <strong>algorithm components</strong> that cooperate to
+build and refine solutions. Understanding these building blocks, and how they fit together, is the
+key to using the framework effectively and extending it with your own strategies.</p>
+<p>This section introduces those concepts and links to the detailed documentation for each component
+family.</p>
+<h2 id="where-to-start">Where to start<a class="headerlink" href="#where-to-start" title="Permanent link">&para;</a></h2>
+<ul>
+<li><a href="../algorithm-components/intro/">Algorithm components</a>: the core idea behind Mork. What a
+  component is, the roles they can play (algorithm, constructive, improver, shake), and how to
+  implement your own.</li>
+<li><a href="../algorithm-components/components/">List of algorithm components</a>: a catalogue of every component
+  bundled with the framework, grouped by role.</li>
+</ul>
+<h2 id="component-families">Component families<a class="headerlink" href="#component-families" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Family</th>
+<th>Role</th>
+<th>Documentation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Metaheuristics</strong></td>
+<td>High-level strategies that drive the search: VNS, Simulated Annealing, Iterated Greedy, Scatter Search, Multi-Start, VND</td>
+<td><a href="../algorithm-components/metaheuristics/vns/">Metaheuristics</a></td>
+</tr>
+<tr>
+<td><strong>Constructors</strong></td>
+<td>Build feasible solutions from scratch: random, greedy, GRASP</td>
+<td><a href="../algorithm-components/constructors/constructive/">Constructors</a></td>
+</tr>
+<tr>
+<td><strong>Improvers</strong></td>
+<td>Refine or improve a solution without worsening it: local search, VND</td>
+<td><a href="../algorithm-components/improvers/improver/">Improvers</a></td>
+</tr>
+<tr>
+<td><strong>Shakes &amp; Perturbations</strong></td>
+<td>Escape local optima by perturbing a solution: random moves, destructive/reconstructive</td>
+<td><a href="../algorithm-components/shakes/shake/">Shakes</a></td>
+</tr>
+</tbody>
+</table>
+<div class="admonition tip">
+<p class="admonition-title">Tip</p>
+<p>New to Mork? Follow the <a href="../examples/TSP.md">TSP step-by-step example</a> to see all these concepts
+working together on a real optimization problem.</p>
+</div>
 
 
 
@@ -2544,7 +2685,7 @@
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="October 9, 2024 15:42:48 UTC">October 9, 2024</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 17, 2026 01:04:01 UTC">December 17, 2026</span>
   </span>
 
     

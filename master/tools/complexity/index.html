@@ -2426,6 +2426,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#instance-properties" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instance properties
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#run-from-mork" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2466,6 +2477,34 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="Read the results">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#treemap-visualization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        TreeMap visualization
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fitness-chart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fitness chart
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -2542,6 +2581,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#instance-properties" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Instance properties
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#run-from-mork" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2582,6 +2632,34 @@
       
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="Read the results">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#treemap-visualization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        TreeMap visualization
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#fitness-chart" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Fitness chart
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -2659,8 +2737,22 @@
 
 
 <h1 id="complexity-analysis">Complexity analysis<a class="headerlink" href="#complexity-analysis" title="Permanent link">&para;</a></h1>
-<p>Estimate how the runtime of each algorithm component changes with instance size or other numeric properties.
+<p>Estimate how the runtime of each algorithm component changes with instance properties such as instance size.
 The dashboard shows the call hierarchy, time spent in each component and the best-fitting functions.</p>
+<h2 id="instance-properties">Instance properties<a class="headerlink" href="#instance-properties" title="Permanent link">&para;</a></h2>
+<p>Instance properties (also called <em>instance features</em>) are the numeric characteristics of each
+instance that the tool uses as the independent variables when fitting complexity functions. Examples are 
+the number of nodes or edges of a graph, the number of jobs, the instance size, etc.</p>
+<p>These are the same properties you expose from your <code>Instance</code> class through <code>setProperty(key, value)</code>
+(or by overriding <code>customProperties()</code>). The analysis reads one value per property and instance and
+tries to explain the measured execution times as a function of them.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>An instance property is only usable if it takes at least a handful of different values across the
+analyzed instances (5 by default). Properties that are constant, or that barely change, are
+discarded because they cannot explain how the execution time scales. The tool can fit against a
+single property or a pair of properties, penalizing two-property fits to avoid overfitting.</p>
+</div>
 <h2 id="run-from-mork">Run from Mork<a class="headerlink" href="#run-from-mork" title="Permanent link">&para;</a></h2>
 <p>In <a href="../python/#launch-tools-from-the-dashboard">Mork Tools</a>, choose <strong>Complexity analysis</strong> and start a new recording or select the directory of a saved recording. The interactive results appear in the same page. Mork uses the Python dashboard’s Plotly charts and runs the controls in Angular. No additional server is needed.</p>
 <ol>
@@ -2734,6 +2826,21 @@ logarithmic, linear, linearithmic, quadratic, cubic and exponential growth.</p>
 and nested calls. The ranking favors simpler models. A two-property fit needs a 20% reduction in mean
 squared error to outrank a one-property fit. The dashboard always displays the original error.
 Selecting a fit draws its scatter plot and shows the coefficients and estimated standard errors.</p>
+<h3 id="treemap-visualization">TreeMap visualization<a class="headerlink" href="#treemap-visualization" title="Permanent link">&para;</a></h3>
+<p>The main output is an interactive <strong>treemap</strong>: each box represents an algorithm component, nested
+following the call hierarchy (an algorithm contains its constructive, its improver, and so on). Every
+box is annotated with the best complexity function found for that component with respect to the
+instance properties, so you can see at a glance which components dominate the running time and how
+each one scales.</p>
+<p>The treemap is interactive: only the top levels are shown initially, and clicking a component expands
+its children, letting you drill down into the parts of the algorithm that matter most.</p>
+<h3 id="fitness-chart">Fitness chart<a class="headerlink" href="#fitness-chart" title="Permanent link">&para;</a></h3>
+<p>For any component you can open a <strong>fitness chart</strong> that plots the measured execution times (as data
+points) against the fitted complexity function (as a curve). When the best fit depends on a single
+instance property the chart is a 2D plot; when it depends on two properties it becomes a 3D surface.</p>
+<p>This chart is how you judge the quality of a fit: if the curve follows the data points closely the
+estimated complexity is trustworthy, whereas a poor fit hints that the component's cost depends on
+some property that is not being measured, or that more (or larger) instances are needed.</p>
 
 
 
@@ -2754,7 +2861,7 @@ Selecting a fit draws its scatter plot and shows the coefficients and estimated 
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 16, 2026 12:12:19 UTC">December 16, 2026</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 17, 2026 01:04:01 UTC">December 17, 2026</span>
   </span>
 
     
