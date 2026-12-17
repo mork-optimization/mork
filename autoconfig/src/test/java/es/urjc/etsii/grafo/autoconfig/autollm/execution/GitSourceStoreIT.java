@@ -87,7 +87,9 @@ class GitSourceStoreIT {
         Path repository = root.resolve("original"); String commit = initialize(repository);
         Files.writeString(repository.resolve(".gitignore"), "*.input\ntarget/\n");
         Files.writeString(repository.resolve(".gitattributes"), "*.txt text eol=lf\n");
-        Files.writeString(repository.resolve("file.txt"), "windows\r\nbytes\r\n");
+        Path raw = Files.writeString(repository.resolve("file.txt"), "windows\r\nbytes\r\n");
+        boolean posix = Files.getFileStore(raw).supportsFileAttributeView("posix");
+        if (posix) assertTrue(raw.toFile().setExecutable(true));
         Files.writeString(repository.resolve("required.input"), "ignored build input");
         Files.createDirectories(repository.resolve("target")); Files.writeString(repository.resolve("target/cache"), "disposable");
         Path store = root.resolve("store"), logs = root.resolve("logs"), snapshot = root.resolve("snapshot");
@@ -95,6 +97,7 @@ class GitSourceStoreIT {
         GitPatchSnapshot.capture(bundle, commit, repository, snapshot, this::command);
         GitPatchSnapshot.restore(bundle, snapshot, root.resolve("restored"), this::command);
         assertEquals("windows\r\nbytes\r\n", Files.readString(root.resolve("restored/file.txt")));
+        if (posix) assertTrue(Files.isExecutable(root.resolve("restored/file.txt")));
         assertEquals("ignored build input", Files.readString(root.resolve("restored/required.input")));
         assertFalse(Files.exists(root.resolve("restored/target")));
     }

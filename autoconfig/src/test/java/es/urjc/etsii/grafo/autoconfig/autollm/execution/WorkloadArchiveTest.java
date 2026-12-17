@@ -13,12 +13,18 @@ class WorkloadArchiveTest {
     @TempDir Path temp;
     @Test void preservesContentsExecutableModesAndSafeSymlinks() throws Exception {
         Path source = temp.resolve("source"), target = temp.resolve("target"), archive = temp.resolve("source.zip"); Files.createDirectories(source);
-        Files.writeString(source.resolve("build script"), "#!/bin/sh\nprintf ok\n"); source.resolve("build script").toFile().setExecutable(true);
+        Files.writeString(source.resolve("build script"), "#!/bin/sh\nprintf ok\n");
+        WorkloadArchiveUtil.makeExecutable(source.resolve("build script"));
         Files.createSymbolicLink(source.resolve("alias"), Path.of("build script"));
         WorkloadArchiveUtil.pack(archive, Map.of("build script", source.resolve("build script"), "alias", source.resolve("alias")));
         WorkloadArchiveUtil.unpack(archive, target);
         assertEquals(Files.readString(source.resolve("build script")), Files.readString(target.resolve("alias")));
         assertTrue(Files.isExecutable(target.resolve("build script"))); assertTrue(Files.isSymbolicLink(target.resolve("alias")));
+    }
+    @Test void reportsWhichFileCouldNotBeMadeExecutable() {
+        Path missing = temp.resolve("missing script");
+        var failure = assertThrows(java.io.IOException.class, () -> WorkloadArchiveUtil.makeExecutable(missing));
+        assertTrue(failure.getMessage().contains(missing.toString()));
     }
     @Test void rejectsTraversalChecksumChangesAndSymlinkParentsBeforeWriting() throws Exception {
         Path source = temp.resolve("source"); Files.writeString(source, "content");

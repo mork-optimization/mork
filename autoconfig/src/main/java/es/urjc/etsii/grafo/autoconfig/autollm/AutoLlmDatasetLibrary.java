@@ -1,5 +1,6 @@
 package es.urjc.etsii.grafo.autoconfig.autollm;
 
+import es.urjc.etsii.grafo.autoconfig.autollm.execution.WorkloadArchiveUtil;
 import es.urjc.etsii.grafo.util.InstancePathUtil;
 
 import java.io.*;
@@ -55,11 +56,17 @@ public final class AutoLlmDatasetLibrary {
         if (AutoLlmCleanup.requested(root)) throw new IllegalStateException("Dataset library is inside a pending cleanup scope");
         Path destination = root.resolve(digest);
         if (Files.exists(destination)) return get(digest);
-        Path staging = null;
         try {
             Files.createDirectories(root);
             AutoLlmFileUtil.write(root.resolve(MARKER), Map.of("kind", "approved-dataset-library", "version", 1));
-            staging = Files.createTempDirectory(root, ".publishing-");
+            return publishSelection(review, destination);
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+    }
+
+    private Entry publishSelection(Review review, Path destination) throws IOException {
+        String digest = review.digest();
+        Path staging = Files.createTempDirectory(root, ".publishing-");
+        try (Closeable _ = () -> WorkloadArchiveUtil.deleteTree(staging)) {
             var copied = new LinkedHashMap<String,String>();
             var files = new TreeMap<String,String>();
             for (String input : review.hashes().keySet()) {
@@ -90,16 +97,10 @@ public final class AutoLlmDatasetLibrary {
                     destination.resolve("comparison.index").toString(), review.training().size(), review.comparison().size(), overlap.size(), review, files);
             AutoLlmFileUtil.write(staging.resolve("selection.json"), entry);
             // Recheck membership and provenance too, not just the bytes copied above.
-            if (!digest.equals(preview(name).digest())) throw new IllegalStateException("Dataset selection changed during publication; review again");
+            if (!digest.equals(preview(review.name()).digest())) throw new IllegalStateException("Dataset selection changed during publication; review again");
             try { Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE); }
             catch (FileAlreadyExistsException e) { return get(digest); }
             return get(digest);
-        } catch (IOException e) { throw new UncheckedIOException(e); }
-        finally {
-            if (staging != null && Files.exists(staging)) try (var paths = Files.walk(staging)) {
-                var ordered = new ArrayList<>(paths.toList()); ordered.sort(Comparator.reverseOrder());
-                for (Path path : ordered) Files.deleteIfExists(path);
-            } catch (IOException e) { throw new UncheckedIOException(e); }
         }
     }
 

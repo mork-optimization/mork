@@ -84,6 +84,63 @@ class AutoLlmProcessRunnerTest {
     }
 
     @Test
+    void preservesStageFailureWhenParentTerminationCannotBeConfirmed() throws Exception {
+        doReturn(false).when(process).waitFor(anyLong(), any(TimeUnit.class));
+        doReturn(true).when(process).isAlive();
+
+        var failure = assertThrows(IllegalStateException.class, this::run);
+
+        assertEquals("Cannot establish child process identity", failure.getMessage());
+        assertEquals(1, failure.getSuppressed().length);
+        assertEquals("Process termination is unconfirmed", failure.getSuppressed()[0].getMessage());
+        assertFalse(Files.exists(temp.resolve("step/process-terminated.json")));
+        verify(handle).destroy();
+    }
+
+    @Test
+    void failedTerminationAfterSuccessfulExitStillFailsTheStage() {
+        doReturn(true).when(process).isAlive();
+        var failure = assertThrows(IllegalStateException.class, this::run);
+        assertEquals("Process termination is unconfirmed", failure.getMessage());
+        assertFalse(Files.exists(temp.resolve("step/process-terminated.json")));
+    }
+
+    @Test
+    void doesNotReplaceSolverIfTerminationIsUnconfirmed() {
+        doReturn(true).when(process).isAlive();
+        try (var builders = mockConstruction(ProcessBuilder.class, withSettings().defaultAnswer(RETURNS_SELF),
+                (builder, context) -> when(builder.start()).thenReturn(process))) {
+            var failure = assertThrows(IllegalStateException.class, () -> new AutoLlmProcessRunner().run(
+                    List.of("java", "-Dmork.execution.recover-comparison=true"), temp, temp.resolve("step"),
+                    5000, 0, 50, () -> false, true, 0));
+            assertInstanceOf(ComparisonRecovery.ReplaceSolver.class, failure.getCause());
+            assertEquals("Process termination is unconfirmed", failure.getCause().getSuppressed()[0].getMessage());
+            assertEquals(1, builders.constructed().size());
+            assertFalse(Files.exists(temp.resolve("step/process-terminated.json")));
+        }
+    }
+
+    @Test
+    void preservesInterruptionAndChildCleanupFailure() throws Exception {
+        when(info.startInstant()).thenReturn(Optional.of(Instant.now()));
+        var child = mock(ProcessHandle.class);
+        when(child.pid()).thenReturn(456L);
+        when(child.info()).thenReturn(info);
+        when(child.isAlive()).thenReturn(true);
+        var denied = new IllegalStateException("Cannot terminate child");
+        when(child.destroy()).thenThrow(denied);
+        when(process.descendants()).thenAnswer(_ -> Stream.of(child));
+        doReturn(false).doThrow(new InterruptedException()).when(process).waitFor(anyLong(), any(TimeUnit.class));
+        try {
+            var failure = assertThrows(CancellationException.class, this::run);
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertArrayEquals(new Throwable[]{denied}, failure.getCause().getSuppressed());
+            assertFalse(Files.exists(temp.resolve("step/process-terminated.json")));
+        } finally { Thread.interrupted(); }
+    }
+
+    @Test
     void recordsAvailableProcessIdentity() throws Exception {
         var start = Instant.parse("2026-10-24T12:00:00Z");
         when(info.startInstant()).thenReturn(Optional.of(start));

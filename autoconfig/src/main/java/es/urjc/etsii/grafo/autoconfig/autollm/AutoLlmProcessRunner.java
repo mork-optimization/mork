@@ -2,6 +2,7 @@ package es.urjc.etsii.grafo.autoconfig.autollm;
 
 import es.urjc.etsii.grafo.autoconfig.autollm.execution.ProcessIdentity;
 import org.springframework.stereotype.Service;
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.*;
@@ -35,6 +36,7 @@ public class AutoLlmProcessRunner {
                 return new Result(result.exitCode(), result.plannedDeadline(), elapsed + result.elapsedMillis());
             } catch (ComparisonRecovery.ReplaceSolver e) {
                 if (recovery == null) throw e;
+                if (e.getSuppressed().length != 0) throw new IllegalStateException("Cannot replace solver after termination failed", e);
                 if (cancelled.getAsBoolean() || AutoLlmCleanup.requested(output)) throw new CancellationException("Campaign cancelled");
                 try { recovery.checkpoint(cwd, e.getMessage()); }
                 catch (IOException failure) { throw new UncheckedIOException(failure); }
@@ -68,7 +70,7 @@ public class AutoLlmProcessRunner {
             long begin = System.currentTimeMillis();
             boolean planned = false;
             var children = new LinkedHashMap<Long,ProcessHandle>();
-            try {
+            try (Closeable _ = () -> terminate(process, children.values(), output, submission)) {
                 process.getOutputStream().close();
                 var start = process.info().startInstant().map(Instant::toString).orElse("");
                 // A fast child can lose its OS metadata before the process reaper reports its exit.
@@ -99,7 +101,6 @@ public class AutoLlmProcessRunner {
                             planned = true;
                         }
                         if (planned && now - readyAt >= plannedMillis + graceMillis && !hasActive(output)) {
-                            stop(process.toHandle());
                             return new Result(-1, true, now - begin);
                         }
                     }
@@ -111,25 +112,31 @@ public class AutoLlmProcessRunner {
                 if (process.exitValue() != 0) BuildDiagnostics.capture(cwd, output);
                 return new Result(process.exitValue(), planned, System.currentTimeMillis() - begin);
             } catch (RuntimeException | InterruptedException failure) {
-                if (!(failure instanceof ComparisonRecovery.ReplaceSolver)) {
+                if (!(failure instanceof ComparisonRecovery.ReplaceSolver) && Files.isRegularFile(output.resolve("process-terminated.json"))) {
                     try {
-                        stopTree(process.toHandle(), children.values());
                         boolean interrupted = failure instanceof CancellationException || failure instanceof InterruptedException;
                         AutoLlmFileUtil.unfinished(output, interrupted ? "INTERRUPTED" : "FAILED", failure.toString());
                     } catch (RuntimeException recordingFailure) { failure.addSuppressed(recordingFailure); }
                 }
                 throw failure;
-            } finally {
-                boolean interrupted = Thread.interrupted();
-                try {
-                    stopTree(process.toHandle(), children.values());
-                    if (process.isAlive()) throw new IllegalStateException("Process termination is unconfirmed");
-                    for (var child : children.values()) if (child.isAlive()) throw new IllegalStateException("Child termination is unconfirmed");
-                    AutoLlmFileUtil.write(output.resolve("process-terminated.json"), Map.of("pid", process.pid(), "submission", submission, "confirmedAt", Instant.now().toString()));
-                } finally { if (interrupted) Thread.currentThread().interrupt(); }
             }
         } catch (IOException e) { throw new UncheckedIOException(e); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new CancellationException("Campaign interrupted"); }
+        catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            var cancelledStage = new CancellationException("Campaign interrupted");
+            cancelledStage.initCause(e);
+            throw cancelledStage;
+        }
+    }
+
+    private void terminate(Process process, Collection<ProcessHandle> children, Path output, String submission) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            stopTree(process.toHandle(), children);
+            if (process.isAlive()) throw new IllegalStateException("Process termination is unconfirmed");
+            for (var child : children) if (child.isAlive()) throw new IllegalStateException("Child termination is unconfirmed");
+            AutoLlmFileUtil.write(output.resolve("process-terminated.json"), Map.of("pid", process.pid(), "submission", submission, "confirmedAt", Instant.now().toString()));
+        } finally { if (interrupted) Thread.currentThread().interrupt(); }
     }
     private boolean hasActive(Path output) {
         Path file = output.resolve("execution/active.json");

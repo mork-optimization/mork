@@ -10,6 +10,8 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -27,6 +29,8 @@ final class IsolatedIraceWorker implements AutoCloseable {
         this.command = command;
     }
 
+    private final Object batchLock = new Object();
+    private final CountDownLatch closed = new CountDownLatch(1);
     private final Map<Long,ProcessHandle> descendants = new HashMap<>();
     private long nextProcessSample;
     private Process process;
@@ -86,12 +90,23 @@ final class IsolatedIraceWorker implements AutoCloseable {
         while (!Files.exists(directory.resolve("ready.json"))) {
             if (!process.isAlive() || System.nanoTime() >= deadline)
                 throw new IllegalStateException("Solver JVM did not become ready: " + directory);
-            Thread.sleep(50);
+            awaitPoll(50);
+        }
+    }
+
+    private void awaitPoll(long millis) throws InterruptedException {
+        if (closed.await(millis, TimeUnit.MILLISECONDS)) throw new CancellationException("Solver worker closed");
+    }
+
+    void run(List<Task> tasks, int slots, Consumer<Task> admit, Consumer<Map<String,Object>> commit) {
+        synchronized (batchLock) {
+            if (closed.getCount() == 0) throw new IllegalStateException("Solver worker closed");
+            supervise(tasks, slots, admit, commit);
         }
     }
 
     /** Keep all slots busy, then stop admissions as soon as a case needs a worker replacement. */
-    synchronized void run(List<Task> tasks, int slots, Consumer<Task> admit, Consumer<Map<String,Object>> commit) {
+    private void supervise(List<Task> tasks, int slots, Consumer<Task> admit, Consumer<Map<String,Object>> commit) {
         var queued = new ArrayDeque<>(tasks);
         var active = new LinkedHashMap<String, Task>();
         var retried = new HashSet<String>();
@@ -103,6 +118,7 @@ final class IsolatedIraceWorker implements AutoCloseable {
         boolean retriedCrash = false;
         try {
             while (!queued.isEmpty() || !active.isEmpty()) {
+                if (closed.getCount() == 0) throw new CancellationException("Solver worker closed");
                 if (process == null) start();
                 long now = System.currentTimeMillis();
                 int before = active.size();
@@ -127,7 +143,7 @@ final class IsolatedIraceWorker implements AutoCloseable {
                 }
                 if (!alive || !expired.isEmpty() && expired.size() == active.size() || now >= drainUntil
                         || !active.isEmpty() && !running && now - lastProgress > phaseTimeout) {
-                    close();
+                    stopProcess();
                     collect(active, commit, expired);
                     for (var entry : expired.entrySet()) {
                         if (!"RUNNING".equals(entry.getValue()))
@@ -162,11 +178,11 @@ final class IsolatedIraceWorker implements AutoCloseable {
                     AutoLlmFileUtil.write(request, batch);
                     lastProgress = now;
                 }
-                if (!active.isEmpty()) Thread.sleep(5);
+                if (!active.isEmpty()) awaitPoll(5);
             }
-        } catch (IOException e) { close(); throw new UncheckedIOException(e); }
-        catch (InterruptedException e) { close(); Thread.currentThread().interrupt(); throw new IllegalStateException("Interrupted while supervising solver", e); }
-        catch (RuntimeException e) { close(); throw e; }
+        } catch (IOException e) { stopProcess(); throw new UncheckedIOException(e); }
+        catch (InterruptedException e) { stopProcess(); Thread.currentThread().interrupt(); throw new IllegalStateException("Interrupted while supervising solver", e); }
+        catch (RuntimeException e) { stopProcess(); throw e; }
     }
 
     private void collect(Map<String,Task> pending, Consumer<Map<String,Object>> commit, Map<String,String> expired) throws IOException {
@@ -184,7 +200,13 @@ final class IsolatedIraceWorker implements AutoCloseable {
         }
     }
 
-    @Override public synchronized void close() {
+    @Override public void close() {
+        // Wake a polling supervisor before waiting for exclusive access to its process.
+        closed.countDown();
+        synchronized (batchLock) { stopProcess(); }
+    }
+
+    private void stopProcess() {
         if (process != null) {
             new AutoLlmProcessRunner().stopTree(process.toHandle(), descendants.values());
             descendants.clear();

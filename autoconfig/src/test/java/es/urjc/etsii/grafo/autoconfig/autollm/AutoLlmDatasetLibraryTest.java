@@ -1,6 +1,7 @@
 package es.urjc.etsii.grafo.autoconfig.autollm;
 
 import es.urjc.etsii.grafo.autoconfig.autollm.execution.OwnershipManifest;
+import es.urjc.etsii.grafo.autoconfig.autollm.execution.WorkloadArchiveUtil;
 import es.urjc.etsii.grafo.config.InstanceConfiguration;
 import es.urjc.etsii.grafo.util.InstancePathUtil;
 import org.junit.jupiter.api.Test;
@@ -45,6 +46,21 @@ class AutoLlmDatasetLibraryTest {
         Files.delete(zip); Files.delete(training); Files.delete(comparison);
         assertEquals(entry, library.get(entry.id()));
         for (String token : test) assertDoesNotThrow(() -> AutoLlmFileUtil.inputHash(token));
+    }
+
+    @Test void cleanupFailureDoesNotHideThePublicationFailure() throws Exception {
+        Path index = Files.write(temp.resolve("train.index"), List.of(input("a.txt").toString()));
+        var library = spy(new AutoLlmDatasetLibrary(config(temp, index, index)));
+        var review = library.preview("Selection");
+        var publication = new IllegalStateException("Dataset changed during publication");
+        var cleanup = new java.io.IOException("Staging directory could not be removed");
+        doReturn(review).doThrow(publication).when(library).preview(review.name());
+        try (var archive = mockStatic(WorkloadArchiveUtil.class)) {
+            archive.when(() -> WorkloadArchiveUtil.deleteTree(any(Path.class))).thenThrow(cleanup);
+            var failure = assertThrows(IllegalStateException.class, () -> library.publish(review.name(), review.digest()));
+            assertSame(publication, failure);
+            assertArrayEquals(new Throwable[]{cleanup}, failure.getSuppressed());
+        }
     }
 
     @Test void distinctInstancesWithTheSameNameAndBytesDoNotCollapse() throws Exception {

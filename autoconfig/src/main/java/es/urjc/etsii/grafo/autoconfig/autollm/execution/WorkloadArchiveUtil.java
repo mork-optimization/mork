@@ -180,6 +180,12 @@ public final class WorkloadArchiveUtil {
             var permissions = EnumSet.noneOf(PosixFilePermission.class);
             for (var permission : PosixFilePermission.values()) if ((mode & (1 << (8 - permission.ordinal()))) != 0) permissions.add(permission);
             Files.setPosixFilePermissions(path, permissions);
-        } catch (UnsupportedOperationException e) { if ((mode & 0111) != 0) path.toFile().setExecutable(true); }
+        } catch (UnsupportedOperationException e) {
+            if ((mode & 0111) != 0) makeExecutable(path);
+        }
+    }
+    static void makeExecutable(Path path) throws IOException {
+        if (!path.toFile().setExecutable(true) && !Files.isExecutable(path))
+            throw new IOException("Cannot restore executable permission: " + path);
     }
 }

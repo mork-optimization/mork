@@ -324,7 +324,7 @@ public final class AutoLlmTrialRunner {
         var a = new AutoLlmCampaign.Attempt(); a.number = t.attempts.size() + 1; a.stage = stage;
         a.assignmentId = t.assignment() != null && executionRoot.equals(c.path(t.assignment().directory)) ? t.activeAssignmentId : null;
         a.directory = model.relative(executionRoot.resolve("attempts/%03d-%s".formatted(a.number, stage.name().toLowerCase(java.util.Locale.ROOT)))); a.startedAt = Instant.now().toString();
-        t.status = stage.trialStatus(); t.attempts.add(a); c.remote = null; publish(c); event("stage-started", Map.of("trial", t.number, "stage", stage, "attempt", a.number)); return a;
+        t.status = stage.trialStatus(); t.attempts.add(a); c.setRemote(null); publish(c); event("stage-started", Map.of("trial", t.number, "stage", stage, "attempt", a.number)); return a;
     }
     private void substage(AutoLlmExecutionContext campaign, AutoLlmCampaign.Attempt attempt, PreparationStage stage) {
         attempt.substage = stage; publish(campaign); event("preparation-stage", Map.of("attempt", attempt.directory, "stage", stage));
@@ -704,7 +704,7 @@ public final class AutoLlmTrialRunner {
                 beforeWorkspaceWait = null;
             }
         }
-        campaign.remote = state;
+        campaign.setRemote(state);
         if (campaign.trial != null && state.get("jobId") instanceof String job && state.get("connectionRetries") instanceof Number retries)
             campaign.trial.connectionRetries.merge(job, retries.intValue(), Math::max);
         publish(campaign);

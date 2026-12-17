@@ -693,6 +693,23 @@ class AutoLlmPoolTest {
             assertTrue(service.baselineCheck(campaign.id, Set.of("b")).ready());
         } finally { service.close(); }
     }
+    @Test void remoteStatusIsCopiedOnPublicationAndRetainsNullFields() {
+        var context = new AutoLlmExecutionContext("id", "targets/a", temp, "prompt");
+        var status = new LinkedHashMap<String,Object>();
+        status.put("status", "RUNNING");
+        status.put("failure", null);
+        context.setRemote(status);
+        status.clear();
+
+        var snapshot = context.snapshot();
+        assertEquals("RUNNING", snapshot.remote().get("status"));
+        assertTrue(snapshot.remote().containsKey("failure"));
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.remote().clear());
+        context.setRemote(null);
+        assertNull(context.snapshot().remote());
+        assertEquals("RUNNING", snapshot.remote().get("status"));
+    }
+
     @Test void nestedTargetRootsKeepTheServerWorkspaceLeaseAndIsolateTrialPaths() throws Exception {
         var namespace = Path.of("/work/campaigns/id/targets/a");
         assertEquals(Path.of("/work"), es.urjc.etsii.grafo.autoconfig.autollm.execution.WorkloadPathUtil.workspace(namespace));

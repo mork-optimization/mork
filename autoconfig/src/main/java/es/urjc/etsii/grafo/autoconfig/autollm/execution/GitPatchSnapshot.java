@@ -126,7 +126,7 @@ public final class GitPatchSnapshot {
                 }
                 if (!AutoLlmFileUtil.hash(bytes).equals(identity.sha256())) throw new IOException("Restored file identity mismatch: " + entry.getKey());
                 Files.copy(bytes, file, StandardCopyOption.REPLACE_EXISTING);
-                if (identity.mode().equals("100755")) file.toFile().setExecutable(true);
+                if (identity.mode().equals("100755")) WorkloadArchiveUtil.makeExecutable(file);
             }
         }
         for (var entry : manifest.submodules().entrySet()) {

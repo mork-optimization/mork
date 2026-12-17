@@ -6,11 +6,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class IsolatedIraceWorkerTest {
     @TempDir Path root;
+
+    private static List<String> fixtureCommand(Path dir) {
+        return List.of(Path.of(System.getProperty("java.home"), "bin/java").toString(),
+                "-D" + ExecutionJournalUtil.DIRECTORY_PROPERTY + "=" + dir,
+                "-cp", System.getProperty("java.class.path"), Fixture.class.getName());
+    }
 
     @Test void rejectsHungCaseReplaysInterruptedPeerAndReusesReplacement() throws Exception {
         var calls = new ArrayList<Path>();
@@ -20,9 +27,7 @@ class IsolatedIraceWorkerTest {
         String oldGrace = System.setProperty("mork.execution.watchdog-grace", "400");
         try (var worker = new IsolatedIraceWorker(dir -> {
             calls.add(dir);
-            return List.of(Path.of(System.getProperty("java.home"), "bin/java").toString(),
-                    "-D" + ExecutionJournalUtil.DIRECTORY_PROPERTY + "=" + dir,
-                    "-cp", System.getProperty("java.class.path"), Fixture.class.getName());
+            return fixtureCommand(dir);
         })) {
             worker.run(List.of(task("hung"), task("peer"), task("slow"), task("queued")), 3, task ->
                     assertTrue(admissions.add(task.id())), row ->
@@ -44,12 +49,32 @@ class IsolatedIraceWorkerTest {
                 .map(ProcessHandle::isAlive).orElse(false));
     }
 
+    @Test void closeCancelsAnActiveBatchAndPreventsRestart() throws Exception {
+        String oldDir = System.setProperty(ExecutionJournalUtil.DIRECTORY_PROPERTY, root.toString());
+        var calls = new ArrayList<Path>();
+        var admitted = new CountDownLatch(1);
+        try (var worker = new IsolatedIraceWorker(dir -> {
+            calls.add(dir);
+            return fixtureCommand(dir);
+        }); var pool = Executors.newFixedThreadPool(2)) {
+            var active = pool.submit(() -> worker.run(List.of(task("hung")), 1, _ -> admitted.countDown(),
+                    row -> fail("Unexpected candidate result " + row)));
+            try {
+                assertTrue(admitted.await(10, TimeUnit.SECONDS));
+                pool.submit(worker::close).get(10, TimeUnit.SECONDS);
+                var failure = assertThrows(ExecutionException.class, () -> active.get(1, TimeUnit.SECONDS));
+                assertInstanceOf(CancellationException.class, failure.getCause());
+                assertThrows(IllegalStateException.class, () -> worker.run(List.of(task("later")), 1, _ -> {}, _ -> {}));
+                assertEquals(1, calls.size());
+                long pid = Long.parseLong(Files.readString(calls.getFirst().resolve("pid")));
+                assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+            } finally { active.cancel(true); }
+        } finally { restore(ExecutionJournalUtil.DIRECTORY_PROPERTY, oldDir); }
+    }
+
     @Test void repeatedCrashFailsWithoutRejectingCandidate() {
         String oldDir = System.setProperty(ExecutionJournalUtil.DIRECTORY_PROPERTY, root.toString());
-        try (var worker = new IsolatedIraceWorker(dir -> List.of(
-                Path.of(System.getProperty("java.home"), "bin/java").toString(),
-                "-D" + ExecutionJournalUtil.DIRECTORY_PROPERTY + "=" + dir,
-                "-cp", System.getProperty("java.class.path"), Fixture.class.getName()))) {
+        try (var worker = new IsolatedIraceWorker(IsolatedIraceWorkerTest::fixtureCommand)) {
             var error = assertThrows(IllegalStateException.class, () ->
                     worker.run(List.of(task("crash")), 1, _ -> {}, row -> fail("Unexpected candidate result " + row)));
             assertTrue(error.getMessage().contains("twice"), error.toString());
