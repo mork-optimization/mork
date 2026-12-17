@@ -3,13 +3,13 @@
     <modelVersion>4.0.0</modelVersion>
 
     <artifactId>CPH</artifactId>
-    <version>0.23-SNAPSHOT</version>
+    <version>0.23</version>
     <name>Capacitated p-hub Problem</name>
 
     <parent>
         <groupId>es.urjc.etsii.grafo</groupId>
         <artifactId>mork-parent</artifactId>
-        <version>0.23-SNAPSHOT</version>
+        <version>0.23</version>
     </parent>
 
     <dependencies>
