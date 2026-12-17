@@ -6,7 +6,7 @@ scipy==1.18.1; python_version >= "3.12"
 pandas==3.0.3
 
 # Instance selection and screening
-scikit-learn==1.9.0
+scikit-learn==1.9.1
 matplotlib==3.10.5
 seaborn==0.13.2
 yellowbrick==1.5
