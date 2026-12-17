@@ -58,6 +58,12 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-failsafe-plugin</artifactId>
+        <configuration>
+          <excludes>
+            <!-- Uses API Tokens or your Claude Quota. Run explicitly with -Dtest=ClaudeCodeLiveIT and -Dmork.claude.liveModel. -->
+            <exclude>**/ClaudeCodeLiveIT.java</exclude>
+          </excludes>
+        </configuration>
         <executions>
           <execution>
             <goals>
