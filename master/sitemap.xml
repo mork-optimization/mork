@@ -2,238 +2,238 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
          <loc>https://docs.mork-optimization.com/stable/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/apidocs/legal/dejavufonts/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/apidocs/legal/jquery/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/apidocs/legal/jqueryUI/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/concepts/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/components/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/intro/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/json-descriptions/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/constructors/constructive/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/constructors/grasp/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/constructors/reconstructive/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/improvers/improver/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/improvers/local-search/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/metaheuristics/cmsa/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/metaheuristics/iterated-greedy/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/metaheuristics/multi-start/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/metaheuristics/scatter-search/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/metaheuristics/simulated-annealing/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/metaheuristics/vnd/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/metaheuristics/vns/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/shakes/destructive/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/shakes/random-move/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/concepts/algorithm-components/shakes/shake/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/BMSSC/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/CPH/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/CWP/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/FLayout/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/MDP/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/MMDP/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/TSP/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/TSPTW/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/examples/VRPOD/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/autoconfig-rest-api/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/autoconfig/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/autollm-openstack/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/autollm/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/compare/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/config/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/docker/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/events/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/instance-manager/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/instance-screening/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/instance-selection/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/irace/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/logging/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/serialization/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/telegram/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/time-limits/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/time-stats/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/features/validations/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/quickstart/bestpractices/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/quickstart/marenostrum/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/quickstart/migrating/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/quickstart/starting/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/quickstart/tips/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/quickstart/troubleshooting/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/tools/complexity/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
     <url>
          <loc>https://docs.mork-optimization.com/stable/tools/python/</loc>
-         <lastmod>2026-12-22</lastmod>
+         <lastmod>2026-12-24</lastmod>
     </url>
 </urlset>
