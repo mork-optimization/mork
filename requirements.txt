@@ -11,7 +11,7 @@ matplotlib==3.10.5
 seaborn==0.13.2
 yellowbrick==1.5
 # Yellowbrick imports distutils on Python 3.12+.
-setuptools==84.1.0
+setuptools==84.2.1
 
 # Complexity analysis and Pareto visualization
 panel==1.9.3
