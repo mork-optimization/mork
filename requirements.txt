@@ -3,7 +3,7 @@ numpy==2.4.6; python_version < "3.12"
 numpy==2.5.3; python_version >= "3.12"
 scipy==1.17.1; python_version < "3.12"
 scipy==1.18.1; python_version >= "3.12"
-pandas==3.0.3
+pandas==3.1.2
 
 # Instance selection and screening
 scikit-learn==1.9.1
