@@ -1,6 +1,7 @@
 # Python tools
 
-Mork's Python tools require Python 3.11 or newer with `pip` and `venv`. Running a Java solver alone needs no Python packages.
+Mork's Python tools require Python 3.11 or newer with `pip` and `venv`. CI tests CPython 3.11, 3.12, 3.13, 3.14 and 3.15 on Linux.
+Running a Java solver alone needs no Python packages.
 
 ## Launch tools from the dashboard
 
@@ -25,6 +26,8 @@ Use files and directories under the launch directory. Each job runs in a separat
 ## Python environments
 
 For local selection, standalone screening and complexity analysis, Mork creates or reuses `venv` in the launch directory and installs its bundled requirements as needed. Allow time for the first installation. To use a prepared environment without installing anything, add `--tools.python=/absolute/path/to/venv/bin/python` to the server or direct CLI command. For screening, an explicit `--instance-screening.python` takes precedence. Prepare the interpreter on the execution host for SSH and AutoLLM jobs.
+
+When switching Python versions, create a fresh virtual environment with the new interpreter. The same `requirements.txt` selects compatible versions of NumPy, SciPy and Panel automatically.
 
 | What you want to do | Install |
 |---|---|
