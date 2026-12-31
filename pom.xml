@@ -62,7 +62,7 @@
         <mdependency.version>3.11.0</mdependency.version>
         <msurefire.version>3.6.0</msurefire.version>
         <mcompiler.version>3.16.0</mcompiler.version>
-        <msource.version>3.4.0</msource.version>
+        <msource.version>3.5.0</msource.version>
         <mjavadoc.version>3.12.0</mjavadoc.version>
         <mjar.version>3.5.1</mjar.version>
         <mgpg.version>3.2.8</mgpg.version>
